@@ -26,6 +26,11 @@ Side-by-side PS5 captures, 2x/3x zoomed crops, and visual comparisons across Mod
 
 ---
 
+## Why?
+Maybe you are wondering why run dlss on the ps5? my anwser is because its cool. 
+
+---
+
 ## PS5 Benchmarks & Image Quality (`GTA VI`, Base PS5, `720p → 1440p`)
 
 Frozen-scene showcase capture (daylight pier, fixed camera, no game restart between modes) on a base PS5 with `helixfx-external.elf` (`s8.105`): `1280x720 → 2560x1440`, SDR, FG OFF, RCAS Sharpness OFF, color grade OFF, `fsr4-skip-taa` ON (TAA `0.00 ms` under every neural upscaler), settled 15 s windows, `0` errors / `0` build fails / `0` skipped frames in every mode.
