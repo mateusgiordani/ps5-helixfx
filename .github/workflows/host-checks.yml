@@ -13,10 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # The reghook test compares the current code against the repo's first commit, so it needs full history.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Shell and Python syntax
         run: |
@@ -28,7 +27,12 @@ jobs:
         run: bash native/m3b3/check_spv_headers.sh
 
       - name: Firmware and reghook host test
-        run: bash native/m2r/tests/run_hook_fw_test.sh
+        # This fork already contains the registration fix in its first commit.
+        # Compare against the original ViceFX root, as the regression test expects.
+        run: |
+          original=11ed94dd00b94b4d194c60937429f9699265a860
+          git fetch --no-tags --depth=1 https://github.com/windystrife/ps5-vicefx.git "$original"
+          bash native/m2r/tests/run_hook_fw_test.sh "$original"
 
       - name: Players' XML patches host test
         run: bash native/one/tests/run_user_patches_test.sh
