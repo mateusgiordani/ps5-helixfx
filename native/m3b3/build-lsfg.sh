@@ -1,0 +1,180 @@
+#!/bin/bash
+# M3c: build the LSFG bring-up module (lsfg_test.cpp + Lossless Scaling frame-gen sources + VMA + the driver).
+# ORBIS_VULKAN makes the LSFG sources use our VKLoader (function pointers) instead of static vk* prototypes.
+set -euo pipefail
+export PS5_PAYLOAD_SDK=${PS5_PAYLOAD_SDK:-$HOME/ps5sx2-build/deps/sdk285}
+SDK=$PS5_PAYLOAD_SDK
+NAT=${NAT:-$HOME/ps2wt/leave192/ps5/proto/native}
+HERE_ORBIS=${HERE_ORBIS:-$HOME/ps2wt/leave192/ps5/coreorbis}
+CC="$NAT/tooling/prospero-clang18"
+LLD=${LLD:-ld.lld-18}
+OBJCOPY=${OBJCOPY:-llvm-objcopy-18}
+AR=${AR:-llvm-ar-18}
+TOOL=${TOOL:-/tmp/g6mod/ps5-native-tool}
+# the driver archives: the owner's locally built drv-203 if present, else the repo's vendored copy (driver/prebuilt).
+# Override VK to point at your own build. (BUILD.md)
+VK_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/driver/prebuilt"
+if [ -z "${VK:-}" ]; then
+  if [ -d "$HOME/drv-203/ps5vk-133r57b-dbg/lib" ]; then VK="$HOME/drv-203/ps5vk-133r57b-dbg"; else VK="$VK_REPO"; fi
+fi
+VULKAN_INC=${VULKAN_INC:-$HOME/build-328/3rdparty/vulkan/include}
+LSFG_DIR=/tmp/lsfg-src
+HERE="/tmp"
+MAP="/tmp/g6-module.map"
+O=/tmp/g6mod/lsfg; rm -rf "$O"; mkdir -p "$O"
+
+CFLAGS="-std=c++20 -O2 -march=znver2 -msse4.1 -mavx2 -mno-vzeroupper -fno-exceptions -fPIC -fvisibility=hidden \
+  -ffunction-sections -fdata-sections -DORBIS_VULKAN -I$VULKAN_INC -I$LSFG_DIR -I$HERE/vkloader"
+
+echo "=== compile LSFG sources ==="
+for f in lossless_dll lsfg_alpha lsfg_backend lsfg_beta lsfg_chain lsfg_common lsfg_delta lsfg_gamma \
+         lsfg_generate lsfg_mipmaps lsfg_shaders lsfg_translate lsfg_vk; do
+  sh "$CC" $CFLAGS -c "$LSFG_DIR/$f.cpp" -o "$O/$f.o" 2>&1 | grep -v 'no version' || true
+done
+
+echo "=== compile VKLoader + VMA ==="
+sh "$CC" $CFLAGS -c "$HERE/vkloader/VKLoader.cpp" -o "$O/VKLoader.o" 2>&1 | grep -v 'no version' || true
+sh "$CC" $CFLAGS -c "$HERE/vkloader/vk_mem_alloc.cpp" -o "$O/vk_mem_alloc.o" 2>&1 | grep -v 'no version' || true
+
+echo "=== compile the module ==="
+# fsr4/shader_cache.h: the driver's shader cache, under a directory named by the archives it was compiled with (the
+# driver's own key has the compiler's build too; the name lets the entries of older builds be removed)
+if [ "${G6_FSR4_F4:-0}" = 1 ]; then
+  F4SC_TAG=$(cat "$VK/lib/libps5vk.ps5.a" "$VK/lib/libpsbc_driver.ps5.a" "$VK/lib/libpsbc_support.ps5.a" "$VK/lib/libvk_runtime.ps5.a" | sha256sum | cut -c1-16)
+  if [ -n "${F4_CACHE_PROFILE:-}" ]; then
+    F4SC_TAG=$(printf '%s:%s' "$F4SC_TAG" "$F4_CACHE_PROFILE" | sha256sum | cut -c1-16)
+  fi
+  CFLAGS="$CFLAGS -DF4SC_TAG=\"$F4SC_TAG\""
+fi
+sh "$CC" $CFLAGS -c "$HERE/lsfg_test.cpp" -o "$O/lsfg_test.o" 2>&1 | grep -v 'no version' || true
+
+echo "=== compile the allocator override (large allocs -> direct memory) ==="
+sh "$CC" $CFLAGS -c "$HERE/heap.cpp" -o "$O/heap.o" 2>&1 | grep -v 'no version' || true
+
+echo "=== compile the process-global emutls replacement (per-thread pthread keys are broken in the title) ==="
+sh "$CC" $CFLAGS -c "$HERE/emutls_simple.cpp" -o "$O/emutls_simple.o" 2>&1 | grep -v 'no version' || true
+
+echo "=== compile app_crt + app_cpp_runtime (full C++ runtime init) ==="
+sh "$CC" $CFLAGS -c "$NAT/tooling/native/app_crt.cpp" -o "$O/app_crt.o" 2>&1 | grep -v 'no version' || true
+sh "$CC" $CFLAGS -c "$NAT/tooling/native/app_cpp_runtime.cpp" -o "$O/app_cpp_runtime.o" 2>&1 | grep -v 'no version' || true
+
+echo "=== pie link ==="
+# the driver's vkGetInstanceProcAddr (a function) collides with our VKLoader's function pointer of the same name;
+# rename it in a copy of the archive, exactly as link-vk.sh does (the loader calls vk_icdGetInstanceProcAddr instead).
+mkdir -p "$O/driver"
+cp "$VK/lib/libps5vk.ps5.a" "$O/driver/libps5vk.ps5.a"
+"$OBJCOPY" --redefine-sym vkGetInstanceProcAddr=ps5vk_driver_vkGetInstanceProcAddr "$O/driver/libps5vk.ps5.a"
+# 2026-12-14: the pool allocator's bump pointer (patch_driver_pool.py: static g_ps5_pool_used) made global in the copy,
+# so FSR4's memory checks read the pool's room on a PS5 Pro (fsr4/fsr4_f4.inc f4_pool_room). An archive without it
+# fails the FSR4 link loudly; the other builds do not refer to it.
+"$OBJCOPY" --globalize-symbol=g_ps5_pool_used "$O/driver/libps5vk.ps5.a"
+# the prebuilt driver's logs (/data/ps5-*.txt) go to /data/ps5-framegen-logs with everything else: its open and
+# fopen become the module's wrappers (lsfg_test.cpp: ps5fg_log_open / ps5fg_log_fopen), which pass other paths through
+cp "$VK/lib/libpsbc_driver.ps5.a" "$O/driver/libpsbc_driver.ps5.a"
+for a in "$O/driver/libps5vk.ps5.a" "$O/driver/libpsbc_driver.ps5.a"; do
+  "$OBJCOPY" --redefine-sym open=ps5fg_log_open --redefine-sym fopen=ps5fg_log_fopen "$a"
+done
+# F6e (upstream 7c0eac3, Swordpdf, V0.10 TEST 5U): Mesa's format unit-test table (util_format_test_cases, 2.9 MiB of
+# read-only data in u_format_tests): nothing in the module uses it, but the whole-archive link below pulls it in. Out of
+# the copy. An archive without it is left as it is.
+if "$AR" t "$O/driver/libpsbc_driver.ps5.a" | grep -x 'u_format_tests.ps5.o' > /dev/null; then
+  "$AR" d "$O/driver/libpsbc_driver.ps5.a" u_format_tests.ps5.o
+  echo "driver: Mesa's format unit-test table left out (u_format_tests.ps5.o)"
+fi
+# FSR4 F1c: the wave-ID fix (fsr4/fsr4_wavefix.inc, fsr4_code_flush). In ps5vk_compute.o alone, the flush that follows the
+# copy of a compute pipeline's machine code into its mapping becomes the module's fsr4_code_flush, which patches
+# the compiler's TG_SIZE wave-ID field (bits 20-24 -> 6-11) first and then flushes. Every build (lsfg_test.cpp
+# includes the function); G6_WAVEFIX=0 leaves it out.
+if [ "${G6_WAVEFIX:-1}" = 1 ]; then
+  AR=${AR:-llvm-ar-18}
+  rm -rf "$O/driver/fix"; mkdir -p "$O/driver/fix"
+  (cd "$O/driver/fix" && "$AR" x ../libps5vk.ps5.a ps5vk_compute.o \
+    && "$OBJCOPY" --redefine-sym ps5vk_flush_cpu_cache=fsr4_code_flush ps5vk_compute.o \
+    && "$AR" r ../libps5vk.ps5.a ps5vk_compute.o)
+  echo "F1c wave-ID fix: ps5vk_compute.o flush -> fsr4_code_flush"
+fi
+
+# fsr4/shader_cache.h: the disk cache's directory (its getenv) and the pipeline code's load / store calls, in the copy
+if [ "${G6_FSR4_F4:-0}" = 1 ]; then
+  rm -rf "$O/driver/cache"; mkdir -p "$O/driver/cache"
+  (cd "$O/driver/cache" && "$AR" x ../libps5vk.ps5.a ps5vk_shader_cache.o ps5vk_pipeline.o \
+    && "$OBJCOPY" --redefine-sym getenv=ps5fg_cache_getenv ps5vk_shader_cache.o \
+    && "$OBJCOPY" --redefine-sym ps5vk_shader_cache_load=ps5fg_shader_cache_load \
+         --redefine-sym ps5vk_shader_cache_store=ps5fg_shader_cache_store ps5vk_pipeline.o \
+    && "$AR" r ../libps5vk.ps5.a ps5vk_shader_cache.o ps5vk_pipeline.o)
+  echo "shader cache: ps5vk_shader_cache.o / ps5vk_pipeline.o -> fsr4/shader_cache.h, tag $F4SC_TAG"
+fi
+
+# Model K BYOF: PS5VK_MAX_EXTENT_2D=8192 required for 5120x2880 double-res images at 1440p.
+if [ "${G6_HELIXSR_K_BYOF:-0}" = 1 ]; then
+  rm -rf "$O/driver/extent"; mkdir -p "$O/driver/extent"
+  (cd "$O/driver/extent" && "$AR" x ../libps5vk.ps5.a ps5vk_physical_device.o \
+    && grep -aqF PS5VK_MAX_EXTENT_2D ps5vk_physical_device.o \
+    && "$OBJCOPY" --redefine-sym getenv=hxk_extent_getenv ps5vk_physical_device.o \
+    && grep -aqF hxk_extent_getenv ps5vk_physical_device.o \
+    && "$AR" r ../libps5vk.ps5.a ps5vk_physical_device.o)
+  echo "Model K extent: ps5vk_physical_device.o getenv -> hxk_extent_getenv (PS5VK_MAX_EXTENT_2D=8192)"
+fi
+
+# STUB_DIR: the import stubs (default the SDK's); EXTRA_LIBS: more inputs for the pie link (e.g. libps5platform.a
+# when the tooling's app_crt calls ps5_fp_ieee). Both for building against an SDK without the AGC stubs.
+STUB_DIR=${STUB_DIR:-$SDK/target/lib}
+# byte order (LC_ALL=C): libkernel.so must come before libkernel_stub_weak.so / libkernel_web.so, or the module's kernel
+# imports bind to libkernel_web and the in-game loader cannot resolve them (macOS's default collation put them first)
+STUBS=$(find "$STUB_DIR" -maxdepth 1 -name '*.so' ! -name 'libScePosixForWebKit.so' ! -name 'libSceGLSlimVSH.so' | LC_ALL=C sort)
+# shellcheck disable=SC2086
+# LLD_EXTRA: newer lld (>= 19) keeps undefined weak symbols as dynamic imports; the module needs lld 18's behaviour
+# (they resolve to 0): pass LLD_EXTRA='-z nodynamic-undefined-weak' there.
+"$LLD" -m elf_x86_64 -pie ${LLD_EXTRA:-} -z max-page-size=0x4000 -mllvm -emulated-tls --hash-style=gnu \
+  -T "$NAT/tooling/native/ps5-pie.ld" -T "$HERE_ORBIS/orbis-shims/ehframe.ld" --eh-frame-hdr \
+  --version-script "$MAP" -e module_start --no-dynamic-linker \
+  -o "$O/llvm-pie.elf" \
+  "$O/emutls_simple.o" "$O/lsfg_test.o" "$O/heap.o" "$O/VKLoader.o" "$O/vk_mem_alloc.o" "$O/app_crt.o" "$O/app_cpp_runtime.o" \
+  "$O"/lossless_dll.o "$O"/lsfg_alpha.o "$O"/lsfg_backend.o "$O"/lsfg_beta.o "$O"/lsfg_chain.o \
+  "$O"/lsfg_common.o "$O"/lsfg_delta.o "$O"/lsfg_gamma.o "$O"/lsfg_generate.o "$O"/lsfg_mipmaps.o \
+  "$O"/lsfg_shaders.o "$O"/lsfg_translate.o "$O"/lsfg_vk.o \
+  "$VK/lib/mesa-util/u_thread.o" "$VK/lib/mesa-util/anon_file.o" "$VK/lib/mesa-util/os_file.o" \
+  --whole-archive \
+  "$O/driver/libps5vk.ps5.a" "$VK/lib/libvk_runtime.ps5.a" \
+  "$O/driver/libpsbc_driver.ps5.a" "$VK/lib/libpsbc_support.ps5.a" \
+  --no-whole-archive \
+  --as-needed $STUBS -L "$SDK/target/lib" \
+  "$SDK/target/lib/libc++.a" "$SDK/target/lib/libc++abi.a" \
+  "$SDK/target/lib/libunwind.a" ${EXTRA_LIBS:-} "$SDK/target/lib/libc.a" -lpthread
+
+echo "=== native link ==="
+"$TOOL" link --in "$O/llvm-pie.elf" --out "$O/mod-native.elf" \
+  --stub-dir "$STUB_DIR" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name "lsfg_test.prx"
+
+echo "=== built $O/mod-native.elf ==="
+ls -la "$O/mod-native.elf"
+# F6e (upstream 7c0eac3): the module and the region the launch hook reserves for it (m2r/reg_shared.h MOD_REGION_BYTES,
+# 32 MiB). On a console where the game takes its full 6236 MiB block (a Pro with GAME TAA or PSSR off, with the 11.40
+# shim) the hook makes that region and a 1 GiB pool; a module that does not fit leaves the region and is allocated late
+# (upstream TEST 5M to 5T, 0x2020000 to 0x2040000: frame generation never started there - m3b3c.c now keeps the hook's
+# pool in that case). The span the loader computes (m3b3c.c total_size): from the lowest PT_LOAD to the end of the
+# highest, rounded up to 16 KiB. A build past the region fails, except: ALLOW_BIG_MODULE=1, or an FSR4 build
+# (G6_FSR4_F4=1, or the older G6_FSR4_F1=1 of toolchain/fsr4/build-f1-wsl.sh) - its chains' weights alone are ~24 MiB, it has never fit (F6d: 0x2b1c000; the console's loader logs
+# total_size 0x2b04000 at F6b) and always loads late; on a base PS5 the hook makes no region at all ("region 0 bytes 0").
+python3 - "$O/mod-native.elf" <<'PYEOF'
+import os, struct, sys
+d = open(sys.argv[1], "rb").read()
+phoff, = struct.unpack_from("<Q", d, 0x20)
+phentsize, phnum = struct.unpack_from("<HH", d, 0x36)
+lo, hi = None, 0
+for k in range(phnum):
+    t, _, _, va, _, _, msz, _ = struct.unpack_from("<IIQQQQQQ", d, phoff + k * phentsize)
+    if t == 1:
+        lo = va if lo is None else min(lo, va)
+        hi = max(hi, va + msz)
+span = (hi - lo + 0x3fff) & ~0x3fff
+cap = 0x2000000
+if span <= cap:
+    print("module span %#x of the %#x region (%d KiB to spare)" % (span, cap, (cap - span) // 1024))
+elif os.environ.get("ALLOW_BIG_MODULE") == "1" or "1" in (os.environ.get("G6_FSR4_F4"), os.environ.get("G6_FSR4_F1")):
+    print("module span %#x: %d KiB past the %#x region - loaded late (%s)" % (span, (span - cap) // 1024, cap,
+          "ALLOW_BIG_MODULE=1" if os.environ.get("ALLOW_BIG_MODULE") == "1" else "FSR4 build"))
+else:
+    sys.exit("FAIL: module span %#x is past its 32 MiB region: on a Pro without PSSR frame generation would not start "
+             "(ALLOW_BIG_MODULE=1 builds it anyway)" % span)
+PYEOF

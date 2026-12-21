@@ -1,0 +1,95 @@
+# Lossless Scaling is a paid app: never commit it, or anything extracted from it
+*.dll
+lossless.bin
+# builds (payloads, modules, objects)
+*.elf
+*.o
+*.bin
+*.prx
+*.a
+*.so
+*.img
+*.spv
+# frame captures and console logs
+runs/
+*.raw
+*.png
+!/docs/social-preview.png
+!/docs/readme/*.png
+# generated during the one-payload builds
+native/one/tester-obj-*/
+native/one/v60/
+# packages (shared by hand, not from here)
+*.zip
+# local
+.claude/
+__pycache__/
+# working notes (kept on this PC, not in the repo)
+/HANDOFF-CLAUDE.md
+/HANDOFF.md
+/HANDOFF-FOR-FRIEND.md
+/NATIVE-LSFG.md
+/CLAUDE.md
+# earlier experiments, superseded by native/one + m2r + m3b2 + m3b3 (kept on this PC)
+/native/m0a/
+/native/m0b/
+/native/m2/
+/native/m2c/
+/native/m3/
+/native/m3b/
+/native/m4a/
+/native/m4b/
+/native/mod/
+# your console address and local paths for the PC tools (native/tools/localcfg.py)
+/native/tools/local.json
+# raw game code bytes for the diagnostic build (regenerate with native/tools/eboot_fingerprint.py)
+/native/one/fingerprint_bytes.h
+# vendored prebuilt driver archives (GPL-3.0) - tracked despite the *.a / *.o rules above
+!/driver/prebuilt/lib/*.a
+!/driver/prebuilt/lib/mesa-util/*.o
+# what toolchain/setup.sh downloads and builds (BUILD.md); its scripts and stub lists are tracked
+/toolchain/dl/
+/toolchain/ps5-payload-sdk/
+/toolchain/sdk285/
+/toolchain/bin/
+/toolchain/module-build.log
+/toolchain/PS5SX2/
+/dist/
+.DS_Store
+
+# local engineering notes and handoffs (not part of the public build tree)
+/HANDOFF.md
+/HANDOFF-CLAUDE.md
+/HANDOFF-FOR-FRIEND.md
+/NATIVE-LSFG.md
+/MVFG-DESIGN.md
+/CLAUDE.md
+
+# local-only working files (never publish)
+/tester-diag-package/
+
+/fsr3_v4_session_handoff.md
+/fsr3_v6_session_handoff.md
+/fsr3_v7_session_handoff.md
+# FSR4 fork: the F1 data header holds pieces of the owner's student network (native/m3b3/fsr4/gen_f1_h.py)
+native/m3b3/fsr4/fsr4_f1_data.h
+native/m3b3/fsr4/fsr4_f4_data.h
+/toolchain/module-build-f1.log
+/toolchain/module-build-f4.log
+
+# HelixSR Model E port (docs/helixsr): local-only artifacts collected from the BC-250 / Windows build cache.
+# Holds NVIDIA-derived weights and kernels: never commit, never publish.
+/artifacts/
+helixsr_data.h
+helixsr_f4_data.h
+*.hxbin
+*.f4bin
+*.hxp
+*.hxb
+*.hxm
+*.hxpair
+*.hxcal
+*.hxe
+/toolchain/module-build-helixsr.log
+CentroDeControleHelixSR.exe
+*.lnk

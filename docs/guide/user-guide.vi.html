@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>PS5-MVFG FSR4 fork - Hướng dẫn sử dụng</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 16mm 15mm; }
+  :root { --mag: #ff2fd6; --vio: #965aff; --cyan: #1fb8d6; --ink: #1d1a2b; --mute: #5c5870; --line: #e4e0ef; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", "DejaVu Sans", Arial, sans-serif; color: var(--ink); font-size: 10.5pt; line-height: 1.45; margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 4pt; letter-spacing: .5pt; }
+  h2 { font-size: 15pt; margin: 18pt 0 6pt; padding-bottom: 3pt; border-bottom: 2px solid var(--mag); break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 12pt 0 4pt; color: #6b2fc0; break-after: avoid; }
+  p { margin: 4pt 0 6pt; }
+  ul, ol { margin: 4pt 0 6pt 16pt; padding: 0; }
+  li { margin: 2pt 0; }
+  code { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 9pt; background: #f3f0fa; padding: 0 3pt; border-radius: 3pt; }
+  table { border-collapse: collapse; width: 100%; margin: 6pt 0 8pt; font-size: 9.5pt; break-inside: avoid; }
+  th, td { border: 1px solid var(--line); padding: 4pt 6pt; vertical-align: top; text-align: left; }
+  th { background: #f6f2fd; }
+  .cover { height: 250mm; display: flex; flex-direction: column; justify-content: center; break-after: page; }
+  .cover .tag { color: var(--mag); font-weight: 700; letter-spacing: 3pt; font-size: 10pt; }
+  .cover .sub { color: var(--mute); font-size: 12pt; margin-bottom: 14pt; }
+  .cover img { width: 100%; border-radius: 8pt; margin-top: 8pt; }
+  .meta { color: var(--mute); font-size: 9pt; margin-top: 10pt; }
+  .note { border-left: 4px solid var(--cyan); background: #effafd; padding: 6pt 9pt; margin: 8pt 0; break-inside: avoid; }
+  .warn { border-left: 4px solid var(--mag); background: #fff0fb; padding: 6pt 9pt; margin: 8pt 0; break-inside: avoid; }
+  figure { margin: 8pt 0; text-align: center; break-inside: avoid; }
+  figure img { max-width: 100%; border-radius: 6pt; }
+  figcaption { color: var(--mute); font-size: 8.5pt; margin-top: 3pt; }
+  .k { display: inline-block; border: 1px solid #b9b2cf; border-bottom-width: 2px; border-radius: 4pt; padding: 0 4pt; font-size: 9pt; font-weight: 600; }
+  .pb { break-before: page; }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="tag">PS5-MVFG · BẢN FORK FSR4</div>
+  <h1>Hướng dẫn sử dụng</h1>
+  <div class="sub">Upscale FSR4-SOLIZ và frame generation cho GTA VI trên PS5 và PS5 Pro</div>
+  <img src="../readme/fsr4/in-game-shot.jpg" alt="GTA VI trên PS5 thường, đang mở menu trong game">
+  <div class="meta">Bản build F8 (release <code>fsr4-f8-20261217</code>) · 17 tháng 12 năm 2026 ·
+    số liệu đo trên PS5 thường, firmware 10.40, GTA VI 01.002.001</div>
+</section>
+
+<h2>1. Cần chuẩn bị</h2>
+<ul>
+  <li>PS5 hoặc PS5 Pro đã jailbreak, có ELF loader ở cổng 9021 (đang chạy kstuff), hoặc một payload manager.</li>
+  <li>GTA VI phiên bản <b>01.002.001</b>.</li>
+  <li>Chỉ khi dùng generator LSFG (không bắt buộc): file <code>Lossless.dll</code> của chính bạn, lấy từ Lossless Scaling 3.2.2.0,
+    một ứng dụng PC trả phí (Steam). Không file nào của bản mod này kèm theo nó; MOTION, FSR3 và FSR4 không cần file này.
+    <ol>
+      <li>Trên PC, mở thư mục Steam của ứng dụng (trong Steam: chuột phải Lossless Scaling › Manage › Browse local files),
+        thường là <code>C:\Program Files (x86)\Steam\steamapps\common\Lossless Scaling\</code>. Lấy file <code>Lossless.dll</code>
+        (7.521.280 byte).</li>
+      <li>Qua FTP, tạo thư mục <code>/data/ps5-lsfg/</code> trên PS5 nếu chưa có, rồi chép file vào đó:
+        <code>/data/ps5-lsfg/Lossless.dll</code>.</li>
+      <li>Chọn <code>LSFG</code> ở Main › Generator, rồi mở lại game.</li>
+    </ol></li>
+  <li>Nếu sau khi mở game không thấy log nào trong <code>/data/ps5-framegen-logs/</code>, game không truy cập được <code>/data</code> trên
+    máy của bạn: hãy chạy ShadowMount+ trước.</li>
+</ul>
+
+<h2>2. Cài đặt và cập nhật</h2>
+<ol>
+  <li>Tải <code>ps5-fg-f8.elf</code> từ mục releases của fork này
+    (<code>github.com/windystrife/ps5-mvfg-fsr4/releases</code>).</li>
+  <li>Đóng game. Gửi file <code>.elf</code> tới cổng 9021, hoặc thêm nó thành một mục trong payload manager. Payload chạy
+    nền và bắt mọi lần mở game cho tới khi máy khởi động lại.</li>
+  <li>Mở game và tải save. Frame generation bắt đầu khi bạn đã vào thế giới game; banner hiện
+    <b>FRAME GEN ON</b>.</li>
+  <li>Mở menu (xem bên dưới). Bản cài mới bắt đầu với preset <b>AUTO</b>.</li>
+</ol>
+<p><b>Cập nhật:</b> gửi file mới thay cho file cũ (chỉ giữ một mục payload frame-gen). Cài đặt, preset
+  và các bản vá XML được giữ nguyên.</p>
+
+<h2>3. Menu trong game</h2>
+<p>Giữ <span class="k">L1</span> + <span class="k">R1</span> rồi bấm <span class="k">touchpad</span>, hoặc dùng các nút
+  đã chọn ở <b>Tuning › Menu button</b>: <code>HOLD 1 S</code> (giữ cả ba nút đó trong 1 giây), <code>L3+R3</code>
+  (bấm cùng lúc hai cần analog) hay <code>L3+R3 HOLD</code> (giữ cả hai trong 1 giây) khó bấm nhầm hơn. Lựa chọn áp dụng
+  ngay; nút Circle vẫn đóng menu từ trang chính.
+  <span class="k">Lên</span>/<span class="k">Xuống</span> để chọn, <span class="k">Trái</span>/<span class="k">Phải</span>/<span class="k">Cross</span>
+  để đổi, <span class="k">Circle</span> để quay lại. Mọi thay đổi được lưu ngay và giữ cho lần mở game sau. Dòng ở
+  cuối bảng menu giải thích hàng đang chọn và cho biết nó áp dụng <b>ngay</b> hay ở <b>lần mở sau</b>.</p>
+<figure>
+  <img src="../readme/menu-pages.png" alt="Bốn trang của menu" style="width:82%">
+  <figcaption>Bốn trang, vẽ bằng chính mã menu chạy trên máy: PS5 thường với UNLOCK FG 120HZ, Frame gen ON X2,
+    FSR3 và FSR4-SOLIZ từ 1080p lên 1440p.</figcaption>
+</figure>
+
+<table>
+  <tr><th style="width:17%">Trang</th><th>Các hàng</th></tr>
+  <tr><td><b>Main</b> (trang chính)</td><td>Preset · Mode · Frame gen · Multiplier · Generator · Sharpness · Color &amp; contrast ·
+    liên kết tới Tuning, Upscaling và Game patches</td></tr>
+  <tr><td><b>Tuning</b> (tinh chỉnh)</td><td>HUD · UI masks · Scene changes · Character guard · Anti-Lag · Menu button · Fan ·
+    Save as preset (hàng riêng của một generator chỉ hiện khi đang chọn nó)</td></tr>
+  <tr><td><b>Upscaling</b> (nâng độ phân giải)</td><td>Upscaler · Output · Render resolution · Texture detail · Keep after restart · Graphics menu ·
+    Game graphics · Game TAA under FSR4 · Capture comparison · Capture frame gen set</td></tr>
+  <tr><td><b>Game patches</b> (vá game)</td><td>Launch resolution · Launch upscale · Overlay · Motion blur · Skip intro logos · Dynamic weather ·
+    Story Mode Weather Fix · Field of view · Auto-launch · VI-Patch &amp; XML patches</td></tr>
+</table>
+
+<h2 class="pb">4. Thiết lập khuyên dùng trên PS5 thường</h2>
+<table>
+  <tr><th style="width:30%">Hàng</th><th style="width:25%">Giá trị</th><th>Lý do</th></tr>
+  <tr><td>Main › Mode</td><td><code>UNLOCK 120HZ</code></td><td>Hiện <code>UNLOCK FG 120HZ</code> khi frame generation đang chạy;
+    hệ số nhân bám theo frame rate của chính game để màn hình đạt 120.</td></tr>
+  <tr><td>Main › Frame gen / Multiplier</td><td><code>ON</code>, <code>X2</code> hoặc <code>X3</code></td><td>X3 / X4 giữ Output ở 1440P
+    (khung thêm của chúng dùng bộ nhớ 4K của FSR4). <code>DYNAMIC (BETA)</code> tự chọn hệ số.</td></tr>
+  <tr><td>Main › Generator</td><td><code>FSR3</code></td><td>Sinh các khung thêm cho X3 / X4; MOTION chỉ sinh một khung.</td></tr>
+  <tr><td>Upscaling › Upscaler</td><td><code>FSR4-SOLIZ</code></td><td>Mạng nhỏ chạy trên GAME TAA: lá cây, dây điện và biển hiệu
+    nét hơn TAA của game, tốn khoảng <b>2.3 ms</b> GPU mỗi khung (đo thực tế).</td></tr>
+  <tr><td>Upscaling › Render / Output</td><td><code>1080P</code> → <code>1440P</code></td><td>Cặp mà FSR4-SOLIZ được huấn luyện cho
+    PS5 thường. Frame generation cần render từ 1080p trở xuống: Render <code>1440P</code> (Native AA) chỉ hiện khung thật.</td></tr>
+  <tr><td>Main › Sharpness</td><td><code>OFF</code></td><td>FSR4 vốn đã nét; các so sánh đều làm khi tắt mục này.</td></tr>
+  <tr><td>Tuning › Fan</td><td>ví dụ <code>65 °C</code></td><td>FSR4 cùng frame generation khiến GPU luôn bận; ngưỡng
+    thấp hơn giữ máy mát hơn (ồn hơn). Chỉ dùng một trình điều khiển quạt.</td></tr>
+</table>
+<div class="note"><b>Khi nào áp dụng?</b> Upscaler và Render resolution đổi ngay khi đang chơi. Mode, Frame gen, Multiplier và Generator
+  có hiệu lực ở <b>lần mở sau</b>: đóng game rồi mở lại.</div>
+
+<figure>
+  <img src="../readme/fsr4/fsr4-vs-taa.jpg" alt="TAA của game so với FSR4-SOLIZ" style="width:96%">
+  <figcaption>Cùng một khung hình tĩnh: TAA gốc của game (1080p → 1440p) và FSR4-SOLIZ LITE.</figcaption>
+</figure>
+
+<h3>Đo trên PS5 thường của chúng tôi với F7 (12/12/2026)</h3>
+<table>
+  <tr><th>Multiplier</th><th>Fps thật</th><th>Trên màn hình</th><th>FSR3 frame gen, mỗi khung thật</th><th>Field + optical flow (một lần)</th><th>Mỗi khung sinh ra</th><th>FSR4-SOLIZ</th></tr>
+  <tr><td>X2</td><td>36.3</td><td>72.8</td><td>4.3 ms</td><td>1.6 ms</td><td>2.5 ms</td><td>2.27 ms</td></tr>
+  <tr><td>X3</td><td>31.6</td><td>94.2</td><td>6.9 ms</td><td>1.9 ms</td><td>2.4 ms</td><td>2.30 ms</td></tr>
+  <tr><td>X4</td><td>29.6</td><td>118.4</td><td>10.1 ms</td><td>2.3 ms</td><td>2.5 ms</td><td>2.26 ms</td></tr>
+</table>
+<p>GTA VI 01.002.003, HDR, FSR4-SOLIZ 1080p → 1440p, UNLOCK FG 120HZ, Generator FSR3, Multiplier cố định; cùng một
+  chỗ trong game, mỗi lần 270 s, bật quạt. Thời gian GPU là timestamp của chính payload: thời gian thực trên GPU mà game cũng dùng,
+  nên tăng ở cảnh nặng hơn (X3 đo được 5.6 ms ở chỗ vắng hơn). X2 giữ nhiều khung thật nhất; X4 lấp đều màn hình
+  120 Hz (30 thật × 4). FSR4 ở cùng chỗ: FSR4-SOLIZ 2.3 ms, FSR 4.1.2 4.2 ms mỗi khung.</p>
+
+<div style="break-inside: avoid">
+<h3>Mạng FSR4 trong F7b và F7c (13/12/2026)</h3>
+<p>F7b huấn luyện lại FSR4-SOLIZ trên khung hình GTA VI, theo từng cặp độ phân giải, và chỉ giữ mạng mới ở chỗ nó hơn mạng của F7
+  (sai số so với FSR 4.1.2 trên các khung GTA VI không dùng để huấn luyện).</p>
+<table>
+  <tr><th style="width:26%">Render → Output</th><th style="width:20%">Mạng</th><th>So với mạng của F7</th><th style="width:22%">Frame generation</th></tr>
+  <tr><td>1080p → 1440p (Quality)</td><td>của F7, giữ nguyên</td><td>mạng mới lệch xa hơn 4 %</td><td>x2 / x3 / x4</td></tr>
+  <tr><td>720p → 1440p (Performance)</td><td>của F7, giữ nguyên</td><td>ngang nhau</td><td>x2 / x3 / x4</td></tr>
+  <tr><td>1440p → 1440p (Native AA)</td><td><b>mới</b></td><td>sát FSR 4.1.2 hơn <b>khoảng 21 %</b></td><td>không (chỉ khung thật)</td></tr>
+  <tr><td>1080p → 4K</td><td><b>mới</b></td><td>sát hơn <b>khoảng 7 %</b></td><td>chỉ x2</td></tr>
+  <tr><td>1188p / 1116p → 4K (render lúc khởi chạy)</td><td><b>mới</b> (mạng 1080p → 4K)</td><td>-</td><td>không</td></tr>
+  <tr><td>720p → 4K</td><td><b>mới</b></td><td>sát hơn <b>khoảng 29 %</b>: hết lốm đốm trên tóc, mép bàn tay, sơn xe</td><td>chỉ x2</td></tr>
+  <tr><td>1440p → 4K</td><td>của F7, giữ nguyên</td><td>mạng mới lệch xa hơn 6-20 %</td><td>không</td></tr>
+</table>
+<div class="note"><b>FSR3 nhẹ hơn trong F7b.</b> Bước UI motion bỏ qua các ô màn hình có UI không di chuyển:
+  <b>0.43 → 0.09 ms</b> mỗi khung thật ở x3, kết quả như cũ. Bật mặc định; <code>/data/ps5-fg-uimo-full</code> (Settings,
+  hàng chẩn đoán <i>uimo-full</i>, đổi ngay) bật lại kiểu tìm đầy đủ. Một khối FSR3 ở x3 hiện nay: hai bước resolve ~4.4 ms,
+  bước khởi đầu 0.47 ms, copy 0.19 ms, pyramid 0.10 ms, UI motion 0.09 ms.</div>
+<div class="note"><b>F7c: FSR4 FULL ở 720p → 4K chạy model Ultra Performance của chính FSR4.</b> Tới F7b, chỗ này chạy
+  model Quality (làm cho khoảng 1.5x), nên vỡ khối khi camera di chuyển và bị nhấp nháy. So với FSR 4.1.2 trên PC
+  với khung GTA VI 720p → 4K: sai số 2.24 → <b>0.89</b>, nhấp nháy 2.36 → <b>0.51</b> (FSR 4.1.2: 0.59). Mọi
+  cặp khác và mọi mạng FSR4-SOLIZ đều là của F7b.</div>
+</div>
+
+<h2>5. Frame generation</h2>
+<h3>Frame gen và Multiplier</h3>
+<ul>
+  <li><b>ON / X2:</b> một khung sinh ra sau mỗi khung thật. <b>X3</b> cho phép tới hai, <b>X4</b> tới ba.</li>
+  <li><b>UNLOCK FG 120HZ</b> chọn hệ số theo frame rate của chính game: x2 khi trên 50 fps, x3 dưới 46.1, x4 dưới 33.3 (với X4).
+    Bộ giới hạn khung hình chạy theo (60 / 40 / 30 fps thật).</li>
+  <li><b>Output 4K chỉ có x2.</b> X3 và X4 giữ Output ở 1440P suốt phiên chơi.</li>
+  <li><b>Render trên 1080p chỉ hiện khung thật</b> (Native AA ở 1440p, 1440p → 4K, các render 1116p / 1188p lúc khởi chạy):
+    frame generation cần render từ 1080p trở xuống. Log của worker ghi <i>render size … is outside 256x144..1920x1080</i>.</li>
+</ul>
+<figure>
+  <img src="../readme/fsr4/in-game-x3.jpg" alt="Một khung do FSR3 sinh ra ở x3 cùng FSR4-SOLIZ, kèm thanh thông số" style="width:96%">
+  <figcaption>ON X3 cùng FSR4-SOLIZ 1080p → 1440p trên PS5 thường: 34.5 thật + 67.2 sinh ra = 101.7 fps. Một khung sinh ra,
+    chụp từ xa, thanh thông số giữ nguyên như trên màn hình.</figcaption>
+</figure>
+<h3>Các generator</h3>
+<table>
+  <tr><th style="width:17%">Generator</th><th>Là gì</th></tr>
+  <tr><td><code>MOTION</code></td><td>Có sẵn, dùng motion vector của game; sinh một khung.</td></tr>
+  <tr><td><code>FSR3</code></td><td>Optical flow và nội suy của AMD FSR 3.1 (MIT); sinh các khung thêm cho X3 / X4.</td></tr>
+  <tr><td><code>LSFG</code></td><td>LSFG 3.1 của Lossless Scaling; cần <code>Lossless.dll</code> của bạn (mục 1). Một khung sau mỗi
+    khung thật (x2), ở Output 1440P và 4K (ví dụ 1080p → 2160p). Chỉ dựa vào hình ảnh, không motion vector: HUD có thể hơi nhòe.</td></tr>
+</table>
+<div class="note"><b>Mỗi phiên chơi một generator.</b> Hàng Generator (MOTION → FSR3 → LSFG) chọn generator cho
+  <b>lần mở sau</b>; các generator khác không được nạp, để dành bộ nhớ cho LSFG và Output 4K. Chọn FSR3 hoặc LSFG sẽ bật lại
+  hàng Frame gen. Tạo file qua FTP rồi mở lại game: <code>/data/ps5-fg-f4o-live</code> về cách cũ (MOTION nằm sẵn dưới FSR3,
+  hàng đổi ngay khi chơi), <code>/data/ps5-fg-f4t-no4k</code> giữ LSFG ở 1440P, <code>/data/ps5-fg-f4t-off</code> bỏ LSFG khỏi hàng.</div>
+
+<h2>6. Cài đặt đồ họa của game</h2>
+<ul>
+  <li><b>Upscaling › Graphics menu <code>ON</code></b> (lần mở sau): thêm tab ẩn <i>Graphics Settings</i> của game vào menu
+    Settings của chính game.</li>
+  <li><b>Upscaling › Game graphics <code>ON</code></b> (lần mở sau, PS5 thường): các trang riêng của payload - một <b>Graphics preset</b>
+    (<code>GAME</code>, <code>SERIES X</code>, <code>SERIES S</code>, <code>SERIES S LOW</code>) và một giá trị cho từng thiết lập, lưu trong
+    <code>/data/ps5-fg-game-graphics.txt</code>. Mọi hàng chỉ giảm nhẹ hơn giá trị gốc của game, trừ hai hàng
+    <code>SERIES X</code> nâng lên (bóng đổ ám màu, tầm xa của cỏ) sau khi đã kiểm tra bộ nhớ.</li>
+  <li><b>Đo một thay đổi:</b> tạo <code>/data/ps5-fg-patch-gfxprobe</code> rồi mở lại game. Khi đó mỗi thay đổi bạn làm trong tab
+    Graphics của game sẽ có một bản ghi trước / sau (fps thật, thời gian GPU, số draw) trong
+    <code>/data/ps5-framegen-logs/ps5-gfxset.txt</code>. Đứng yên khi đổi một hàng và chờ khoảng 10 s.</li>
+</ul>
+
+<h2>7. Preset và file cài đặt</h2>
+<ul>
+  <li><code>AUTO</code>, <code>QUALITY</code> và <code>PERFORMANCE</code> có sẵn. Lưu preset riêng từ Tuning › Save as preset, hoặc dưới dạng
+    file text trong <code>/data/ps5-fg-presets/</code>.</li>
+  <li><code>/data/ps5-fg/settings.txt</code> liệt kê mọi tùy chọn kèm vài chữ giải thích; có thể sửa qua FTP nếu muốn.</li>
+  <li>Các file XML PS Patch System của riêng bạn trong <code>/data/ps5-fg-patches/</code> hiện ở Game patches › VI-Patch &amp; XML patches, bên dưới dòng VI-Patch.</li>
+</ul>
+
+<h2>8. VI-Patch</h2>
+<p><a href="https://github.com/ZiZc3/VI-Patch">VI-Patch</a> là một file XML PS Patch System gồm các bản vá GTA VI. Menu chạy
+  chính file của VI-Patch trên một trang riêng; mod này không kèm theo bất cứ phần nào của VI-Patch.</p>
+<ul>
+  <li><b>Lấy file:</b> <code>PPSA38500.xml</code> của VI-Patch từ github.com/ZiZc3/VI-Patch (bản release hoặc <code>src/</code>). Đặt nó ở
+    <code>/data/ps5-fg-patches/VI-Patch.xml</code> (FTP), mở game, rồi vào Game patches › VI-Patch &amp; XML patches › VI-Patch.</li>
+  <li>Lựa chọn áp dụng ở <b>lần mở game sau</b> và vẫn giữ khi bạn thay file bằng bản VI-Patch mới hơn. Một lựa chọn vừa đổi được
+    chạy thử một lần: nếu game không vào được thế giới với nó, lần mở sau sẽ bỏ nó ra (<code>Held</code>).</li>
+  <li>Trang còn có <b>Built in (11)</b>, <b>Untested entries</b> (<code>HIDE</code> / <code>SHOW</code>) và <b>Code room</b>
+    (<code>FITS</code> / <code>NO ROOM</code>).</li>
+</ul>
+<table>
+  <tr><th style="width:20%">Nhóm</th><th style="width:22%">Dòng</th><th>Tác dụng, nút bấm trong game</th></tr>
+  <tr><td>Camera &amp; controls</td><td>First person</td><td><span class="k">R3</span> + <span class="k">D-pad Phải</span>: góc nhìn thứ nhất / thứ ba</td></tr>
+  <tr><td></td><td>Freecam</td><td><span class="k">R3</span> + <span class="k">D-pad Trái</span>; sau đó cần analog để di chuyển và nhìn, R1 / L1 lên /
+    xuống, R2 / L2 nhanh / chậm hơn, D-pad Lên / Xuống chỉnh tốc độ</td></tr>
+  <tr><td></td><td>Gyro aim</td><td>Giữ <span class="k">L2</span> và xoay tay cầm để ngắm</td></tr>
+  <tr><td></td><td>No camera shake</td><td>Không rung máy quay khi bắn, nổ và chạy nhanh</td></tr>
+  <tr><td>Characters</td><td>Play as</td><td><code>LUCIA</code> / <code>MANDY</code> / <code>VICKY</code>: Mandy hoặc Vicky thay chỗ Lucia</td></tr>
+  <tr><td></td><td>No clothing</td><td>Giữ <span class="k">D-pad Xuống</span> rồi bấm <span class="k">R3</span></td></tr>
+  <tr><td></td><td>Uncensored</td><td>Bản AU / NZ: game không bị cắt. Chỉ trong story mode</td></tr>
+  <tr><td></td><td>No criminal profile</td><td>Phạm tội không còn làm giảm hồ sơ tội phạm</td></tr>
+  <tr><td>Gore</td><td>Gore dead bodies</td><td>Xác chết vẫn có thể bị đứt chi</td></tr>
+  <tr><td></td><td>Dismemberment</td><td><code>OFF</code> / <code>25%</code> / <code>50%</code> / <code>100%</code>: xác suất một phát bắn làm đứt chi</td></tr>
+  <tr><td></td><td>Blast dismemberment</td><td>Vụ nổ làm văng chi</td></tr>
+  <tr><td>Picture</td><td>Ultrawide</td><td><code>OFF</code> / <code>21:9</code> / <code>32:9</code>, cho màn hình ultrawide đặt ở chế độ kéo giãn 16:9</td></tr>
+  <tr><td></td><td>No Bloom</td><td>Không còn quầng sáng quanh đèn, mặt trời và bầu trời</td></tr>
+</table>
+<p>Các nút này không có tác dụng khi menu frame generation (L1 + R1 + touchpad) đang mở.</p>
+<ul>
+  <li><b>Không có trong menu:</b> các mục frame rate và độ phân giải, vì Mode và Upscaling đã đặt chúng; và 11 mục đã có sẵn trong
+    mod (Built in (11) nêu dòng cần dùng: Motion blur, Skip intro logos, Story Mode Weather Fix, Dynamic weather, Pro mode, hoặc bật
+    sẵn theo mặc định).</li>
+  <li><b>Code room:</b> mỗi mục đứng một mình đều vừa cạnh code của frame generation, một số cặp thì chưa (No clothing hoặc Play as
+    với Freecam hoặc Gyro aim, Freecam với Gyro aim hoặc Ultrawide, No clothing với Play as, Dismemberment hoặc No criminal
+    profile). Menu từ chối lựa chọn đó và nêu tên mục cần tắt; frame generation luôn khởi động được.</li>
+  <li><b>Freecam và Gyro aim</b> khiến các cài đặt Game graphics / Series S bị bỏ qua khi chúng đang bật.</li>
+  <li><b>Mục chưa thử nghiệm:</b> các mục thêm code hiện <code>UNTESTED</code> cho đến khi Untested entries của trang là
+    <code>SHOW</code>.</li>
+</ul>
+<div class="warn">Đừng bật cùng các mục đó trong PS Patch System nữa, và đừng nạp payload riêng của VI-Patch
+  (<code>vipatch.elf</code>) cùng với frame generation: các tính năng chỉ có trong payload của nó dùng chung vùng đệm code và ô
+  nhớ với frame generation. Những tính năng đó (radio tùy chỉnh, cài đặt ẩn, 120 Hz, bộ lọc màu) không có trong file XML.</div>
+<p class="meta">VI-Patch của ZiZc3 và những người đóng góp: Criminal, HSgod, OverkillLabs3, Eizovoid, TaPiOn-, idarius, Kemerd
+  (VIctory), SoftCastleCode (Freecam), Raul. Bản vá của họ, file của họ; mod này chỉ chạy nó.</p>
+
+<h2>9. Overlay</h2>
+<p>Game patches › Overlay › <code>STATS</code> hiện fps FRAME / REAL / GEN, nhiệt độ và tải CPU, GPU, mức quạt, độ phân giải
+  render, upscaler và định dạng output. Khi thanh của OnionHEN Mod nằm ở trên, thanh này chuyển xuống giữa cạnh dưới.</p>
+<figure><img src="../readme/stats-bar.png" alt="Thanh thông số" style="width:90%"></figure>
+
+<h2>10. Khi gặp sự cố</h2>
+<table>
+  <tr><th style="width:36%">Hiện tượng</th><th>Cách xử lý</th></tr>
+  <tr><td>Không có banner, không có log sau khi mở game</td><td>Chạy ShadowMount+ trước để game truy cập được <code>/data</code>; kiểm tra payload
+    đã được gửi trước khi mở game.</td></tr>
+  <tr><td>Không có frame generation ở Render 1440P</td><td>Bình thường: frame generation cần render từ 1080p trở xuống. Chọn Render
+    <code>1080P</code> (hoặc 720P) và mở lại game nếu hàng đó báo áp dụng ở lần mở sau.</td></tr>
+  <tr><td>Hàng Generator báo <i>LSFG could not start: is Lossless.dll in /data/ps5-lsfg?</i></td><td>Thiếu DLL nên chỉ có
+    khung thật (phiên LSFG không nạp MOTION). Chép DLL vào <code>/data/ps5-lsfg/</code> (mục 1) hoặc chọn MOTION / FSR3, rồi mở lại game.</td></tr>
+  <tr><td>Một hàng báo áp dụng ở lần mở sau</td><td>Đóng hẳn game rồi mở lại.</td></tr>
+  <tr><td>Game mở mà không có frame generation</td><td>Một bản vá khác đã chiếm chỗ của launch hook; log của loader ghi tên các mục cần tắt
+    trong PS Patch System.</td></tr>
+  <tr><td>Lỗi khác</td><td>Đóng game và gửi <code>/data/ps5-fg/report.zip</code> kèm loại máy, firmware và chế độ đang dùng. File chỉ chứa
+    log và cài đặt của phiên chơi, không có gì khác.</td></tr>
+</table>
+<div class="warn">Mỗi lúc chỉ dùng một trình điều khiển quạt (hàng Fan của menu này <i>hoặc</i> của OnionHEN Mod), và chỉ giữ một mục
+  payload frame-gen trong payload manager.</div>
+
+</body>
+</html>

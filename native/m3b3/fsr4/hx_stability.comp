@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A bounded, symmetric input filter for the 2x 720p Model E path.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=0, std140) uniform Params { float strength; };
+layout(binding=1) uniform texture2D sourceColor;
+layout(binding=2, rgba16f) uniform writeonly image2D filteredColor;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 hi = imageSize(filteredColor) - 1;
+    if (any(greaterThan(p,hi))) return;
+    vec4 center = texelFetch(sourceColor,p,0);
+    vec3 sum = vec3(0);
+    float weight = 0;
+    if (strength > 0.0) {
+        // Reject high contrast and chroma boundaries, even at equal luminance.
+        // Normalize by local intensity to handle linear highlights and shadows.
+        for (int y=-1; y<=1; ++y) for (int x=-1; x<=1; ++x) {
+            if (x==0 && y==0) continue;
+            vec3 c = texelFetch(sourceColor,clamp(p+ivec2(x,y),ivec2(0),hi),0).rgb;
+            vec3 delta = c - center.rgb;
+            // Require a local peak or trough along the axis. A step has a
+            // similar neighbour on one side, so leave both sides untouched.
+            vec3 opposite = texelFetch(sourceColor,clamp(p-ivec2(x,y),ivec2(0),hi),0).rgb - center.rgb;
+            if (2.0*dot(delta,opposite) <= 0.5*(dot(delta,delta)+dot(opposite,opposite))) continue;
+            float scale = max(dot(c,c)+dot(center.rgb,center.rgb),0.0001);
+            float w = 1.0 - smoothstep(0.012,0.115,dot(delta,delta)/scale);
+            w *= (x==0 || y==0) ? 2.0 : 1.0;
+            sum += delta*w;
+            weight += w;
+        }
+    }
+    imageStore(filteredColor,p,vec4(center.rgb + sum*(strength/(4.0+weight)),center.a));
+}
