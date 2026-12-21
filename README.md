@@ -28,10 +28,19 @@ Side-by-side PS5 captures, 2x/3x zoomed crops, and visual comparisons across Mod
 
 ## PS5 Benchmarks & Image Quality (`GTA VI`, Base PS5, `720p → 1440p`)
 
-Measured on a base PS5 (`CFI-1014A`, `1280x720 → 2560x1440`, SDR, RCAS Sharpness OFF, `fsr4-skip-taa` ON / TAA `0.00 ms`, `0` skipped frames / `0` errors across settled 15 s windows):
+Frozen-scene showcase capture (daylight pier, fixed camera, no game restart between modes) on a base PS5 with `helixfx-external.elf` (`s8.105`): `1280x720 → 2560x1440`, SDR, FG OFF, RCAS Sharpness OFF, color grade OFF, `fsr4-skip-taa` ON (TAA `0.00 ms` under every neural upscaler), settled 15 s windows, `0` errors / `0` build fails / `0` skipped frames in every mode.
 
-| Upscaler | GPU Time (15 s avg) | Real FPS (FG OFF) | Chain VRAM (320 MiB pool) | Sharpness (`Lap` MID) | Fine Detail (Fence / Foliage) | Night Sand Dark Outliers (`<0.5`) | Visual Highlight |
-|---|---:|---:|---:|---:|---:|---:|---|
+| Upscaler | Upscaler GPU (min–avg) | Real FPS (FG OFF) | Chain VRAM (320 MiB pool) | Sharpness, global (`Lap`) | Distant bridge ROI (`Lap`) | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| **HelixSR Model E (NT16)** | **1.98–2.03 ms** | **46.96 fps** | **142.5 MiB** (16 kernels) | 93.91 | 102.19 | Fastest and lightest; sharper than FSR4 Full in every region at half its cost |
+| **FSR4 Full (`P5h_33`)** | 4.00–4.12 ms | 46.53 fps | 149.7 MiB (14 kernels) | 72.70 | 100.50 | Clean and stable; softer micro-detail than E and K |
+| **HelixSR Model K (`HXPS5K01`)** | 5.04–5.20 ms | 43.66 fps | 263.7 MiB (34 kernels) | **120.70** (3.08× TAA) | **186.31** (4.74× TAA) | Sharpest in all four regions; thin cables and siding resolved best |
+| **HelixSR Model K + `MOTION x2` FG ON** | 4.72–4.80 ms | **29.98 → 59.96 fps** | 263.7 MiB + 178 MiB FG pool | — | — | Locked 60 FPS output (separate FG-ON session) |
+| **Game TAA** *(baseline)* | native | 47.27 fps | 0 MiB | 39.23 | 39.31 | Soft fine detail; distant cables mostly lost |
+
+`Lap` is Laplacian variance (high-frequency energy, higher = sharper); it is not a fidelity score and also rises with aliasing. Full per-region numbers, packs and SHA-256s: **[docs/SHOWCASE-RESULTS.md](docs/SHOWCASE-RESULTS.md)**.
+
+---|---:|---:|---:|---:|---:|---:|---|
 | **HelixSR Model E (NT16)** | **~2.05–2.09 ms** *(3.68–3.73 ms night pier)* | **46.2 fps** | **142.5 MiB** (16 kernels) | 58.01 | 389.94 | 5,332 | Fastest and lightest neural upscaler; organic foliage and strong sharpness |
 | **FSR4 Full (`P5h_33`)** | 4.00–4.48 ms | 45.4 fps | 149.7 MiB (14 kernels) | 50.48 | 403.20 | 1,561 | Cleanest night sand under flashlight and brightest distant point lights |
 | **HelixSR Model K (`HXPS5K01`)** | 5.10–5.40 ms *(4.72–4.80 ms w/ FG ON)* | 44.0–45.5 fps *(**29.98 → 59.96 fps** w/ FG ON)* | 263.7 MiB (34 kernels) | **60.26** | **564.74** | **1,507** *(−71.7% vs E)* | **Leader in sharpness & subpixel geometry** (chain-link fence, distant piers, hair); runs **60 FPS locked with `MOTION x2` FG ON** (`178 MiB` FG pool, `118+ MiB` free kernel RAM) |
