@@ -23,7 +23,7 @@ HX_DEFAULT=1 HX_WAVE_COST=1 HX_OUTPUT_MIX=lds bash tools/helixsr/build_wave32.sh
 HX_DEFAULT=1 HX_WAVE_COST=1 HX_OUTPUT_MIX=fp16 bash tools/helixsr/build_wave32.sh
 ```
 
-O primeiro comando fixa BYOF, Wave32, `fast_fma32` e self-mount no sandbox (sem dependência do ShadowMount+, sem instrumentação), mesmo com variáveis de diagnóstico herdadas. As referências geradas são `artifacts/external-f8-heap/vicefx-external.elf` (payload standalone) e `artifacts/external-f8-heap/vicefx-external-auto.elf` (auto-launcher residente). Os demais comandos geram diagnósticos separados. Nenhum desses comandos envia arquivos ao console. Não versionar pesos, shaders derivados, DLLs, pacotes de modelo ou capturas.
+O primeiro comando fixa BYOF, Wave32, `fast_fma32` e self-mount no sandbox (sem dependência do ShadowMount+, sem instrumentação), mesmo com variáveis de diagnóstico herdadas. As referências geradas são `artifacts/external-f8-heap/helixfx-external.elf` (payload standalone) e `artifacts/external-f8-heap/helixfx-external-auto.elf` (auto-launcher residente). Os demais comandos geram diagnósticos separados. Nenhum desses comandos envia arquivos ao console. Não versionar pesos, shaders derivados, DLLs, pacotes de modelo ou capturas.
 
 ## Model K
 
@@ -68,7 +68,7 @@ export LD_LIBRARY_PATH=artifacts/ps5-build/toolchain/local/usr/lib/x86_64-linux-
 python3 -B tools/helixsr/verify_wave_default.py --nt16 artifacts/ps5-build/toolchain/local/usr/bin/spirv-val
 ```
 
-**Validação remota no PS5 (21/12/2026, `artifacts/ps5ctl/selfmount-nt16-night01/`):** o ELF canônico integrado `vicefx-external.elf` (`9b390a51`, módulo `c960dfa2`, 288 KiB livres) completou 3 ciclos B→A→B (PIDs 256, 278, 301) com todos os 6 pacotes Wave32 NT16 detectados em `/data/helixsr/` (incluindo carga LIVE do split-K de 20 pipelines `2560x1440 -> 2560x1440` com 177,5 MiB VRAM), 16/16 kernels do cache em 8–11 ms e `HX_1440p` em **2,05 / 2,09 ms** (NT16 `fc3b446c`) vs **2,28 ms** (controle `8ced7601`), além de coexistência idempotente do self-mount com `shadowmountplus.elf`.
+**Validação remota no PS5 (21/12/2026, `artifacts/ps5ctl/selfmount-nt16-night01/`):** o ELF canônico integrado `helixfx-external.elf` (`9b390a51`, módulo `c960dfa2`, 288 KiB livres) completou 3 ciclos B→A→B (PIDs 256, 278, 301) com todos os 6 pacotes Wave32 NT16 detectados em `/data/helixsr/` (incluindo carga LIVE do split-K de 20 pipelines `2560x1440 -> 2560x1440` com 177,5 MiB VRAM), 16/16 kernels do cache em 8–11 ms e `HX_1440p` em **2,05 / 2,09 ms** (NT16 `fc3b446c`) vs **2,28 ms** (controle `8ced7601`), além de coexistência idempotente do self-mount com `shadowmountplus.elf`.
 
 ## Arquivo local
 

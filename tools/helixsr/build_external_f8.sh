@@ -27,12 +27,12 @@ PYTHONPATH="$A/../tools/helixsr" python3 -B -c 'import sys,pathlib,f8_tables; f8
 cp "$A/external-f8-heap/fsr4_f4_data.h" native/m3b3/fsr4/
 bash toolchain/fsr4/build-helixsr-byof-wsl.sh
 python3 -B "$A/../tools/helixsr/check_hx_region.py" native/one/vicefx-helixsr-byof.elf
-cp native/one/vicefx-helixsr-byof.elf "$A/external-f8-heap/vicefx-external.elf"
+cp native/one/vicefx-helixsr-byof.elf "$A/external-f8-heap/helixfx-external.elf"
 python3 - "$A/external-f8-heap" <<'PY'
 from pathlib import Path
 import sys
 d=Path(sys.argv[1])
-elf=(d/'vicefx-external.elf').read_bytes()
+elf=(d/'helixfx-external.elf').read_bytes()
 for sig in (b'HXPS5B01', b'HELIXSR E', b'FSR4 external', b'fsr4-f8-lite.f4bin', b'fsr4-f8-full.f4bin'):
     if sig not in elf:
         raise SystemExit('Comparison backend missing')

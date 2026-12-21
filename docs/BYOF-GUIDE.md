@@ -1,6 +1,6 @@
 # BYOF Guide — Bring Your Own File (`ps5-helixfx`)
 
-`ps5-helixfx` enforces a **strict Bring Your Own File (BYOF)** architecture. Neither this repository nor the compiled PS5 payload ELF (`vicefx-external.elf`, built with `NODLL=1`) embeds any proprietary DLSS/HelixSR neural weights, SPIR-V kernels, FSR4 model weights, or third-party DLLs (`Lossless.dll`).
+`ps5-helixfx` enforces a **strict Bring Your Own File (BYOF)** architecture. Neither this repository nor the compiled PS5 payload ELF (`helixfx-external.elf`, built with `NODLL=1`) embeds any proprietary DLSS/HelixSR neural weights, SPIR-V kernels, FSR4 model weights, or third-party DLLs (`Lossless.dll`).
 
 Instead, the PS5 payload provides the open-source Vulkan compute runtime, chunked streaming loader (`f4_stream.h`), on-disk shader cache (`shader_cache.h`), and automatic sandbox `nullfs` self-mount (`sandbox_mount.inc`). At launch, it discovers and loads only the model packs you generate locally from your own files — using either the standalone **[ps5-helixfx-packer](https://github.com/mateusgiordani/ps5-helixfx-packer)** repository or the in-tree scripts under `tools/helixsr-byof/` and `tools/helixsr/` — and place in `/data/helixsr/` (and optionally `/data/ps5-lsfg/`).
 
@@ -156,7 +156,7 @@ curl -T Lossless.dll                         ftp://<PS5-IP>:2121/data/ps5-lsfg/
 ```
 
 ### In-game activation & shader cache behavior
-1. Close the game, send `vicefx-external.elf` to port 9021, and launch the game.
+1. Close the game, send `helixfx-external.elf` to port 9021, and launch the game.
 2. Open the in-game menu (`L1 + R1 + touchpad`) → **Upscaling** → choose **`HELIXSR E`**, **`HELIXSR K`**, **`FSR4-SOLIZ`**, or **`FSR4`**, and set **Game TAA under FSR4** to **`SKIP`**.
 3. **On-disk shader cache (`/data/ps5-framegen-cache/<driver-build>/`):**
    - The **first** time you select an upscaler on a new ELF build, the PS5 compiles its compute pipelines and stores the compiled binaries on disk (up to `64 MiB`).

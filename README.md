@@ -4,7 +4,7 @@
 
 **ps5-helixfx** is a community **GPL-3.0** fork of **[windystrife/ps5-vicefx](https://github.com/windystrife/ps5-vicefx)** (built on **[Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)**) focused on running user-provided **HelixSR Model E**, **HelixSR Model K**, and external **FSR4** neural upscalers on jailbroken PS5 consoles through a **strict Bring Your Own File (BYOF)** runtime — with **no ShadowMount+ dependency**.
 
-One unified payload ELF (`vicefx-external.elf`, built with `NODLL=1`) provides **HELIXSR E**, **HELIXSR K**, **FSR4-SOLIZ LITE**, **FSR 4.1.2 Full**, and **MOTION / FSR3 / LSFG** frame generation side by side, with zero proprietary models, shaders, or DLLs embedded in Git or in the binary.
+One unified payload ELF (`helixfx-external.elf`, built with `NODLL=1`) provides **HELIXSR E**, **HELIXSR K**, **FSR4-SOLIZ LITE**, **FSR 4.1.2 Full**, and **MOTION / FSR3 / LSFG** frame generation side by side, with zero proprietary models, shaders, or DLLs embedded in Git or in the binary.
 
 ---
 
@@ -43,8 +43,8 @@ Measured on a base PS5 (`CFI-1014A`, `1280x720 → 2560x1440`, SDR, RCAS Sharpne
 
 ### 1. Download the PS5 payload ELF
 Download the latest release assets from **[Releases](https://github.com/mateusgiordani/ps5-helixfx/releases)**:
-- `vicefx-external.elf` — standalone payload (catches the next launch)
-- `vicefx-external-auto.elf` — resident auto-launcher (arms every launch until reboot)
+- `helixfx-external.elf` — standalone payload (catches the next launch)
+- `helixfx-external-auto.elf` — resident auto-launcher (arms every launch until reboot)
 - Verify with `SHA256SUMS.txt`.
 
 ### 2. Prepare and copy your own BYOF packs
@@ -61,7 +61,7 @@ Copy only the packs you want to your PS5 over FTP:
 
 ### 3. Send and play (no ShadowMount+ required)
 1. Make sure the game is closed on your jailbroken PS5 (with ELF loader on port `9021` and `kstuff` running).
-2. Send `vicefx-external.elf` (or `vicefx-external-auto.elf`) to port `9021`.
+2. Send `helixfx-external.elf` (or `helixfx-external-auto.elf`) to port `9021`.
 3. Launch the game and load your save — `/data` is mounted into the game sandbox automatically and unmounted cleanly on exit.
 4. Open the in-game menu with **L1 + R1 + touchpad** → **Upscaling** → select **`HELIXSR E`**, **`HELIXSR K`**, **`FSR4-SOLIZ`**, or **`FSR4`**, and set **Game TAA under FSR4** to **`SKIP`**.
 

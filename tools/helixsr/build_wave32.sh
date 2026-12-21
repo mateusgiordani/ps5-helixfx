@@ -213,11 +213,11 @@ if [ "$width" = default ]; then
         cp "$module" "$O/mod-native.elf"
         sha256sum "$O/mod-native.elf"
     fi
-    cp "$elf" "$O/vicefx-external.elf"
-    PAYLOAD="$(realpath "$elf")" OUT=vicefx-external-auto.elf bash native/auto/build.sh
-    grep -aqF 'cleaned up orphan mount' native/auto/vicefx-external-auto.elf
-    cp native/auto/vicefx-external-auto.elf "$O/vicefx-external-auto.elf"
-    sha256sum "$O/vicefx-external.elf" "$O/vicefx-external-auto.elf"
+    cp "$elf" "$O/helixfx-external.elf"
+    PAYLOAD="$(realpath "$elf")" OUT=helixfx-external-auto.elf bash native/auto/build.sh
+    grep -aqF 'cleaned up orphan mount' native/auto/helixfx-external-auto.elf
+    cp native/auto/helixfx-external-auto.elf "$O/helixfx-external-auto.elf"
+    sha256sum "$O/helixfx-external.elf" "$O/helixfx-external-auto.elf"
     exit 0
 elif [ "$width" = ab ]; then grep -aqF "HX AB verified phase" "$elf"; grep -aqF "HelixSR wave" "$elf"; elif [ "$width" = split ]; then grep -aqF "HX SPLIT verified phase" "$elf"; else grep -aqF "HX W$width verified phase" "$elf"; fi
 [ "$width" = ab ] || grep -aqF "model-e-w$width-" "$elf"
