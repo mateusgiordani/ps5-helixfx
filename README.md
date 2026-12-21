@@ -2,7 +2,7 @@
 
 # ps5-helixfx
 
-**ps5-helixfx** is a community **GPL-3.0** fork of **[windystrife/ps5-vicefx](https://github.com/windystrife/ps5-vicefx)** (built on **[Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)**) focused on running user-provided **HelixSR Model E**, **HelixSR Model K**, and external **FSR4** neural upscalers on jailbroken PS5 consoles through a **strict Bring Your Own File (BYOF)** runtime — with **no ShadowMount+ dependency**.
+**ps5-helixfx** is a community **GPL-3.0** fork of **[windystrife/ps5-vicefx](https://github.com/windystrife/ps5-vicefx)** (built on **[Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)**) focused on running user-provided **DLSS upscalers built with HelixSR**, supporting **Model E** (DLSS 3.7 CNN, Preset E) and **Model K** (DLSS 4 transformer, Preset K), both built from NVIDIA's DLSS SDK 310.7.0 DLL, plus external **FSR4** neural upscalers, on jailbroken PS5 consoles through a **strict Bring Your Own File (BYOF)** runtime — with **no ShadowMount+ dependency**.
 
 One unified payload ELF (`helixfx-external.elf`, built with `NODLL=1`) provides **HELIXSR E**, **HELIXSR K**, **FSR4-SOLIZ LITE**, **FSR 4.1.2 Full**, and **MOTION / FSR3 / LSFG** frame generation side by side, with zero proprietary models, shaders, or DLLs embedded in Git or in the binary.
 
@@ -28,7 +28,7 @@ Side-by-side PS5 captures, 2x/3x zoomed crops, and visual comparisons across Mod
 
 ## Why?
 
-You may be wondering why anyone would run DLSS-class upscaling on a PS5. Honest answer: because it's cool.
+You may be wondering why anyone would run DLSS on a PS5. Honest answer: because it's cool.
 
 ---
 
