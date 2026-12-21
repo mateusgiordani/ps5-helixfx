@@ -38,13 +38,7 @@ Frozen-scene showcase capture (daylight pier, fixed camera, no game restart betw
 | **HelixSR Model K + `MOTION x2` FG ON** | 4.72–4.80 ms | **29.98 → 59.96 fps** | 263.7 MiB + 178 MiB FG pool | — | — | Locked 60 FPS output (separate FG-ON session) |
 | **Game TAA** *(baseline)* | native | 47.27 fps | 0 MiB | 39.23 | 39.31 | Soft fine detail; distant cables mostly lost |
 
-`Lap` is Laplacian variance (high-frequency energy, higher = sharper); it is not a fidelity score and also rises with aliasing. Full per-region numbers, packs and SHA-256s: **[docs/SHOWCASE-RESULTS.md](docs/SHOWCASE-RESULTS.md)**.
-
----|---:|---:|---:|---:|---:|---:|---|
-| **HelixSR Model E (NT16)** | **~2.05–2.09 ms** *(3.68–3.73 ms night pier)* | **46.2 fps** | **142.5 MiB** (16 kernels) | 58.01 | 389.94 | 5,332 | Fastest and lightest neural upscaler; organic foliage and strong sharpness |
-| **FSR4 Full (`P5h_33`)** | 4.00–4.48 ms | 45.4 fps | 149.7 MiB (14 kernels) | 50.48 | 403.20 | 1,561 | Cleanest night sand under flashlight and brightest distant point lights |
-| **HelixSR Model K (`HXPS5K01`)** | 5.10–5.40 ms *(4.72–4.80 ms w/ FG ON)* | 44.0–45.5 fps *(**29.98 → 59.96 fps** w/ FG ON)* | 263.7 MiB (34 kernels) | **60.26** | **564.74** | **1,507** *(−71.7% vs E)* | **Leader in sharpness & subpixel geometry** (chain-link fence, distant piers, hair); runs **60 FPS locked with `MOTION x2` FG ON** (`178 MiB` FG pool, `118+ MiB` free kernel RAM) |
-| **Game TAA** *(baseline)* | native | 46.2 fps | 0 MiB | 32.97 | 178.19 | 3,354 | Soft/blurry fine detail and distant lights |
+`Lap` is Laplacian variance (high-frequency energy, higher = sharper); it is not a fidelity score and also rises with aliasing. Full per-region numbers, method and pack details: **[docs/SHOWCASE-RESULTS.md](docs/SHOWCASE-RESULTS.md)**.
 
 ---
 
