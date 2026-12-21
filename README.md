@@ -51,10 +51,23 @@ Frozen-scene showcase capture (daylight pier, fixed camera, no game restart betw
 ## Quickstart
 
 ### 1. Download the PS5 payload ELF
-Download the latest release assets from **[Releases](https://github.com/mateusgiordani/ps5-helixfx/releases)**:
+In [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager), add the [PS5 Frame Generation catalog](https://github.com/mateusgiordani/ps5-framegen-payloads) as a custom repository using this URL:
+
+`https://github.com/mateusgiordani/ps5-framegen-payloads/releases/latest/download/payloads.json`
+
+Install **HelixFX**. The Manager verifies the standalone ELF against the catalog SHA-256. Model packs and DLLs stay external. Continue with step 2.
+
+For manual installation, download the latest release assets from **[Releases](https://github.com/mateusgiordani/ps5-helixfx/releases)**:
 - `helixfx-external.elf` — standalone payload (catches the next launch)
 - `helixfx-external-auto.elf` — resident auto-launcher (arms every launch until reboot)
 - Verify with `SHA256SUMS.txt`.
+
+<details>
+<summary>Release maintainers</summary>
+
+The canonical build (`bash tools/helixsr/build_canonical.sh`) writes both ELFs and `SHA256SUMS.txt` under `artifacts/external-f8-heap/`. Run `sha256sum -c SHA256SUMS.txt` there. Attach only those three files to a new stable release. Keep the standalone filename unchanged so the catalog can select it and refresh the tag, URL, date and checksum. Never upload the entire build directory.
+
+</details>
 
 ### 2. Prepare and copy your own BYOF packs
 Generate and validate your local `.hxbin` (Model E / Model K) and `.f4bin` (FSR4) packs from your own files using the standalone **[ps5-helixfx-packer](https://github.com/mateusgiordani/ps5-helixfx-packer)** repository and **[docs/BYOF-GUIDE.md](docs/BYOF-GUIDE.md)**.
@@ -70,7 +83,7 @@ Copy only the packs you want to your PS5 over FTP:
 
 ### 3. Send and play (no ShadowMount+ required)
 1. Make sure the game is closed on your jailbroken PS5 (with ELF loader on port `9021` and `kstuff` running).
-2. Send `helixfx-external.elf` (or `helixfx-external-auto.elf`) to port `9021`.
+2. Launch the installed **HelixFX** in Payload Manager before each game launch. For manual installation, send the chosen ELF to port `9021` once instead.
 3. Launch the game and load your save — `/data` is mounted into the game sandbox automatically and unmounted cleanly on exit.
 4. Open the in-game menu with **L1 + R1 + touchpad** → **Upscaling** → select **`HELIXSR E`**, **`HELIXSR K`**, **`FSR4-SOLIZ`**, or **`FSR4`**, and set **Game TAA under FSR4** to **`SKIP`**.
 

@@ -217,7 +217,12 @@ if [ "$width" = default ]; then
     PAYLOAD="$(realpath "$elf")" OUT=helixfx-external-auto.elf bash native/auto/build.sh
     grep -aqF 'cleaned up orphan mount' native/auto/helixfx-external-auto.elf
     cp native/auto/helixfx-external-auto.elf "$O/helixfx-external-auto.elf"
-    sha256sum "$O/helixfx-external.elf" "$O/helixfx-external-auto.elf"
+    # Use portable basenames for release verification and the Manager catalog.
+    (
+        cd "$O"
+        sha256sum helixfx-external.elf helixfx-external-auto.elf > SHA256SUMS.txt
+        cat SHA256SUMS.txt
+    )
     exit 0
 elif [ "$width" = ab ]; then grep -aqF "HX AB verified phase" "$elf"; grep -aqF "HelixSR wave" "$elf"; elif [ "$width" = split ]; then grep -aqF "HX SPLIT verified phase" "$elf"; else grep -aqF "HX W$width verified phase" "$elf"; fi
 [ "$width" = ab ] || grep -aqF "model-e-w$width-" "$elf"
