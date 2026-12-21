@@ -2137,8 +2137,8 @@ static void md_render(uint16_t *cv, const md_view &v)
     const float L = MD_L;
 #if MD_VICE /* the scene behind the texts; the fork's name over a hot pink shadow 3 px down right */
     md_vice_scene(cv);
-    md_text(cv, MF_TITLE, L + 3, MD_INSET + 37, "VICEFX", md_rgb{255, 46, 136}, 3.f);
-    md_text(cv, MF_TITLE, L, MD_INSET + 34, "VICEFX", MD_WHITE, 3.f, MD_TITLE_GRAD);
+    md_text(cv, MF_TITLE, L + 3, MD_INSET + 37, "HELIXFX", md_rgb{255, 46, 136}, 3.f);
+    md_text(cv, MF_TITLE, L, MD_INSET + 34, "HELIXFX", MD_WHITE, 3.f, MD_TITLE_GRAD);
 #else
     md_text(cv, MF_TITLE, L, MD_INSET + 34, "FRAME GEN", MD_WHITE, 3.f, MD_TITLE_GRAD);
 #endif
@@ -2153,7 +2153,7 @@ static void md_render(uint16_t *cv, const md_view &v)
             : v.page == 3 ? "XML PATCHES" /* VI-Patch above the generic list (THIET-KE-VIPATCH-MENU.md 1.1) */
             : v.page == 2 ? "GAME PATCHES"
             : v.page == 1 ? "TUNING"
-                          : G6_FSR4_F4 ? "GITHUB.COM/WINDYSTRIFE" /* F4 builds (the owner's, 2026-12-04) */
+                          : G6_FSR4_F4 ? "HELIXSR  ·  FSR4  ·  FG"
                                        : "PS5-MVFG  ·  " MD_VERSION,
             MD_VICE ? md_rgb{111, 243, 255} : MD_MAG, 7.f); /* Vice: the logo's cyan (hot pink: 4.7:1 on the sky) */
     const int sx = MD_W - MD_INSET - 150, sy = MD_INSET + 26;
@@ -2278,9 +2278,9 @@ static void md_render(uint16_t *cv, const md_view &v)
     const md_rgb FOOT = {125, 132, 163};
     const float xl = L + md_text_w(MF_FOOT, "MENU BY", 4.f) + 18.f;
     md_text(cv, MF_FOOT, L, yf, "MENU BY", FOOT, 4.f);
-#if G6_FSR4_F4 /* the owner's, 2026-12-05: only windystrife in the F4 builds' footer, as the GitHub address (every
-                * page); ps5-mvfg's author (Swordpdf), who made this menu, is credited in README.md */
-    md_text(cv, MF_FOOT, xl, yf, "GITHUB.COM/WINDYSTRIFE", md_rgb{190, 196, 220}, 3.f);
+#if G6_FSR4_F4 /* Keep upstream menu attribution ("MENU BY WINDYSTRIFE", without URL; Swordpdf's ps5-mvfg menu design
+                * and code are credited in CREDITS.md / README.md as in upstream windystrife/ps5-vicefx). */
+    md_text(cv, MF_FOOT, xl, yf, "WINDYSTRIFE", md_rgb{190, 196, 220}, 3.f);
 #else
     md_image(cv, g_mf_xlogo, (int)(xl + 0.5f), (int)yf + 3, md_rgb{200, 206, 225}, 1.f);
     md_text(cv, MF_FOOT, xl + MF_XLOGO_BOX + 14, yf, "@SWORD_PDF", md_rgb{190, 196, 220}, 3.f);

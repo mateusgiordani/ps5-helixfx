@@ -801,10 +801,10 @@ static void test_vice(void)
 {
     /* the texts, at their widest (md_render's geometry): the title left of the first star (x 520); every subtitle left
      * of the sun on its rows (x >= 747); the chips, three-digit rates and HDR, left of the sun on theirs (x >= 720) */
-    const float title = MD_L + md_text_w(MF_TITLE, "VICEFX", 3.f);
+    const float title = MD_L + md_text_w(MF_TITLE, "HELIXFX", 3.f);
     CHECK(title < 520.f, "the title ends at x %.1f, the first star is at x 520", title);
     const char *subs[8 + MD_GG_NPAGES] = {"TRAINER", "LOOK & WORLD", "UPSCALING", "YOUR XML PATCHES", "GAME PATCHES",
-                                          "TUNING", "GITHUB.COM/WINDYSTRIFE", ("PS5-MVFG  ·  " MD_VERSION)};
+                                          "TUNING", "HELIXSR  ·  FSR4  ·  FG", ("PS5-MVFG  ·  " MD_VERSION)};
     for (int k = 0; k < MD_GG_NPAGES; k++)
         subs[8 + k] = MD_GG_TITLES[k];
     for (const char *s : subs)
