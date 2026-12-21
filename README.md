@@ -27,7 +27,8 @@ Side-by-side PS5 captures, 2x/3x zoomed crops, and visual comparisons across Mod
 ---
 
 ## Why?
-Maybe you are wondering why run dlss on the ps5? my anwser is because its cool. 
+
+You may be wondering why anyone would run DLSS-class upscaling on a PS5. Honest answer: because it's cool.
 
 ---
 
