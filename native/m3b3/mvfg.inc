@@ -515,6 +515,14 @@ static void uim_no_agreement(void)
 }
 static VkSampler g_fg_sampler = VK_NULL_HANDLE;
 
+/* Tracked VMA allocations made by mvfg_init / mvfg_init_store so mvfg_destroy() releases 100% of g_f4fg_pool */
+struct fg_owned_img { VkImage img; VmaAllocation alloc; VkImageView view; };
+struct fg_owned_buf { VkBuffer buf; VmaAllocation alloc; };
+static fg_owned_img g_fg_owned_imgs[64] = {};
+static int g_fg_owned_img_n = 0;
+static fg_owned_buf g_fg_owned_bufs[16] = {};
+static int g_fg_owned_buf_n = 0;
+
 static VkImageView fg_image(VkDevice device, VmaAllocator allocator, uint32_t w, uint32_t h)
 {
     VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -540,7 +548,14 @@ static VkImageView fg_image(VkDevice device, VmaAllocator allocator, uint32_t w,
     vci.format = ici.format;
     vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageView view = VK_NULL_HANDLE;
-    return vkCreateImageView(device, &vci, nullptr, &view) == VK_SUCCESS ? view : VK_NULL_HANDLE;
+    if (vkCreateImageView(device, &vci, nullptr, &view) != VK_SUCCESS)
+    {
+        vmaDestroyImage(allocator, image, alloc);
+        return VK_NULL_HANDLE;
+    }
+    if (g_fg_owned_img_n < (int)(sizeof(g_fg_owned_imgs) / sizeof(g_fg_owned_imgs[0])))
+        g_fg_owned_imgs[g_fg_owned_img_n++] = {image, alloc, view};
+    return view;
 }
 
 static VkBuffer fg_buffer(VmaAllocator allocator, VkDeviceSize bytes, bool mapped, void **out_mapped)
@@ -558,6 +573,8 @@ static VkBuffer fg_buffer(VmaAllocator allocator, VkDeviceSize bytes, bool mappe
     VmaAllocationInfo info = {};
     if (vmaCreateBuffer(allocator, &bci, &aci, &buffer, &alloc, &info) != VK_SUCCESS)
         return VK_NULL_HANDLE;
+    if (g_fg_owned_buf_n < (int)(sizeof(g_fg_owned_bufs) / sizeof(g_fg_owned_bufs[0])))
+        g_fg_owned_bufs[g_fg_owned_buf_n++] = {buffer, alloc};
     if (out_mapped)
         *out_mapped = info.pMappedData;
     return buffer;
@@ -599,7 +616,9 @@ static bool fg_pass(VkDevice device, int pass, const VkDescriptorType *types, ui
     ci.stage.module = module;
     ci.stage.pName = "main";
     ci.layout = g_fg_playout[pass];
-    return vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g_fg_pipe[pass]) == VK_SUCCESS;
+    const VkResult pr = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g_fg_pipe[pass]);
+    vkDestroyShaderModule(device, module, nullptr);
+    return pr == VK_SUCCESS;
 }
 
 /* descriptor writing: up to 12 bindings of one set (FSR3's resolve has 9 with the UI masks) */
@@ -994,7 +1013,8 @@ static void mvfg_init(VkDevice device, VmaAllocator allocator)
     if (g_f4q_diet)
     {
         /* F4q diet: A = P (the previous frame), B = the game's display buffer (this block's raw words), out [0][0] */
-        g_f4q_gview = mv_dummy_view(device, allocator, VK_FORMAT_R8G8B8A8_UNORM);
+        if (!g_f4q_gview) /* reuse across live toggles so the driver's 8-slot raw-view table is never exhausted */
+            g_f4q_gview = mv_dummy_view(device, allocator, VK_FORMAT_R8G8B8A8_UNORM);
         const VkImageView p = g_backend->FrameView(0), out = g_backend->OutputView(0, 0);
         VkDescriptorSet d = VK_NULL_HANDLE, c = VK_NULL_HANDLE;
         if (p && out && g_f4q_gview)
@@ -1131,7 +1151,8 @@ static void mvfg_init_store(VkDevice device, VmaAllocator allocator)
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.maxLod = 0.0f;
     const bool sampler = vkCreateSampler(device, &sci, nullptr, &g_fg_sampler) == VK_SUCCESS && g_fg_sampler;
-    g_f4q_gview = mv_dummy_view(device, allocator, VK_FORMAT_R8G8B8A8_UNORM);
+    if (!g_f4q_gview)
+        g_f4q_gview = mv_dummy_view(device, allocator, VK_FORMAT_R8G8B8A8_UNORM);
     const VkImageView p = g_backend->FrameView(0), out = g_backend->OutputView(0, 0);
     if (sampler && p && g_f4q_gview)
         f4q_copy_build(device, p);
@@ -1152,6 +1173,88 @@ static void mvfg_init_store(VkDevice device, VmaAllocator allocator)
          (void *)g_f4q_copy_set, (void *)g_mv_views[0], (void *)g_mv_views[1],
          g_mv_views[0] && g_mv_views[1] ? "" : " (missing: LSFG SDR only)", miss ? "MISSING" : "READY",
          (unsigned long long)(TSC_NS(c0, tsc()) / 1000000ull));
+}
+
+/* Full teardown of every Vulkan handle & VMA allocation owned by mvfg_init / mvfg_init_store.
+ * Caller MUST have drained all in-flight GPU work before calling this (e.g. live FG OFF drain).
+ * g_f4q_gview is intentionally kept (4 KiB dummy outside g_f4fg_pool) to preserve its driver raw-view slot. */
+static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
+{
+    g_fg_ready = false;
+    g_fg_store_ready = false;
+    g_fg_x4_pyr = false;
+    g_fg_tags_cpu = nullptr;
+    g_fg_tags_mapped = nullptr;
+    if (device)
+    {
+        if (g_f4q_copy_pipe)
+            vkDestroyPipeline(device, g_f4q_copy_pipe, nullptr);
+        if (g_f4q_copy_pool)
+            vkDestroyDescriptorPool(device, g_f4q_copy_pool, nullptr);
+        if (g_f4q_copy_pl)
+            vkDestroyPipelineLayout(device, g_f4q_copy_pl, nullptr);
+        if (g_f4q_copy_dsl)
+            vkDestroyDescriptorSetLayout(device, g_f4q_copy_dsl, nullptr);
+        g_f4q_copy_pipe = VK_NULL_HANDLE;
+        g_f4q_copy_pool = VK_NULL_HANDLE;
+        g_f4q_copy_pl = VK_NULL_HANDLE;
+        g_f4q_copy_dsl = VK_NULL_HANDLE;
+        g_f4q_copy_set = VK_NULL_HANDLE;
+        if (g_fg_pool)
+            vkDestroyDescriptorPool(device, g_fg_pool, nullptr);
+        g_fg_pool = VK_NULL_HANDLE;
+        for (int p = 0; p < FG_PASSES; p++)
+        {
+            if (g_fg_pipe[p])
+                vkDestroyPipeline(device, g_fg_pipe[p], nullptr);
+            if (g_fg_playout[p])
+                vkDestroyPipelineLayout(device, g_fg_playout[p], nullptr);
+            if (g_fg_dsl[p])
+                vkDestroyDescriptorSetLayout(device, g_fg_dsl[p], nullptr);
+            g_fg_pipe[p] = VK_NULL_HANDLE;
+            g_fg_playout[p] = VK_NULL_HANDLE;
+            g_fg_dsl[p] = VK_NULL_HANDLE;
+        }
+        if (g_fg_sampler)
+            vkDestroySampler(device, g_fg_sampler, nullptr);
+        g_fg_sampler = VK_NULL_HANDLE;
+    }
+    g_fg_set_snap = VK_NULL_HANDLE;
+    g_fg_set_prep = VK_NULL_HANDLE;
+    g_fg_set_scatter = VK_NULL_HANDLE;
+    g_fg_set_scatter2 = VK_NULL_HANDLE;
+    g_fg_set_uimask = VK_NULL_HANDLE;
+    g_fg_set_uimo = VK_NULL_HANDLE;
+    g_f4q_set_copy = VK_NULL_HANDLE;
+    memset(g_fg_set_down, 0, sizeof(g_fg_set_down));
+    memset(g_fg_set_up, 0, sizeof(g_fg_set_up));
+    memset(g_fg_set_hole, 0, sizeof(g_fg_set_hole));
+    memset(g_fg_set_resolve, 0, sizeof(g_fg_set_resolve));
+    memset(g_fg_set_resolve_post, 0, sizeof(g_fg_set_resolve_post));
+    for (int i = 0; i < g_fg_owned_img_n; i++)
+    {
+        if (device && g_fg_owned_imgs[i].view)
+            vkDestroyImageView(device, g_fg_owned_imgs[i].view, nullptr);
+        if (allocator && g_fg_owned_imgs[i].img)
+            vmaDestroyImage(allocator, g_fg_owned_imgs[i].img, g_fg_owned_imgs[i].alloc);
+    }
+    g_fg_owned_img_n = 0;
+    g_fg_dil = VK_NULL_HANDLE;
+    memset(g_fg_lvl, 0, sizeof(g_fg_lvl));
+    for (int i = 0; i < g_fg_owned_buf_n; i++)
+    {
+        if (allocator && g_fg_owned_bufs[i].buf)
+            vmaDestroyBuffer(allocator, g_fg_owned_bufs[i].buf, g_fg_owned_bufs[i].alloc);
+    }
+    g_fg_owned_buf_n = 0;
+    g_fg_snap = VK_NULL_HANDLE;
+    g_fg_keys = VK_NULL_HANDLE;
+    g_fg_tags = VK_NULL_HANDLE;
+    g_fg_masks = VK_NULL_HANDLE;
+    g_fg_last_seq = ~0ull;
+    g_fg_rw = g_fg_rh = 0;
+    for (int i = 0; i < 3; i++)
+        g_fg_slot_w[i] = g_fg_slot_h[i] = 0, g_fg_slot_seq[i] = ~0ull;
 }
 
 /* the resolve sets over the sharpening pass's three pictures (post_rcas.inc calls this once they exist) */

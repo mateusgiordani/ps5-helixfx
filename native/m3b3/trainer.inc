@@ -1168,9 +1168,14 @@ static void tr_tick_body(uint64_t t0)
         g_tr_in_veh = -1;
 }
 
+/* live atomic gate: 0 = inert (~2 ns/frame, 0 native calls), 1 = active */
+static volatile uint32_t g_tr_live_enabled = 0;
+
 /* (1) once a game frame (the frame counter moved), (2) on one thread at a time */
 extern "C" __attribute__((used)) void tr_tick(void)
 {
+    if (!__atomic_load_n(&g_tr_live_enabled, __ATOMIC_ACQUIRE))
+        return;
     const int32_t fc = *(volatile int32_t *)(uintptr_t)(GAME_BASE + TR_VA_FRAME);
     if (fc == g_tr_frame)
         return;
@@ -1274,6 +1279,7 @@ static void tr_publish(void)
     if (n > 0)
         tr_write_file(TR_THUNK_FILE, s, (size_t)n);
     g_tr_sw_launch = flag_on("trainer");
+    __atomic_store_n(&g_tr_live_enabled, g_tr_sw_launch ? 1u : 0u, __ATOMIC_RELEASE);
     g_tr_tp_direct = flag_on("tr-tp-direct");
     char buf[512];
     memset(g_tr_slots, 0, sizeof(g_tr_slots));
@@ -1338,6 +1344,8 @@ static void tr_guard(uint64_t now)
 
 static bool tr_tick_ready(uint64_t now)
 {
+    if (!__atomic_load_n(&g_tr_live_enabled, __ATOMIC_ACQUIRE))
+        return false;
     const uint64_t t = g_tr_tick_t;
     return g_tr_shared.anchor && t && now >= t && TSC_NS(t, now) < TR_TICK_LOST_NS;
 }
@@ -2293,7 +2301,7 @@ static void tr_poll(void)
             tr_write_file(TR_SEASON_FILE, s, (size_t)n);
         }
     }
-    /* the State row's Cross: the switch for the next launch */
+    /* the State row's Cross: live toggle (no reboot required) */
     {
         static uint32_t sw_seen = 0;
         const uint32_t sw = g_tr_req_switch;
@@ -2302,7 +2310,19 @@ static void tr_poll(void)
             sw_seen = sw;
             const bool on = !flag_on("trainer");
             flag_set("trainer", on);
-            flog(TR_LOG, "trainer: /data/ps5-fg-trainer %s (applies at the next launch)\n", on ? "created" : "removed");
+            __atomic_store_n(&g_tr_live_enabled, on ? 1u : 0u, __ATOMIC_RELEASE);
+            flog(TR_LOG, "trainer: /data/ps5-fg-trainer %s (live toggle%s)\n", on ? "created" : "removed",
+                 on ? (g_tr_shared.anchor ? ", active now" : ", arming hook within ~1 s") : ", gate OFF now");
+        }
+        else
+        {
+            /* Keep atomic gate synced even when /data/ps5-fg-trainer is toggled externally (e.g. FTP) */
+            const uint32_t want = flag_on("trainer") ? 1u : 0u;
+            if (__atomic_load_n(&g_tr_live_enabled, __ATOMIC_ACQUIRE) != want)
+            {
+                __atomic_store_n(&g_tr_live_enabled, want, __ATOMIC_RELEASE);
+                flog(TR_LOG, "trainer: external flag sync -> live gate %s\n", want ? "ON" : "OFF");
+            }
         }
     }
     /* round 2's holds: cleared without calling anything when the trainer leaves READY (THIET-KE-TRAINER2.md 2.4):
@@ -2345,8 +2365,8 @@ static void tr_poll(void)
     else
     {
         s.state = TR_ST_CLOCK;
-        s.why = !g_tr_sw_launch ? (sw_now ? TR_WHY_SW_NEXT : TR_WHY_SW_OFF)
-                : !g_tr_shared.anchor ? (sw_now ? TR_WHY_NOT_IN : TR_WHY_SW_OFF)
+        s.why = !sw_now ? TR_WHY_SW_OFF
+                : !g_tr_shared.anchor ? ((g_tr_shared.seen && g_tr_shared.fail != TR_FAIL_NONE) ? TR_WHY_NOT_IN : TR_WHY_SW_NEXT)
                                       : TR_WHY_NO_TICK;
     }
     s.bound = g_tr_shared.bound;

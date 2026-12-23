@@ -9,8 +9,18 @@
  * Credits: look_rows.h (the site from ViceTuner v2.3.0 by HSgod, GPL-3.0). */
 #include "look_rows.h"
 
+static int g_look_installed = 0;
+static int g_look_tried = 0;
+
+__attribute__((unused)) static void look_reset_live(void) {
+    g_look_installed = 0;
+    g_look_tried = 0;
+}
+
 static void look_install(pid_t pid, uintptr_t base) {
     struct stat st;
+    if (g_look_installed)
+        return;
     if (stat("/data/ps5-fg-look", &st) != 0) {
         out("look: no /data/ps5-fg-look - no look tick, the game's code is not touched\n");
         return;
@@ -94,5 +104,26 @@ static void look_install(pid_t pid, uintptr_t base) {
     }
     (void)wr(pid, shared + offsetof(struct lk_shared, fail), &fail, 4);
     if (anchor && wr(pid, shared + offsetof(struct lk_shared, anchor), &anchor, 4) != 0)
-        out("look: the tick is in but the module was not told (its State row stays NEXT LAUNCH)\n");
+        out("look: the tick is in but the module was not told (its State row stays ARMING...)\n");
+    if (anchor)
+        g_look_installed = 1;
+}
+
+/* Live watch (called once a second while the game runs): quiet & non-blocking while /data/ps5-fg-look
+ * or LK_THUNK_FILE is absent, installs on-demand the instant the user picks a look in the menu (or via FTP). */
+__attribute__((unused)) static void look_try_live(pid_t pid, uintptr_t base) {
+    if (g_look_installed || pid <= 0 || base == 0)
+        return;
+    struct stat st;
+    if (stat("/data/ps5-fg-look", &st) != 0) {
+        g_look_tried = 0;
+        return;
+    }
+    if (stat(LK_THUNK_FILE, &st) != 0)
+        return; /* module has not published thunk addresses yet; never stall the 1 Hz loop */
+    if (g_look_tried)
+        return;
+    g_look_tried = 1;
+    out("look: /data/ps5-fg-look appeared live - installing look tick now\n");
+    look_install(pid, base);
 }

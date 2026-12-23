@@ -61,6 +61,10 @@ struct mv_pub
 
 /* the GPU side */
 static bool g_mv_ready = false;
+static VkDevice g_mv_dev = VK_NULL_HANDLE;
+static VmaAllocator g_mv_alloc = VK_NULL_HANDLE;
+static VkBuffer g_mv_buf = VK_NULL_HANDLE;
+static VmaAllocation g_mv_buf_alloc = VK_NULL_HANDLE;
 static VkPipeline g_mv_pipeline = VK_NULL_HANDLE;
 static VkPipelineLayout g_mv_playout = VK_NULL_HANDLE;
 static VkDescriptorSet g_mv_set = VK_NULL_HANDLE;
@@ -519,29 +523,10 @@ static void mvview_init(VkDevice device, VmaAllocator allocator)
     g_mv_views[2] = mv_dummy_view(device, allocator, VK_FORMAT_R16G16B16A16_SFLOAT);
     if (!g_mv_views[0] || !g_mv_views[1] || !g_mv_views[2])
         return;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    {
-        VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bci.size = MV_BYTES;
-        bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        VmaAllocationCreateInfo aci = {};
-        aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
-        aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
-        VmaAllocation alloc = VK_NULL_HANDLE;
-        VmaAllocationInfo info = {};
-        r = vmaCreateBuffer(allocator, &bci, &aci, &buffer, &alloc, &info);
-        g_mv_mapped = info.pMappedData;
-        flog(L, "mvview: buffer %zu bytes -> %d, mapped %p\n", MV_BYTES, (int)r, g_mv_mapped);
-        if (r != VK_SUCCESS || !g_mv_mapped)
-            return;
-        /* item 45's all-zero first capture: this memory is CPU-cached (type 12) and may still hold DIRTY lines from an
-         * earlier use of the pool; the save's flush after the GPU write then wrote those stale bytes back over the
-         * GPU's. Clean them out now, before the GPU ever writes here (after this the CPU only reads the buffer, so its
-         * lines stay clean and the save's flush only invalidates). */
-        const uint64_t f0 = tsc();
-        ps5vk_flush_cpu_cache(g_mv_mapped, MV_BYTES);
-        flog(L, "mvview: buffer's CPU cache lines flushed once (%llu us)\n", (unsigned long long)(TSC_NS(f0, tsc()) / 1000ull));
-    }
+    g_mv_dev = device;
+    g_mv_alloc = allocator;
+    /* Lazy 14.1 MiB capture buffer: NOT allocated at boot; created on demand only when /data/ps5-mv-capture or
+     * /data/ps5-ui-capture is armed (saves 14.1 MiB of direct memory in every normal gameplay session). */
     {
         VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
         VkDescriptorPoolCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -558,11 +543,11 @@ static void mvview_init(VkDevice device, VmaAllocator allocator)
             ai.pSetLayouts = &layout;
             r = vkAllocateDescriptorSets(device, &ai, &g_mv_set);
         }
-        flog(L, "mvview: descriptor set -> %d\n", (int)r);
+        flog(L, "mvview: descriptor set -> %d (capture buffer lazy: 0 bytes until armed)\n", (int)r);
         if (r != VK_SUCCESS)
             return;
         VkDescriptorImageInfo ii[3] = {};
-        VkWriteDescriptorSet w[4] = {};
+        VkWriteDescriptorSet w[3] = {};
         for (int i = 0; i < 3; i++)
         {
             ii[i].imageView = g_mv_views[i];
@@ -574,14 +559,7 @@ static void mvview_init(VkDevice device, VmaAllocator allocator)
             w[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             w[i].pImageInfo = &ii[i];
         }
-        VkDescriptorBufferInfo dbi = {buffer, 0, MV_BYTES};
-        w[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[3].dstSet = g_mv_set;
-        w[3].dstBinding = 3;
-        w[3].descriptorCount = 1;
-        w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        w[3].pBufferInfo = &dbi;
-        vkUpdateDescriptorSets(device, 4, w, 0, nullptr);
+        vkUpdateDescriptorSets(device, 3, w, 0, nullptr);
     }
     if (!mv_install_hook())
         return;
@@ -594,12 +572,64 @@ static void mvview_init(VkDevice device, VmaAllocator allocator)
 }
 
 
+/* Allocate the 14.1 MiB capture buffer on demand (frame worker) and bind it to g_mv_set binding 3 */
+static bool mv_buf_ensure(void)
+{
+    if (g_mv_mapped && g_mv_buf)
+        return true;
+    if (!g_mv_dev || !g_mv_alloc || !g_mv_set)
+        return false;
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = MV_BYTES;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo aci = {};
+    aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+    aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    VmaAllocationInfo info = {};
+    const VkResult r = vmaCreateBuffer(g_mv_alloc, &bci, &aci, &g_mv_buf, &g_mv_buf_alloc, &info);
+    if (r != VK_SUCCESS || !info.pMappedData)
+    {
+        if (r == VK_SUCCESS)
+            vmaDestroyBuffer(g_mv_alloc, g_mv_buf, g_mv_buf_alloc);
+        g_mv_buf = VK_NULL_HANDLE;
+        g_mv_buf_alloc = VK_NULL_HANDLE;
+        g_mv_mapped = nullptr;
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvview: lazy buffer %zu bytes FAILED %d\n", MV_BYTES, (int)r);
+        return false;
+    }
+    g_mv_mapped = info.pMappedData;
+    ps5vk_flush_cpu_cache(g_mv_mapped, MV_BYTES);
+    VkDescriptorBufferInfo dbi = {g_mv_buf, 0, MV_BYTES};
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = g_mv_set;
+    w.dstBinding = 3;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w.pBufferInfo = &dbi;
+    vkUpdateDescriptorSets(g_mv_dev, 1, &w, 0, nullptr);
+    flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvview: lazy buffer %zu bytes allocated on demand (mapped %p)\n",
+         MV_BYTES, g_mv_mapped);
+    return true;
+}
+
+static void mv_buf_release(void)
+{
+    if (!g_mv_buf)
+        return;
+    if (g_mv_alloc)
+        vmaDestroyBuffer(g_mv_alloc, g_mv_buf, g_mv_buf_alloc);
+    g_mv_buf = VK_NULL_HANDLE;
+    g_mv_buf_alloc = VK_NULL_HANDLE;
+    g_mv_mapped = nullptr;
+    flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvview: lazy buffer %zu bytes released\n", MV_BYTES);
+}
+
 /* with the live switches (twice a second) */
 static bool g_mv_arm_pending = false; /* the worker takes the misses baseline at its next look (it sees the counter) */
 static void mvview_poll(void)
 {
     const bool want = sw_on("/data/ps5-mv-capture");
-    if (want && !g_mv_flag_seen && g_mv_ready)
+    if (want && !g_mv_flag_seen && g_mv_ready && mv_buf_ensure())
     {
         int fd = open("/data/ps5-framegen-logs/ps5-mv-index.txt", O_WRONLY | O_CREAT | O_TRUNC, 0777);
         if (fd >= 0)
@@ -655,7 +685,7 @@ static void mvview_poll(void)
              "uicap: UI layer %#llx: query rc %d, mapping %#llx .. %#llx prot %#x -> %s\n",
              (unsigned long long)base, q, (unsigned long long)(uintptr_t)start, (unsigned long long)(uintptr_t)end, prot,
              mapped ? "capturing" : "NOT mapped as expected - no capture");
-        if (mapped)
+        if (mapped && mv_buf_ensure())
         {
             int fd = open("/data/ps5-framegen-logs/ps5-mv-index.txt", O_WRONLY | O_CREAT | O_TRUNC, 0777);
             if (fd >= 0)
@@ -675,6 +705,9 @@ static void mvview_poll(void)
         }
     }
     g_mv_ui_flag_seen = ui_want;
+    if (g_mv_buf && __atomic_load_n(&g_mv_left, __ATOMIC_ACQUIRE) <= 0 &&
+        __atomic_load_n(&g_mv_state, __ATOMIC_ACQUIRE) == MV_IDLE && !want && !ui_want)
+        mv_buf_release();
     cal_poll();
     ul_poll(); /* upscale_live.inc */
     lod_bias_poll(); /* lod_bias.inc */
@@ -709,7 +742,7 @@ static void mvview_record(VkCommandBuffer cmd, uint64_t seq, uint64_t misses_now
     }
     if (uimo != UIMO_OFF)
         return;
-    if (!g_mv_ready || __atomic_load_n(&g_mv_left, __ATOMIC_ACQUIRE) <= 0 ||
+    if (!g_mv_ready || !g_mv_mapped || __atomic_load_n(&g_mv_left, __ATOMIC_ACQUIRE) <= 0 ||
         __atomic_load_n(&g_mv_state, __ATOMIC_ACQUIRE) != MV_IDLE || seq < g_mv_next_seq)
         return;
     g_mv_rec_ui = g_mv_ui;

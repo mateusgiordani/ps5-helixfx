@@ -1558,7 +1558,8 @@ static bool f4_buffer(uint32_t bytes, VkBufferUsageFlags usage, VkBuffer *b, Vma
 /* F4n: first - a pool tried before the reserved block (the Frame gen pool, once its store is given); inside_only - never
  * outside those two */
 static bool f4_image(uint32_t w, uint32_t h, VkFormat fmt, bool storage, bool sampled, VkImage *img, VmaAllocation *a,
-                     VkImageView *view, const char *what, VmaPool first = VK_NULL_HANDLE, bool inside_only = false)
+                     VkImageView *view, const char *what, VmaPool first = VK_NULL_HANDLE, bool inside_only = false,
+                     bool use_pool = true)
 {
     VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1587,7 +1588,7 @@ static bool f4_image(uint32_t w, uint32_t h, VkFormat fmt, bool storage, bool sa
         else
             F4L("  alloc %-22s %ux%u: the Frame gen pool gave %d - trying the reserved block\n", what, w, h, (int)r);
     }
-    if (r != VK_SUCCESS && g_f4.pool)
+    if (r != VK_SUCCESS && use_pool && g_f4.pool)
     {
         aci.pool = g_f4.pool;
         r = vmaCreateImage(g_f4.va, &ici, &aci, img, a, nullptr);
@@ -1966,9 +1967,10 @@ static void f4_base_step(void)
                                        VK_FORMAT_R16G16B16A16_SFLOAT};
         static const char *const dn[4] = {"view: motion", "view: depth", "view: colour", "view: TAA output"};
         for (int i = 0; i < 4 && ok; i++)
-            ok = f4_image(8, 8, df[i], i == 3, i != 3, &g_f4.dimg[i], &g_f4.dimg_a[i], &g_f4.dview[i], dn[i]);
+            ok = f4_image(8, 8, df[i], i == 3, i != 3, &g_f4.dimg[i], &g_f4.dimg_a[i], &g_f4.dview[i], dn[i],
+                          VK_NULL_HANDLE, false, false);
         ok = ok && f4_image(8, 1, VK_FORMAT_R32_SFLOAT, true, true, &g_f4.ximg, &g_f4.ximg_a, &g_f4.xview,
-                            "exposure: state");
+                            "exposure: state", VK_NULL_HANDLE, false, false);
         F4L("  command pool, %u command buffers, descriptor pool, sampler, 4 raw views, exposure state: %s (%d)\n",
             F4_RING, ok ? "ok" : "FAILED", (int)r);
     }
@@ -2023,10 +2025,14 @@ static void f4_base_step(void)
 static f4sc_counts g_f4_cache0;  /* shader_cache.h's counters when the load began */
 static uint64_t g_f4_mark_at = 0; /* g_f4c.inserted when the chain became READY */
 static uint64_t g_f4_ns0 = 0; /* set before the first call (f4_tick), so that the product in TSC_NS stays small */
+extern "C" size_t lsfg_heap_reclaim(void); /* heap.cpp: release 100%-empty direct-memory chunks back to kernel */
 static uint64_t f4_ns(void)
 {
     return TSC_NS(g_f4_ns0, tsc());
 }
+static void f4_pool_release(const char *why);
+static bool f4_pool_ensure(int v);
+
 /* the chain's own memory and pipelines back (no block of it is in the game's stream any more) */
 static void f4_variant_destroy(void)
 {
@@ -2089,6 +2095,8 @@ static void f4_variant_destroy(void)
     g_f4.var = -1;
     g_f4.phase = F4P_NONE;
     g_f4.step = 0;
+    if (g_f4.pool && !f4v_staged())
+        f4_pool_release("chain freed");
 }
 static void f4_variant_fail(const char *why, bool mem = false)
 {
@@ -2128,6 +2136,11 @@ static int f4_build_steps(const f4_variant &V)
 /* one step: one of the chain's compiles (13 or 14), the memory, the sets */
 static void f4_build_step(void)
 {
+    if (g_f4.step == 0 && !f4_pool_ensure(g_f4.var))
+    {
+        f4_variant_fail("not enough memory (80 MiB headroom guard)", true);
+        return;
+    }
 #if G6_F4_EXTERNAL
     const unsigned family = f4_var_tab[g_f4.var].family;
     if (family < 2 && g_f4.step == 0)
@@ -2399,6 +2412,11 @@ static void f4_build_step(void)
     g_f4.next_call = 0;
     g_f4.said_first = false;
     g_f4.phase = F4P_READY;
+    {
+        const size_t reclaimed = lsfg_heap_reclaim();
+        if (reclaimed)
+            F4L("heap: reclaimed %.1f MiB after %s build\n", (double)reclaimed / 1048576.0, V.name);
+    }
     g_f4_mark_at = __atomic_load_n(&g_f4c.inserted, __ATOMIC_ACQUIRE);
     __atomic_store_n(&g_f4_load.state, F4L_READY, __ATOMIC_RELEASE);
     g_f4c.rebuilds++;
@@ -2941,6 +2959,7 @@ static uint64_t g_f4m_need_1440 = 0;
 #if G6_FSR4_FG
 /* F4s (fsr4_f4s.inc, included after this file): FSR3 beside FSR4, dry, and the FG block's timestamps */
 static void f4s_start(void);   /* module start, after Frame gen READY: the switches and the crash guard */
+static void f4s_live_teardown(void); /* live FG OFF teardown */
 static void f4s_poll(void);    /* twice a second on the worker: FSR3's build when its rules let it */
 static bool f4s_holds_4k(void); /* Output 4K waits while FSR3 is still to be built at the session's start */
 static const char *f4s_fz_ask(void); /* fsr4_f4k.inc's frame gen set on the diet store: the freeze capture (step 4) */
@@ -2950,6 +2969,7 @@ static volatile int g_f4s_eng = 0;
 #if G6_FSR4_LSFG
 /* F4t (fsr4_f4t.inc, G6_FSR4_LSFG=1): LSFG 3.1 beside FSR4 - g_f4s_eng 2 when its frames are shown */
 static void f4t_start(void);    /* module start, after f4s_start: the switches and the crash guards */
+static void f4t_live_teardown(void); /* live FG OFF teardown */
 static void f4t_poll(void);     /* twice a second on the worker, before f4s_poll: LSFG's build */
 static bool f4t_holds_4k(void); /* Output 4K waits while LSFG is still to be built at the session's start */
 #endif
@@ -3421,8 +3441,8 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
     return ok;
 }
 
-/* module start, after FSR4's reservation (f4_defer): the FG pool, the store and MOTION - or nothing */
-static void f4fg_build(VkDevice device, VmaAllocator allocator)
+/* module start (or live toggle on frame worker): the FG pool, the store and MOTION - or nothing */
+static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker = false)
 {
     if (g_f4o_nogen)
     {
@@ -3608,7 +3628,9 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator)
             VmaAllocator allocator;
         } boot = {device, allocator};
         lsfg_heap_scope(1); /* the compiler's small blocks from our own arena, not the game's heap (heap.cpp) */
-        if (!worker_run([](void *p) { mvfg_init(((f4fg_boot *)p)->device, ((f4fg_boot *)p)->allocator); }, &boot, 3000))
+        if (on_worker)
+            mvfg_init(device, allocator);
+        else if (!worker_run([](void *p) { mvfg_init(((f4fg_boot *)p)->device, ((f4fg_boot *)p)->allocator); }, &boot, 3000))
         {
             flog("/data/ps5-framegen-logs/ps5-worker.txt",
                  "fsr4 F4i: the frame worker did not take MOTION's start-up job - built on the start-up thread\n");
@@ -3629,8 +3651,8 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator)
     }
     if (!store_ok || !fg_up)
     {
-        /* give back what can be: the store's images; the pool too when nothing of MOTION's is left in it (a pipeline
-         * that failed returns before any resource is made) */
+        /* give back everything: MOTION's partial resources + the store's images + the pool itself */
+        mvfg_destroy(device, allocator);
         g_backend = nullptr;
         delete b;
         vmaCalculatePoolStatistics(allocator, pool, &st);
@@ -4083,12 +4105,175 @@ static void f4q_reset_hold(void)
     }
 }
 
+/* Live Frame Gen ON/OFF state machine (runs on the frame worker from f4q_poll):
+ * - OFF at boot costs 0 MiB (no g_f4fg_pool, no g_backend, no mvfg).
+ * - Toggling F4FG_FLAG ON builds the compact diet store + MOTION live (~178 MiB) without reboot.
+ * - Toggling F4FG_FLAG OFF drains in-flight frames (30 frames / 1.5 s), destroys mvfg + g_backend + g_f4fg_pool,
+ *   and returns the full ~178 MiB immediately back to the kernel. */
+enum
+{
+    F4FG_LIVE_OFF = 0,
+    F4FG_LIVE_ON = 1,
+    F4FG_LIVE_STOPPING = 2
+};
+static volatile int g_f4fg_live_state = F4FG_LIVE_OFF;
+static uint64_t g_f4fg_stop_t0 = 0, g_f4fg_stop_seq0 = 0, g_f4fg_stop_last_seq = 0;
+static bool g_f4fg_live_fail = false;
+
+static void f4fg_live_poll(void)
+{
+    if (!g_f4.deferred || !g_f4.dev || !g_f4.va)
+        return;
+    const int y = __atomic_load_n(&g_f4n_yield, __ATOMIC_SEQ_CST);
+    if (y == F4N_Y_STOPPING || y == F4N_Y_WAITK)
+        return; /* do not race F4n's 4K store yield */
+    const bool want = sw_on(F4FG_FLAG);
+    const int st = g_f4fg_live_state;
+    if (st == F4FG_LIVE_OFF)
+    {
+        if (!want)
+        {
+            g_f4fg_live_fail = false;
+            return;
+        }
+        if (g_f4fg_live_fail)
+            return;
+        if (g_f4.phase == F4P_BUILDING || g_f4.phase == F4P_DRAINING || f4v_staged())
+            return; /* wait until any active upscaler transition settles */
+        uint64_t big0 = 0, sum0 = 0;
+        f4fg_free(&big0, &sum0);
+        F4L("F4i live: Frame gen ON requested live (kernel free %.1f MiB, largest %.1f MiB) - building diet store\n",
+            (double)sum0 / 1048576.0, (double)big0 / 1048576.0);
+        flog("/data/ps5-framegen-logs/ps5-worker.txt",
+             "fsr4 F4i live: Frame gen ON requested live (kernel free %.1f MiB) - building\n", (double)sum0 / 1048576.0);
+        g_f4q_diet = true;
+        g_f5_x3 = false;
+        g_f5_x4 = false;
+        g_fg_nomotion = false;
+        g_f4o_nogen = false;
+        g_f4fg_asked = true;
+        f4fg_build(g_f4.dev, g_f4.va, true);
+        const size_t reclaimed = lsfg_heap_reclaim();
+        if (__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
+        {
+            /* Ensure a stale /data/ps5-fg-gens0 from FG-OFF / UNLOCK 60HZ does not silently zero generated frames */
+            if (sw_on("/data/ps5-fg-gens0"))
+                sw_set("/data/ps5-fg-gens0", false);
+            f4s_start();
+#if G6_FSR4_LSFG
+            f4t_start();
+#endif
+            g_f4fg_live_state = F4FG_LIVE_ON;
+            uint64_t big1 = 0, sum1 = 0;
+            f4fg_free(&big1, &sum1);
+            F4L("F4i live: Frame gen READY live (pool %.1f MiB; kernel free %.1f -> %.1f MiB; heap reclaimed %.1f MiB)\n",
+                (double)g_f4fg_pool_bytes / 1048576.0, (double)sum0 / 1048576.0, (double)sum1 / 1048576.0,
+                (double)reclaimed / 1048576.0);
+            flog("/data/ps5-framegen-logs/ps5-worker.txt",
+                 "fsr4 F4i live: Frame gen READY live (pool %.1f MiB; kernel %.1f -> %.1f MiB)\n",
+                 (double)g_f4fg_pool_bytes / 1048576.0, (double)sum0 / 1048576.0, (double)sum1 / 1048576.0);
+        }
+        else
+        {
+            g_f4fg_live_fail = true;
+            F4L("F4i live: Frame gen live build refused (toggle OFF then ON after freeing memory / lowering render to retry)\n");
+        }
+        return;
+    }
+    if (st == F4FG_LIVE_ON)
+    {
+        if (want)
+            return;
+        __atomic_store_n(&g_f4fg_on, false, __ATOMIC_SEQ_CST);
+        g_f4fg_stop_t0 = tsc();
+        g_f4fg_stop_seq0 = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE);
+        g_f4fg_stop_last_seq = __atomic_load_n(&g_worker_done, __ATOMIC_ACQUIRE);
+        g_f4fg_live_state = F4FG_LIVE_STOPPING;
+        F4L("F4i live: Frame gen OFF requested live - F4e drain until present_done & GPU label reach seq %llu\n",
+            (unsigned long long)g_f4fg_stop_last_seq);
+        flog("/data/ps5-framegen-logs/ps5-worker.txt",
+             "fsr4 F4i live: Frame gen OFF - F4e drain to seq %llu before teardown\n",
+             (unsigned long long)g_f4fg_stop_last_seq);
+        return;
+    }
+    if (st == F4FG_LIVE_STOPPING)
+    {
+        /* F4e-grade safe drain:
+         *  1. CPU consumer (present thread) must have finished g_f4fg_stop_last_seq (g_present_done >= last_seq)
+         *     and no async freeze-capture write (g_f4s_write_req) may be reading g_backend mapped memory;
+         *  2. GPU inline marker (*g_label, flushed from CPU cache) must have reached g_f4fg_stop_last_seq
+         *     (or safe unsubmitted fallback: >3 s + >=30 more flips, or 10 s pause timeout). */
+        const uint64_t frames = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE) - g_f4fg_stop_seq0;
+        const uint64_t ns = TSC_NS(g_f4fg_stop_t0, tsc());
+        const uint64_t pdone = __atomic_load_n(&g_present_done, __ATOMIC_ACQUIRE);
+        const bool cpu_done = (g_f4fg_stop_last_seq == 0 || (int64_t)(pdone - g_f4fg_stop_last_seq) >= 0) &&
+                              !__atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE);
+        if (!cpu_done && ns < 10000000000ull)
+            return;
+        bool gpu_done = (g_f4fg_stop_last_seq == 0);
+        uint32_t lbl_val = 0;
+        if (!gpu_done && g_label)
+        {
+            ps5vk_flush_cpu_cache((const void *)g_label, 4);
+            lbl_val = *g_label;
+            gpu_done = (int32_t)(lbl_val - (uint32_t)g_f4fg_stop_last_seq) >= 0;
+        }
+        if (!(ns >= 250000000ull && (gpu_done || (ns >= 3000000000ull && frames >= 30u) || ns >= 10000000000ull)))
+            return;
+        if (!gpu_done)
+            F4L("F4i live: drain fallback (seq %llu, GPU label %u, pdone %llu, %llu flips, %.0f ms)\n",
+                (unsigned long long)g_f4fg_stop_last_seq, lbl_val, (unsigned long long)pdone,
+                (unsigned long long)frames, (double)ns / 1e6);
+        uint64_t big0 = 0, sum0 = 0;
+        f4fg_free(&big0, &sum0);
+        f4s_live_teardown();
+#if G6_FSR4_LSFG
+        f4t_live_teardown();
+#endif
+        mvfg_destroy(g_f4.dev, g_f4.va);
+        lsfg::Backend *const b = g_backend;
+        g_backend = nullptr;
+        delete b;
+        bool pool_freed = false;
+        uint32_t left = 0;
+        const uint64_t was_bytes = g_f4fg_pool_bytes;
+        if (g_f4fg_pool != VK_NULL_HANDLE && g_f4fg_pool != g_f4n_split_pool)
+        {
+            VmaDetailedStatistics vst = {};
+            vmaCalculatePoolStatistics(g_f4.va, g_f4fg_pool, &vst);
+            left = vst.statistics.allocationCount;
+            if (left == 0)
+            {
+                vmaDestroyPool(g_f4.va, g_f4fg_pool);
+                g_f4fg_pool = VK_NULL_HANDLE;
+                g_f4fg_pool_bytes = 0;
+                pool_freed = true;
+            }
+        }
+        const size_t reclaimed = lsfg_heap_reclaim();
+        uint64_t big1 = 0, sum1 = 0;
+        f4fg_free(&big1, &sum1);
+        g_f4fg_live_state = F4FG_LIVE_OFF;
+        g_f4fg_live_fail = false;
+        F4L("F4i live: Frame gen OFF teardown complete (%llu frames, %.0f ms): pool %.1f MiB %s (left=%u); kernel free "
+            "%.1f -> %.1f MiB (heap reclaimed %.1f MiB)\n",
+            (unsigned long long)frames, (double)ns / 1e6, (double)was_bytes / 1048576.0,
+            pool_freed ? "DESTROYED" : "kept", left, (double)sum0 / 1048576.0, (double)sum1 / 1048576.0,
+            (double)reclaimed / 1048576.0);
+        flog("/data/ps5-framegen-logs/ps5-worker.txt",
+             "fsr4 F4i live: Frame gen OFF teardown complete: pool %.1f MiB %s (left=%u); kernel %.1f -> %.1f MiB\n",
+             (double)was_bytes / 1048576.0, pool_freed ? "DESTROYED" : "kept", left, (double)sum0 / 1048576.0,
+             (double)sum1 / 1048576.0);
+    }
+}
+
 /* twice a second (f4_poll, the frame worker: the same thread that records MOTION's frames) */
 static void f4q_poll(void)
 {
     static int s_want = 0;
     static uint64_t s_step_t0 = 0, s_step_k0 = 0;
     static uint32_t s_step_resets = 0, s_step3_said = ~0u;
+    f4fg_live_poll();
     f4q_shape_poll();
     f4q_reset_hold();
     int y = __atomic_load_n(&g_f4n_yield, __ATOMIC_SEQ_CST);
@@ -4932,34 +5117,16 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
         if (g_f4q_diet && !g_f5_x3 && !g_f4o_lsfg && diet_take)
             need = diet_take; /* F4q: all the pairs (rung 2: 8 MiB less margin); F5 x3: the 1440p pairs, as sized here */
 #endif
-        VmaAllocationCreateInfo aci = {};
-        aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
-        uint32_t type = 0;
-        VkResult r = vmaFindMemoryTypeIndex(allocator, ~0u, &aci, &type);
-        VmaPoolCreateInfo pci = {};
-        pci.memoryTypeIndex = type;
-        pci.blockSize = need;
-        pci.minBlockCount = 1; /* allocated here, never given back */
-        pci.maxBlockCount = 1;
-        g_f4.last_want = need;
-        if (r == VK_SUCCESS)
-            r = vmaCreatePool(allocator, &pci, &g_f4.pool);
-        if (r != VK_SUCCESS)
-        {
-            g_f4.pool = VK_NULL_HANDLE;
-            F4L("reservation: %.1f MiB FAILED %d - FSR4 allocates when it is picked, as F4 did (and may fail the same way)\n",
-                (double)need / 1048576.0, (int)r);
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4: reservation of %.1f MiB FAILED %d - lazy allocation\n",
-                 (double)need / 1048576.0, (int)r);
-            f4_mem_report("after the failed reservation", need, true);
-        }
-        else
-        {
-            g_f4.pool_bytes = need;
-            F4L("reservation: %.1f MiB in one block, kept for the session - every chain's images and buffers come from it\n",
-                (double)need / 1048576.0);
-            f4_mem_report("after FSR4's reservation", 0, true);
-        }
+        /* Dynamic right-sized pool: do NOT pre-reserve 320 MiB at boot!
+         * Game TAA keeps 0 MiB; each active upscaler chain allocates only its exact right-sized pool
+         * (~160-176 MiB for Model E / FSR4 <=1440p, ~280 MiB for Model K 1440p) with an 80 MiB kernel headroom guard,
+         * and releases the old pool before allocating a new one. */
+        g_f4.pool = VK_NULL_HANDLE;
+        g_f4.pool_bytes = 0;
+        g_f4.last_want = 0;
+        F4L("reservation: dynamic per-chain pool enabled (0.0 MiB at boot; largest admitted %.1f MiB, 1440p %.1f MiB)\n",
+            (double)need / 1048576.0, (double)g_f4m_need_1440 / 1048576.0);
+        f4_mem_report("after dynamic FSR4 boot (0 MiB reserved)", 0, true);
     }
     /* F4d: which launch profile runs - the sizes the game's upscaler holds now (as the menu reads them); if it is not
      * sized yet, f4_tick says it at the first upscaler call */
@@ -4977,6 +5144,7 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 #if G6_FSR4_FG
     if (g_f4fg_asked)
         f4fg_build(device, allocator); /* F4i: MOTION beside FSR4, or nothing (the F4 log says why) */
+    g_f4fg_live_state = __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE) ? F4FG_LIVE_ON : F4FG_LIVE_OFF;
     if (g_f4fg_asked || sw_on(F4M_DRY_FLAG))
         f4m_fsr3_dry(device, allocator); /* F4m part B: FSR 3.1 FG's memory as UE sizes it, nothing kept */
     if (g_f4fg_asked)
@@ -4987,6 +5155,11 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 #endif
 #endif
     rstat_start(); /* the overlay's DRAWS / GPU TIME: /data/ps5-fg-norstat */
+    {
+        const size_t reclaimed = lsfg_heap_reclaim();
+        if (reclaimed)
+            F4L("heap: reclaimed %.1f MiB of idle compile chunks back to kernel at boot\n", (double)reclaimed / 1048576.0);
+    }
     g_f4.deferred = true;
     pthread_attr_t attr;
     pthread_t th = {};
@@ -5180,9 +5353,141 @@ static void f4_poll(void)
     f4t_poll(); /* F4t: LSFG's build - first, FSR3's waits for it; F4o: or its free */
 #endif
     f4s_poll(); /* F4s: FSR3's build (before the 4K gate below, which waits for it at the session's start) */
+    /* Dynamic pool reclaim on GAME TAA: if user stays in TAA (g_f4_flag == 0) for >= 2 s while a chain sits warm,
+     * drain via F4e and release g_f4.pool (160-280 MiB) back to the kernel. Short toggles keep instant switch. */
+    {
+        static uint64_t s_taa_t0 = 0;
+        const bool taa_idle = __atomic_load_n(&g_f4_flag, __ATOMIC_ACQUIRE) == 0 && g_f4.phase == F4P_READY;
+        if (!taa_idle)
+            s_taa_t0 = 0;
+        else if (!s_taa_t0)
+            s_taa_t0 = tsc();
+        else if (TSC_NS(s_taa_t0, tsc()) >= 2000000000ull && !f4v_staged())
+        {
+            s_taa_t0 = 0;
+            __atomic_store_n(&g_f4_live_var, -1, __ATOMIC_SEQ_CST);
+            g_f4.said_inflight = false;
+            for (uint32_t i = 0; i < F4_RING; i++)
+            {
+                int ready = F4S_READY;
+                (void)__atomic_compare_exchange_n(&g_f4_slots[i].state, &ready, F4S_NONE, false, __ATOMIC_ACQ_REL,
+                                                  __ATOMIC_ACQUIRE);
+            }
+            g_f4.drain_t0 = tsc();
+            g_f4.drain_calls = __atomic_load_n(&g_f4c.calls, __ATOMIC_ACQUIRE);
+            g_f4.phase = F4P_DRAINING;
+            F4L("pool: GAME TAA idle >= 2 s - draining warm chain %s to release pool back to kernel\n",
+                f4_var_tab[g_f4.var].name);
+        }
+        else if (!taa_idle && g_f4.phase == F4P_NONE && g_f4.pool && !f4v_staged())
+            f4_pool_release("idle pool");
+    }
     f4q_poll(); /* F4q: the 4K gate; F4n: Output 4K picked while MOTION runs - MOTION gives its store */
 #endif
 }
+/* Dynamic right-sizing of g_f4.pool per active upscaler variant (0 MiB on TAA, ~160-176 MiB on E/FSR4, ~280 MiB on K) */
+static uint64_t f4_variant_pool_bytes(int v)
+{
+    if (v < 0 || v >= F4_NVAR)
+        return 0;
+    const f4_variant &V = f4_var_tab[v];
+#if G6_HELIXSR_BYOF
+    uint64_t o = V.family == 2 ? hx_bundle_need(V.scratch)
+               : V.family == 3 ? (uint64_t)V.scratch
+                               : ((uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch);
+#else
+    uint64_t o = (uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch;
+#endif
+    for (int i = 0; i < F4_NW; i++)
+        if (f4_w_used(V, i))
+            o += f4_w_tab[i].bytes + 0x10000u;
+    const uint64_t margin = 16ull << 20;
+    return (o + margin + 0x1fffffull) & ~0x1fffffull;
+}
+
+static void f4_pool_release(const char *why)
+{
+    if (!g_f4.pool || !g_f4.va)
+        return;
+    VmaDetailedStatistics st = {};
+    vmaCalculatePoolStatistics(g_f4.va, g_f4.pool, &st);
+    if (st.statistics.allocationCount != 0)
+    {
+        F4L("pool: kept %.1f MiB (%u live allocations remain; %s)\n", (double)g_f4.pool_bytes / 1048576.0,
+            st.statistics.allocationCount, why ? why : "");
+        return;
+    }
+    const uint64_t was = g_f4.pool_bytes;
+    vmaDestroyPool(g_f4.va, g_f4.pool);
+    g_f4.pool = VK_NULL_HANDLE;
+    g_f4.pool_bytes = 0;
+    const size_t reclaimed = lsfg_heap_reclaim();
+    uint64_t big = 0, sum = 0;
+    f4_kernel_free(&big, &sum);
+    F4L("pool: released %.1f MiB (%s; heap reclaimed %.1f MiB; kernel free %.1f MiB, largest %.1f MiB)\n",
+        (double)was / 1048576.0, why ? why : "done", (double)reclaimed / 1048576.0, (double)sum / 1048576.0,
+        (double)big / 1048576.0);
+    flog("/data/ps5-framegen-logs/ps5-worker.txt",
+         "fsr4 pool: released %.1f MiB (%s; kernel free %.1f MiB)\n", (double)was / 1048576.0, why ? why : "done",
+         (double)sum / 1048576.0);
+}
+
+static bool f4_pool_ensure(int v)
+{
+    const uint64_t need = f4_variant_pool_bytes(v);
+    if (!need || !g_f4.va)
+        return false;
+    if (g_f4.pool)
+    {
+        if (g_f4.pool_bytes >= need && g_f4.pool_bytes <= need + (24ull << 20))
+            return true; /* already right-sized for this tier */
+        f4_pool_release("resizing for next upscaler");
+        if (g_f4.pool)
+            return g_f4.pool_bytes >= need; /* could not destroy; reuse if large enough */
+    }
+    uint64_t big = 0, sum = 0;
+    f4_kernel_free(&big, &sum);
+#if G6_FSR4_FG
+    const uint64_t guard = F4FG_HEADROOM;
+#else
+    const uint64_t guard = 80ull << 20;
+#endif
+    if (big < need || sum < need + guard)
+    {
+        F4L("pool: REFUSED %.1f MiB for %s (kernel free %.1f MiB, largest %.1f MiB, %.0f MiB headroom guard)\n",
+            (double)need / 1048576.0, f4_var_tab[v].name, (double)sum / 1048576.0, (double)big / 1048576.0,
+            (double)guard / 1048576.0);
+        return false;
+    }
+    VmaAllocationCreateInfo aci = {};
+    aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+    uint32_t type = 0;
+    VkResult r = vmaFindMemoryTypeIndex(g_f4.va, ~0u, &aci, &type);
+    VmaPoolCreateInfo pci = {};
+    pci.memoryTypeIndex = type;
+    pci.blockSize = need;
+    pci.minBlockCount = 1;
+    pci.maxBlockCount = 1;
+    if (r == VK_SUCCESS)
+        r = vmaCreatePool(g_f4.va, &pci, &g_f4.pool);
+    if (r != VK_SUCCESS || !g_f4.pool)
+    {
+        g_f4.pool = VK_NULL_HANDLE;
+        g_f4.pool_bytes = 0;
+        F4L("pool: %.1f MiB for %s FAILED (%d)\n", (double)need / 1048576.0, f4_var_tab[v].name, (int)r);
+        return false;
+    }
+    g_f4.pool_bytes = need;
+    uint64_t big1 = 0, sum1 = 0;
+    f4_kernel_free(&big1, &sum1);
+    F4L("pool: allocated %.1f MiB for %s (kernel free %.1f -> %.1f MiB)\n", (double)need / 1048576.0,
+        f4_var_tab[v].name, (double)sum / 1048576.0, (double)sum1 / 1048576.0);
+    flog("/data/ps5-framegen-logs/ps5-worker.txt",
+         "fsr4 pool: allocated %.1f MiB for %s (kernel free %.1f -> %.1f MiB)\n", (double)need / 1048576.0,
+         f4_var_tab[v].name, (double)sum / 1048576.0, (double)sum1 / 1048576.0);
+    return true;
+}
+
 /* every loop of the frame worker: one slow step at the most, then this frame's blocks */
 static void f4_tick(void)
 {

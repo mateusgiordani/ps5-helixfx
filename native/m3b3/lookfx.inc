@@ -23,9 +23,12 @@ static volatile uint32_t g_lk_pub = 0;      /* the published buffer, 0 / 1 */
 static volatile uint32_t g_lk_readers = 0;  /* ticks inside lk_apply */
 static volatile uint64_t g_lk_ticks = 0;    /* lk_apply's calls since the start */
 static volatile uint32_t g_lk_applied = 0;  /* entries the last tick applied */
+static volatile uint32_t g_lk_live_enabled = 0; /* atomic gate: 0 = inert (~2 ns/frame), 1 = active */
 
 extern "C" __attribute__((used)) void lk_apply(void)
 {
+    if (!__atomic_load_n(&g_lk_live_enabled, __ATOMIC_ACQUIRE))
+        return;
     __atomic_add_fetch(&g_lk_readers, 1u, __ATOMIC_SEQ_CST);
     const lk_table *t = &g_lk_tab[__atomic_load_n(&g_lk_pub, __ATOMIC_SEQ_CST) & 1u];
     const uint32_t n = t->count;

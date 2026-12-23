@@ -42,6 +42,7 @@ static void lk_load(void)
     const uint32_t entries = lk_build_table(v, t);
     (void)lk_publish_table(t); /* no tick runs yet: always published */
     g_lk = v;
+    __atomic_store_n(&g_lk_live_enabled, (g_lk_sw_launch || !lk_is_stock(v)) ? 1u : 0u, __ATOMIC_RELEASE);
     g_lk_ps.state = lk_state(false, false, false, lk_is_stock(v));
     md_build_lk_page(g_lk, g_lk_ps);
     flog(LK_LOG, "look: thunk %p, shared %p%s; look tick %s; %s %s (%d fields); profile %d (%s), %u entries; "
@@ -113,6 +114,9 @@ static void lk_poll(void)
         g_lk_rev_done = rev;
         g_lk_table_due = true;
         g_lk_save_tsc = now ? now : 1;
+        const bool want_lk = !lk_is_stock(v);
+        __atomic_store_n(&g_lk_live_enabled, want_lk ? 1u : 0u, __ATOMIC_RELEASE);
+        flag_set(LK_SW, want_lk); /* trigger live install in <=1 s without waiting 1 s debounce */
         flag_set("patch-qualitylock", v.qlock != 0);
         flag_set("patch-lodlock", v.llock != 0);
     }
@@ -127,10 +131,12 @@ static void lk_poll(void)
         g_lk_save_tsc = 0;
         lk_save(v);
     }
+    const bool stock = lk_is_stock(v);
+    __atomic_store_n(&g_lk_live_enabled, !stock ? 1u : 0u, __ATOMIC_RELEASE);
     bool tick_in = false;
     const bool ticking = lk_tick_health(now, &tick_in);
     const bool refused = g_lk_shared.seen && g_lk_shared.fail != LK_FAIL_NONE;
-    const int st = lk_state(tick_in, ticking, refused, lk_is_stock(v));
+    const int st = stock ? LK_ST_STOCK : lk_state(tick_in, ticking, refused, false);
     if (st != g_lk_ps.state)
     {
         flog(LK_LOG, "look: State %s -> %s\n", LK_STATE_NAMES[g_lk_ps.state], LK_STATE_NAMES[st]);

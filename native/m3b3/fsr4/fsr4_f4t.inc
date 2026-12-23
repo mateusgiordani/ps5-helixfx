@@ -327,6 +327,23 @@ static void f4t_flow_size(uint32_t *w, uint32_t *h)
     *h = e.height;
 }
 
+static void f4t_free(void);
+static void f4t_live_teardown(void)
+{
+    if (g_f4t.build == 1)
+        f4t_free();
+    g_f4t.build = -2;
+    g_f4t.offered = false;
+    g_f4t.want0 = false;
+    g_f4t.gate_gave_up = false;
+    g_f4t.slots_bad = false;
+    g_f4t.leak = false;
+    g_f4t.views_ok = false;
+    g_f4t.last_seq = ~0ull;
+    __atomic_store_n(&g_f4t_menu, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4t.started, false, __ATOMIC_RELEASE);
+}
+
 /* ================================================================ the switches (module start, after f4s_start) */
 static void f4t_start(void)
 {

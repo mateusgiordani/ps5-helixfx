@@ -35,6 +35,8 @@
 
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
+#include <ps5/mdbg.h>
+#include "../m2r/proc_write.h"
 
 #define TITLE_ID "PPSA38500"
 #define AUTHID_DEBUGGER UINT64_C(0x4800000000010003)
@@ -285,6 +287,40 @@ static void nap(unsigned s) {
 #define SB_AUTO_ONLY 1
 #include "../one/sandbox_mount.inc" /* clean unmount of ps5fg's self-mount on game exit and orphan cleanup */
 
+/* Helpers for live on-demand trainer_install / look_install while the auto-launcher watches a running game */
+static void sleep_ms(unsigned ms) {
+    struct timespec ts = {(time_t)(ms / 1000u), (long)((ms % 1000u) * 1000000u)};
+    nanosleep(&ts, NULL);
+}
+static int proc_stopped(pid_t pid) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid};
+    static unsigned char buf[8192];
+    size_t len = sizeof(buf);
+    if (sysctl(mib, 4, buf, &len, NULL, 0) != 0 || len == 0 || ((struct kinfo_proc *)buf)->ki_pid != pid)
+        return -1;
+    return ((struct kinfo_proc *)buf)->ki_stat == 4;
+}
+static int rd(pid_t pid, uintptr_t addr, void *dst, size_t n) {
+    memset(dst, 0, n);
+    return mdbg_copyout(pid, (intptr_t)addr, dst, n);
+}
+static int wr(pid_t pid, uintptr_t addr, const void *src, size_t n) {
+    uint8_t back[64];
+    if (n > sizeof(back))
+        return -1;
+    if (proc_copyin_paged(kernel_proc_copyin, pid, src, addr, n) == 0 && rd(pid, addr, back, n) == 0 &&
+        memcmp(back, src, n) == 0)
+        return 0;
+    if (proc_copyin_paged(mdbg_copyin, pid, src, addr, n) == 0 && rd(pid, addr, back, n) == 0 &&
+        memcmp(back, src, n) == 0)
+        return 0;
+    return -1;
+}
+#define out logf_
+#include "../one/trainer.inc"
+#include "../one/lookhook.inc"
+#undef out
+
 /* the readings, once a second while the overlay is on and the game runs; F5f: the custom fan, the game running or not
  * (sensors.inc fan_step: nothing at all without a /data/ps5-fg-fan-<C> switch) */
 static void *sensors_thread(void *arg) {
@@ -407,9 +443,18 @@ int main(void) {
             nap(1);
         }
         logf_("cycle %u: the game started (pid %d)\n", cycle, (int)pid);
-        int loaded = 0, healthy = 0, off = 0;
+        int loaded = 0, loader_done = 0, healthy = 0, off = 0;
         unsigned watch_ticks = 0;
+        trainer_reset_live();
+        look_reset_live();
         while (find_game() == pid) {
+            if (loaded && !loader_done && (watch_ticks % 4u) == 0 && file_has(LOADER_LOG, "ps5-fg: done"))
+                loader_done = 1;
+            if (loader_done && (watch_ticks % 4u) == 0) {
+                /* ps5fg.c has finished and exited: zero race for live on-demand hook install */
+                trainer_try_live(pid, 0x400000u);
+                look_try_live(pid, 0x400000u);
+            }
             if (watch_ticks % 8u == 0) {
                 if (!loaded && file_has(LOADER_LOG, "module loader returned 0")) {
                     loaded = 1;

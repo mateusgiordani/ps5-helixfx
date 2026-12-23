@@ -518,10 +518,10 @@ static const char *const MD_F4FG_HELP[2][2] = {
      "Switch OFF live to show real frames only.\nThe frame store stays allocated."}};
 #else
 static const char *const MD_F4FG_HELP[2][2] = {
-    {"Frame generation beside FSR4 (the Generator row picks\nMOTION, FSR3 or LSFG). ON: at the next launch.",
-     "OFF at the next launch: no MOTION, FSR3 or LSFG, real\nframes only. It runs this session until the game closes."},
-    {"ON at the next launch. Generated frames need a render\nof 1080P or less (Upscaling: Render resolution).",
-     "MOTION beside FSR4: one generated frame after each\nreal one (Mode 30→60 or UNLOCK FG). OFF: next launch."}};
+    {"Frame generation beside upscaling (MOTION / FSR3 / LSFG).\nSwitch ON live (~178 MiB lazy pool, no reboot).",
+     "Switching OFF live: drains in-flight frames and frees\n~178 MiB back to the kernel immediately."},
+    {"Arming Frame gen live (render <= 1080P required).\nAllocates ~178 MiB lazy pool with no reboot.",
+     "Frame gen ON live (Mode 30→60 or UNLOCK FG).\nSwitch OFF live anytime to reclaim ~178 MiB."}};
 #endif
 /* the row at ON: NEEDS 1080P (MD_F4FG_ON_NAMES[5]) - [0] the Render row can switch, [1] it is greyed (Upscaler OFF),
  * [2] no Render row this launch */

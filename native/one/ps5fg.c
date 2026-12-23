@@ -557,6 +557,7 @@ static int take_armed_lock(pid_t *other) {
  * payload (the lock is dropped, so a later send or the launcher arms the next launch as usual). */
 #if !ONE_60 && !ONE_CONTROL
 static pid_t g_sensors_pid;
+static uintptr_t g_sensors_base;
 static pthread_t g_sensors_th;
 static int g_sensors_on;
 /* the game still runs. Its pid's start time answers (locks.inc: no shared buffer, unlike proc_stopped) - but on 12-06
@@ -609,8 +610,13 @@ static void *sensors_loop(void *arg) {
                 misses ? "counting misses (5 in a row end the readings)" : "it is still there, the readings go on");
         }
         sleep_ms(1000);
-        /* F5f: the custom fan - held by this payload only while no auto-launcher runs (that one holds it then) */
+        /* Live on-demand hook install for Trainer & Look ticks (zero eboot writes while OFF) */
         const int launcher = sensors_launcher_running();
+        if (!launcher) {
+            trainer_try_live(g_sensors_pid, g_sensors_base);
+            look_try_live(g_sensors_pid, g_sensors_base);
+        }
+        /* F5f: the custom fan - held by this payload only while no auto-launcher runs (that one holds it then) */
         char fmsg[192];
         if (launcher)
             fan_forget();
@@ -637,12 +643,13 @@ static void *sensors_loop(void *arg) {
 }
 /* right after a good module load, so the overlay has its readings from the start (a thread: the registration watch
  * below goes on meanwhile) */
-static void sensors_start(pid_t pid) {
+static void sensors_start(pid_t pid, uintptr_t base) {
     if (sensors_launcher_running())
         return;
     drop_armed_lock();
     sensors_resolve();
     g_sensors_pid = pid;
+    g_sensors_base = base;
     g_sensors_on = pthread_create(&g_sensors_th, NULL, sensors_loop, NULL) == 0;
     out("stats overlay: no auto-launcher running - this payload %s the sensors while the game runs\n",
         g_sensors_on ? "stays and reads" : "could not start a thread to read");
@@ -766,8 +773,18 @@ static void sb_cleanup_on_exit(pid_t pid, int module_running) {
     /* Standalone payload with module running and no sensors thread keeping us alive: stay until the game closes so we
      * unmount cleanly for SceShellCore. */
     out("sandbox mount: waiting for pid %d to close so %s can be unmounted cleanly\n", (int)pid, g_sb_active.mount);
-    while (proc_stopped(pid) >= 0 && find_game() == pid)
+    unsigned sb_ticks = 0;
+    while (proc_stopped(pid) >= 0 && find_game() == pid) {
         sleep_ms(250);
+#if !ONE_60 && !ONE_CONTROL
+        if ((++sb_ticks % 4u) == 0 && !sensors_launcher_running()) {
+            trainer_try_live(pid, 0x400000u);
+            look_try_live(pid, 0x400000u);
+        }
+#else
+        (void)sb_ticks;
+#endif
+    }
     sb_unmount_active("game closed");
 }
 
@@ -974,7 +991,7 @@ int main(void) {
         step("Frame generation did not start.\nClose the game and try again; the log in /data/ps5-framegen-logs says why.");
 #if !ONE_60 /* the 30->60 module has no overlay */
     if (r == 0 || r == 5)
-        sensors_start(pid);
+        sensors_start(pid, base);
 #endif
 #if !ONE_60 /* the Trainer (test): its script tick, only with /data/ps5-fg-trainer */
     if (r == 0 || r == 5)

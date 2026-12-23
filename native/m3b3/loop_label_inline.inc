@@ -40,6 +40,7 @@ struct label_slot
 };
 static label_slot g_lslots[FLIP_RING];
 static volatile uint64_t g_worker_done = 0; /* the last seq the worker finished (worker writes) */
+static volatile uint64_t g_present_done = 0; /* the last seq fully shown (present thread writes) */
 static volatile uint32_t *g_label = nullptr; /* GPU-written: seq of the latest fully rendered frame */
 static uint64_t g_label_wait_ns = 0, g_label_timeouts = 0, g_real_flips = 0, g_real_only = 0;
 static uint64_t g_label_fallbacks = 0;
@@ -1991,7 +1992,7 @@ struct present_job
     const void *real;
     bool real_gpu;   /* the real frame's source is GPU-written (the game's buffer): flush before the copy */
 };
-static volatile uint64_t g_present_done = 0;    /* the last seq fully shown */
+/* g_present_done declared near top of file (used by both present thread and F4e live FG teardown drain) */
 static volatile uint64_t g_present_started = 0; /* the last seq whose chain is over (it ran, or was missed) */
 /* F5d S5: the last seq whose images (its generated frames' outputs, its real frame's source) the present side reads no
  * more - all of them copied into our display buffers. Copy first publishes it after a job's last copy (the copier

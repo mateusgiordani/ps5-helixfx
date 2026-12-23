@@ -156,13 +156,13 @@ enum
     LK_ST_STOCK,  /* no tick, the rows at the game's own */
     LK_ST_COUNT
 };
-static const char *const LK_STATE_NAMES[LK_ST_COUNT] = {"READY", "NEXT LAUNCH", "OFF", "OFF", "STOCK"};
+static const char *const LK_STATE_NAMES[LK_ST_COUNT] = {"ON LIVE", "ARMING...", "OFF", "OFF", "STOCK"};
 static const char *const LK_STATE_HELP[LK_ST_COUNT] = {
-    "READY: the look code runs in the game's colour stage.\nEvery row above it applies at once.",
-    "NEXT LAUNCH: restart the game to put the look code in.\nThe rows are kept in /data/ps5-fg-look.txt.",
+    "ON LIVE: look code runs in the game's colour stage.\nEvery row above it applies at once.",
+    "ARMING...: installing look tick live (~1 s).\nThe rows are kept in /data/ps5-fg-look.txt.",
     "OFF: the game's code differs here; nothing changed.\nSee ps5-fg-loader.txt (its look: lines).",
     "OFF: no tick for 5 s; the page's rows are not applied.\nA load or a cutscene? It comes back by itself.",
-    "STOCK: everything on this page is at the game's own.\nNo look code goes in at the next launch.",
+    "STOCK: everything on this page is at the game's own.\nLook tick is inert (zero overhead).",
 };
 /* the state from what the worker knows */
 static inline int lk_state(bool tick_in, bool ticking, bool refused, bool stock)

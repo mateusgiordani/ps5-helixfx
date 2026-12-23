@@ -370,8 +370,10 @@ static uint64_t g_our_bufs[4] = {0, 0, 0, 0};
 static uint64_t g_our_start = 2;
 static uint64_t g_buf_bytes = BUF_BYTES_EXPECTED;
 static bool g_loop_ready = false;
-/* the frame worker's stack ((b3) in module_start): static, page aligned, in the module's own image */
-alignas(0x4000) static uint8_t g_worker_stack[8u * 1024u * 1024u];
+/* the frame worker's stack ((b3) in module_start): static, page aligned, in the module's own image.
+ * Heavy shader compiles run on ps5vk_pipeline.c's separate PS5VK_COMPILE_STACK_BYTES thread stack, so 2 MiB
+ * leaves >15x headroom for the frame worker while recovering +6 MiB in the 32 MiB early module region. */
+alignas(0x4000) static uint8_t g_worker_stack[2u * 1024u * 1024u];
 extern "C" void lsfg_heap_stats(int *tries, int *chunks, int32_t *alloc_rc, int32_t *map_rc, int *records);
 extern "C" bool lsfg_heap_probe(void);                        /* heap.cpp: one kernel chunk now, or false */
 extern "C" void lsfg_heap_arena(void *base, size_t size);     /* heap.cpp: a block for the small-block arena */
@@ -1847,14 +1849,13 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
         }
 #endif
 #if G6_FSR4_F4 && !G6_FSR4_F1
-        /* F4: LSFG's and MOTION's pipelines cut all of the 32 MiB arena (F0's log: 88 requests found no room), and
-         * the student's 13 kernels cut 29 MiB more (F2b). 80 MiB holds both, so no compile falls back on the game's
-         * nearly full heap. The 32 MiB block below is then ignored (the arena is set once). */
+        /* F4: 48 MiB compile arena (>1.6x above the ~29 MiB cold compile peak, saving 32 MiB of direct memory
+         * vs 80 MiB while keeping every compile off the game's system heap). */
         {
-            void *big = malloc(80u * 1024u * 1024u);
+            void *big = malloc(48u * 1024u * 1024u);
             if (big)
             {
-                lsfg_heap_arena(big, 80u * 1024u * 1024u);
+                lsfg_heap_arena(big, 48u * 1024u * 1024u);
                 /* the test's 32 MiB stack goes back: the compiler's own stacks, the same size, take it. Left here unused
                  * it cost a third 64 MiB chunk of the game's memory at the first compiles */
                 if (rc_create != 0 || joined == 0)

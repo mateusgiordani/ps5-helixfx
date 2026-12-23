@@ -1549,6 +1549,23 @@ static void mk_log(const char *why)
 /* the worker: the switches from the rows' values (a row showing OTHER / MIXED leaves its switches alone) */
 static void menu_write_switches(void)
 {
+#if G6_FSR4_F4
+    {
+        /* When Frame gen is toggled OFF -> ON live, auto-promote UNLOCK 60HZ / OFF (30) out of gens0 so generated
+         * frames actually start without forcing the player to also hunt the Mode row. */
+        static int s_f4fg_prev = -1;
+        const int cur_fg = g_ival[IT_F4FG];
+        if (s_f4fg_prev == 0 && cur_fg >= 1)
+        {
+            if (g_ival[IT_MODE] == MODE_UNLOCKED || g_ival[IT_MODE] == MODE_OFF)
+            {
+                g_ival[IT_MODE] = g_hz_offered ? MODE_60_120 : MODE_30_60;
+                g_menu_change++;
+            }
+        }
+        s_f4fg_prev = cur_fg;
+    }
+#endif
     const int mode = g_ival[IT_MODE];
     if (mode != MODE_OTHER)
     {
@@ -2192,6 +2209,7 @@ static uint64_t g_mstat_t = 0, g_mstat_real0 = 0, g_mstat_gen0 = 0;
 static int g_mthread_rc = -99;
 static bool g_malloc_failed = false;
 static volatile bool g_mmem_ready = false;
+static volatile bool g_mmem_vma_done = false; /* set by menu_alloc_vma so menu_thread never double-allocates from heap.cpp */
 static uint64_t g_mrenders = 0, g_mblends = 0, g_srenders = 0;
 
 /* the present thread: claim the picture on show, then make sure it still is (the menu thread may have swapped) */
@@ -2293,6 +2311,7 @@ static void menu_alloc_vma(VmaAllocator allocator)
     const VkResult r = allocator ? vmaCreateBuffer(allocator, &bci, &aci, &buffer, &alloc, &info) : VK_ERROR_UNKNOWN;
     if (r == VK_SUCCESS && info.pMappedData)
         menu_carve(info.pMappedData);
+    __atomic_store_n(&g_mmem_vma_done, true, __ATOMIC_RELEASE);
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: %llu KiB from the driver's pool%s -> %d (mapped %p)\n",
          (unsigned long long)(MENU_MEM_BYTES >> 10), g_menu_own_block ? ", in a block of its own" : "", (int)r,
          info.pMappedData);
@@ -2696,6 +2715,12 @@ static void *menu_thread(void *arg)
         }
         if (!__atomic_load_n(&g_mmem_ready, __ATOMIC_ACQUIRE))
         {
+            if (!__atomic_load_n(&g_mmem_vma_done, __ATOMIC_ACQUIRE))
+            {
+                /* Bring-up has not called menu_alloc_vma yet: wait instead of double-allocating 24 MiB in heap.cpp */
+                usleep(20000);
+                continue;
+            }
             const bool first = !g_malloc_failed;
             const bool ok = first && menu_alloc();
             if (first) /* one line, not one per opening */

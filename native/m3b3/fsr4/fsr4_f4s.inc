@@ -457,6 +457,20 @@ static bool f4s_place_after(bool)
 #endif /* G6_FSR3 */
 
 static void f4s_sched_reset(void);
+static void f4s_live_teardown(void)
+{
+    if (g_f4s.build == 1)
+        f4s_free();
+    g_f4s.build = -2;
+    g_f4s.live = false;
+    g_f4s.want0 = false;
+    g_f4s.gate_gave_up = false;
+    g_f4s.t_first = 0;
+    g_f4s.wait_said[0] = 0;
+    __atomic_store_n(&g_f4s_menu, F4S_MS_NONE, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4s.started, false, __ATOMIC_RELEASE);
+}
+
 /* module start (f4_defer), after Frame gen READY */
 static void f4s_start(void)
 {

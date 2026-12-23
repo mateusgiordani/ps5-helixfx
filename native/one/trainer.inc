@@ -71,8 +71,18 @@ static int tr_anchor(pid_t pid, uintptr_t base, uint32_t va, const uint8_t *want
     return 0;
 }
 
+static int g_trainer_installed = 0;
+static int g_trainer_tried = 0;
+
+__attribute__((unused)) static void trainer_reset_live(void) {
+    g_trainer_installed = 0;
+    g_trainer_tried = 0;
+}
+
 static void trainer_install(pid_t pid, uintptr_t base) {
     struct stat st;
+    if (g_trainer_installed)
+        return;
     if (stat("/data/ps5-fg-trainer", &st) != 0) {
         out("trainer: no /data/ps5-fg-trainer - no script tick, the game's code is not touched (Hour and Freeze time "
             "work without it)\n");
@@ -217,6 +227,27 @@ static void trainer_install(pid_t pid, uintptr_t base) {
     (void)wr(pid, shared + offsetof(struct tr_shared, fail), &fail, 4);
     if (anchor && wr(pid, shared + offsetof(struct tr_shared, anchor), &anchor, 4) != 0)
         out("trainer: the tick is in but the module was not told (its State row says CLOCK ONLY)\n");
-    if (anchor)
+    if (anchor) {
+        g_trainer_installed = 1;
         out("trainer: script tick in (%s)\n", anchor == 2 ? "anchor B, GET_GAME_TIMER" : "anchor A, script_call");
+    }
+}
+
+/* Live watch (called once a second while the game runs): quiet & non-blocking while /data/ps5-fg-trainer
+ * or TR_THUNK_FILE is absent, installs on-demand the instant the user enables it in the menu (or via FTP). */
+__attribute__((unused)) static void trainer_try_live(pid_t pid, uintptr_t base) {
+    if (g_trainer_installed || pid <= 0 || base == 0)
+        return;
+    struct stat st;
+    if (stat("/data/ps5-fg-trainer", &st) != 0) {
+        g_trainer_tried = 0;
+        return;
+    }
+    if (stat(TR_THUNK_FILE, &st) != 0)
+        return; /* module has not published thunk addresses yet; never stall the 1 Hz loop */
+    if (g_trainer_tried)
+        return;
+    g_trainer_tried = 1;
+    out("trainer: /data/ps5-fg-trainer appeared live - installing script tick now\n");
+    trainer_install(pid, base);
 }

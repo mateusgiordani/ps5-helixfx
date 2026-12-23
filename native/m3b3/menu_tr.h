@@ -99,7 +99,7 @@ enum
     TR_ST_NOTSTORY, /* not story mode (yet), or the game is loading: nothing */
     TR_ST_OFF       /* a mode other than story was seen: nothing until the game closes */
 };
-static const char *const TR_STATE_NAMES[4] = {"READY", "CLOCK ONLY", "NOT STORY", "OFF"};
+static const char *const TR_STATE_NAMES[4] = {"ON LIVE", "CLOCK ONLY", "NOT STORY", "OFF"};
 /* why the state is what it is: the State row's help */
 enum
 {
@@ -115,15 +115,15 @@ enum
     TR_WHY_COUNT
 };
 static const char *const TR_WHY_HELP[TR_WHY_COUNT] = {
-    "Story mode, the script tick runs: every row works.\nCross: no script tick from the next launch.",
-    "No script tick: Hour and Freeze time only.\nCross: the script tick from the next launch.",
-    "The script tick comes in at the next launch.\nCross: not at the next launch after all.",
-    "Story mode, the tick runs. Not at the next launch.\nCross: the script tick at the next launch too.",
-    "The script tick did not go in: see ps5-fg-loader.txt.\nCross: no script tick from the next launch.",
+    "Story mode, script tick ON LIVE: every row works.\nCross: switch script tick OFF live (no reboot).",
+    "No script tick: Hour and Freeze time only.\nCross: enable script tick live (~1 s, no reboot).",
+    "ARMING... Installing script tick live (~1 s).\nCross: cancel and switch script tick OFF.",
+    "Story mode, script tick ON LIVE.\nCross: switch script tick OFF live.",
+    "The script tick did not go in: see ps5-fg-loader.txt.\nCross: switch script tick OFF.",
     "No script tick for 5 s (a load, a cutscene?).\nHour and Freeze time work as without the tick.",
     "Not in story mode, or the game is loading.\nNothing is changed until story mode runs.",
     "A mode other than story was seen.\nNothing is changed until the game is closed.",
-    "Story mode, the tick runs. A mission holds the weather:\nSeason waits for it; free roam after it lets it go.",
+    "Story mode, ON LIVE. A mission holds the weather:\nSeason waits for it; free roam after it lets it go.",
 };
 
 /* each row's own help (line 1, line 2) */

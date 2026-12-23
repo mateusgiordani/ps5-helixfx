@@ -25,6 +25,8 @@ extern "C" {
 int64_t sceKernelGetDirectMemorySize(void);
 int32_t sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t *);
 int32_t sceKernelMapDirectMemory(void **, size_t, int, int, int64_t, size_t);
+int32_t sceKernelMunmap(void *, size_t);
+int32_t sceKernelReleaseDirectMemory(int64_t, size_t);
 }
 
 /* system allocator, set once by lsfg_heap_init from the shared struct */
@@ -53,7 +55,7 @@ extern "C" void lsfg_heap_init(void *(*m)(size_t), void (*f)(void *), void *(*c)
  * compiles wanted ~2.4 GiB of the 768 MiB cap: after ~24 the chunks were full (later compiles fell
  * back to a pthread-allocated stack), and the frame worker's 8 MiB stack then got NULL from both here
  * and the tight system heap -> "worker: stack 0 ... create -99", return 18, loop never armed. */
-struct chunk { uint8_t *base; size_t size; size_t used; };
+struct chunk { uint8_t *base; size_t size; size_t used; int64_t phys; bool owned; };
 static chunk g_chunks[LSFG_MAX_CHUNKS];
 static int g_nchunks = 0;
 
@@ -279,6 +281,8 @@ static void *direct_alloc_locked(size_t size, size_t align, const char *what, co
     ch->base = (uint8_t *)addr;
     ch->size = need;
     ch->used = 0;
+    ch->phys = phys;
+    ch->owned = true;
     size_t off = 0;
     const size_t mis = (uintptr_t)ch->base & (align - 1);
     if (mis)
@@ -554,6 +558,8 @@ extern "C" bool lsfg_heap_probe(void)
             ch->base = (uint8_t *)addr;
             ch->size = LSFG_CHUNK;
             ch->used = 0;
+            ch->phys = phys;
+            ch->owned = true;
             ok = true;
         }
     }
@@ -568,6 +574,8 @@ extern "C" void lsfg_heap_add_chunk(void *base, size_t size)
         ch->base = (uint8_t *)base;
         ch->size = size;
         ch->used = 0;
+        ch->phys = -1;
+        ch->owned = false;
     }
     heap_unlock();
 }
@@ -741,6 +749,60 @@ extern "C" void lsfg_heap_arena(void *base, size_t size)
         g_arena_used = 0;
     }
     heap_unlock();
+}
+
+/* Reclaim 100%-empty kernel-owned direct-memory chunks (no live blocks and not holding the compile arena)
+ * back to the PS5 kernel via sceKernelMunmap + sceKernelReleaseDirectMemory. Safe to call after shader
+ * compilation or live FG build/teardown; returns bytes reclaimed. */
+extern "C" size_t lsfg_heap_reclaim(void)
+{
+    struct rel_item { void *base; size_t size; int64_t phys; };
+    rel_item rel[LSFG_MAX_CHUNKS];
+    int nrel = 0;
+    heap_lock();
+    for (int i = g_nchunks - 1; i >= 0; i--) {
+        chunk *ch = &g_chunks[i];
+        if (!ch->owned || ch->phys < 0 || !ch->base || !ch->size)
+            continue;
+        uint8_t *const lo = ch->base;
+        uint8_t *const hi = ch->base + ch->size;
+        /* Never unmap a chunk holding the small-block compiler arena */
+        if (g_arena_base && g_arena_base >= lo && g_arena_base < hi)
+            continue;
+        bool has_live = false;
+        for (int j = 0; j < g_nlarge; j++) {
+            const uint8_t *const p = (const uint8_t *)g_large[j].ptr;
+            if (p >= lo && p < hi && !g_large[j].freed) {
+                has_live = true;
+                break;
+            }
+        }
+        if (has_live)
+            continue;
+        /* Remove all freed large_rec entries inside this chunk */
+        int dst = 0;
+        for (int j = 0; j < g_nlarge; j++) {
+            const uint8_t *const p = (const uint8_t *)g_large[j].ptr;
+            if (p >= lo && p < hi)
+                continue;
+            if (dst != j)
+                g_large[dst] = g_large[j];
+            dst++;
+        }
+        g_nlarge = dst;
+        rel[nrel++] = {ch->base, ch->size, ch->phys};
+        for (int k = i; k + 1 < g_nchunks; k++)
+            g_chunks[k] = g_chunks[k + 1];
+        g_nchunks--;
+    }
+    heap_unlock();
+    size_t freed_bytes = 0;
+    for (int i = 0; i < nrel; i++) {
+        (void)sceKernelMunmap(rel[i].base, rel[i].size);
+        (void)sceKernelReleaseDirectMemory(rel[i].phys, rel[i].size);
+        freed_bytes += rel[i].size;
+    }
+    return freed_bytes;
 }
 /* +1 before pipelines are built, -1 after: small blocks come from the arena in between (any thread) */
 extern "C" void lsfg_heap_scope(int delta)
