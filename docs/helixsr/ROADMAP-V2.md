@@ -3,9 +3,10 @@
 This document tracks the incremental release plan from **`v1.2`** to **`v2.0`** for running user-provided BYOF upscalers (**DLSS Model E**, **DLSS Model K**, **FSR4 Lite/Full**) and **MOTION / FSR3 / LSFG** frame generation on the PS5 via the ViceFX runtime.
 
 > **Project constraints (unchanged across all releases):**
-> - **Strict BYOF:** Zero proprietary weights, shaders, or DLLs are committed or redistributed. All packs (`.hxbin`, `.f4bin`, `Lossless.dll`) are generated locally by the user from files they own.
+> - **Strict BYOF:** Zero proprietary weights, shaders, or DLLs are committed or redistributed. All packs (`.hxbin`, `.f4bin`, `.pack`) are generated locally by the user from files they own (`NODLL=1`).
 > - **GPL-3.0 & upstream cleanliness:** Preserve GPL-3.0 headers and keep upstream ViceFX files cleanly separated where possible.
-> - **32 MiB early module region budget:** Maintain > 6 MiB free headroom in `check_hx_region.py` so the module loads cleanly inside `reghook`'s pre-allocated region on both base PS5 and PS5 Pro.
+> - **32 MiB early module region budget:** Maintain `> 6 MiB` free headroom in `check_hx_region.py` (currently **`6,256 KiB` free**) so the module loads cleanly inside `reghook`'s pre-allocated region on both base PS5 and PS5 Pro.
+> - **Zero `.bss` overlap with VI-Patch 1.9.5:** Never write into VI-Patch fixed eboot `.bss` slots (`0xE7C5500..0xE7C56D0`, `0xE7C6B00..0xE7C6C10`, `0xE7C7200..0xE7C7C18`, `0xE7C7F00`, `0xE7C7F80`).
 
 ---
 
@@ -13,97 +14,152 @@ This document tracks the incremental release plan from **`v1.2`** to **`v2.0`** 
 
 | Release | Focus | Headline Deliverables |
 |---|---|---|
-| **`v1.2`** | **Critical Stability & Zero `.bss` Conflicts** | Zero-byte `.bss` overlap with VI-Patch 1.9.5; atomic boot with zero toggle flicker / spurious banners; complete `mvfg_destroy()` teardown reset for live FG cycles. |
-| **`v1.3`** | **MOTION & UI-Mask Polish** | 3-state UI-mask (`OFF / ON / DEBUG`), 40 ms UI-mask cadence / stale-mask guard, `pan_fix`, Large Minimap protection, and Clean MOTION preset. |
-| **`v1.4`** | **VRR Pacer, HDR Settle & Loader Web UI** | VRR-aware frame pacer, HDR format-settle protection on boot/mode switch, and Loader Web UI on port `8111` with QR code for phone/LAN control. |
-| **`v1.5`** | **1.x Wrap-up & Evaluation Gate** | Final `1.x` stabilization, expanded Model K real-world traces/profiles, and architectural evaluation of **LSFG 4.0 BYOF** and **XRS** (cross-resolution / upscaler integration). |
-| **`v1.6` – `v1.9`** | **Native GTA VI Settings Menu (Beta)** | Iterative beta integration of HelixFX controls directly inside GTA VI's native Settings UI, with safe coexistence with VI-Patch and XML patches via `user_patches.inc` (`.bss` reservation & dynamic row registration). |
-| **`v2.0`** | **Major Release** | Production-ready native GTA VI Settings menu, full coexistence with VI-Patch / community XML patches, finalized BYOF pipeline, VRR pacer, and clean MOTION/K/E UX. |
+| **`v1.2` / `v1.2.1`** *(shipped)* | **Zero `.bss` Conflicts, Focus FG & `LOCK 60 FG`** | Zero-byte `.bss` overlap with VI-Patch 1.9.5; atomic boot with zero flicker/spurious banners; complete `mvfg_destroy()` reset; Focus FG (`L3+R3`) ON by default; adaptive `LOCK 60 FG` MOTION (`×2`-only, auto-FSR3 on `×3`/other modes). |
+| **`v1.3`** *(Ticket `HX-130`, 3–5d)* | **MOTION & UI-Mask Polish + Upstream Prereqs** | `pan_fix`, Large Minimap protection, 40 ms UI-mask cadence / stale-mask guard (`OFF / ON / DEBUG`), `CLEAN MOTION` preset + `lock60-fg` preset persistence fix, plus upstream `heap.cpp` 64 MiB chunk-leak fix (`6e95586`), PS5 Pro pool fix (`6dac77d`), and `PASS 9` near-wall Guard fix (`58cd1a0`). |
+| **`v1.4`** *(Ticket `HX-140`, 5–7d)* | **Lossless `.pack` BYOF (Phase 1) + Live Switch + HDR Settle** | Unified `HXLSFG01` offline SPIR-V `.pack` for Steam LS `3.1 / 3.2 / 3.3` (zero on-console `vkd3d-shader`), offline `pack_lsfg.py` BYOF packer, live F4e cross-generator switching (`F4FG_LIVE_SWITCHING`) + `f4sc_scope` pipeline cache (`<0.5 s` warm), upstream `PASS 14` fast-turn checker (`58cd1a0`), and `g_hdr_settled` SDR↔HDR boot-flash protection. |
+| **`v1.5`** *(1–2w)* | **VRR Pacer, Loader Web UI (`:8111`), Model K Traces & Evaluation Gate** | VRR-aware frame pacer (`48–120 Hz` + LFC awareness), embedded Loader Web UI on port `8111` + on-screen QR code (`0 B` early-region cost), expanded Model K traces, and architectural gate for **LSFG 4.0 (`lsfg_api_ver=40`)** and **LPZ v2.0 `XRS` / `XRS Sync`**. |
+| **`v1.6` – `v1.9`** | **Native GTA VI Settings Menu (Beta)** | Iterative beta integration of HelixFX controls inside GTA VI's native Settings UI with chained `GX_SITE` text lookup and strict VI-Patch / XML coexistence. |
+| **`v2.0`** | **Major Release** | Production-ready native GTA VI Settings menu, full coexistence with VI-Patch / community XML patches, complete BYOF upscaler + FG stack, VRR pacer, HDR settle, and Web UI (`:8111`). |
+
+> **Sequencing note:** `HX-130` (`v1.3`) and `HX-140` (`v1.4`) are self-contained and can be swapped if we decide to ship Lossless `.pack` BYOF first (taking `heap.cpp` `6e95586` alongside `HX-140`). Running `HX-130` first is recommended because it closes all MOTION/`LOCK 60 FG` polish while fresh and lands the `heap.cpp` memory-reclaim prerequisite before live `.pack` switching relies on it.
 
 ---
 
-## `v1.2` / `v1.2.1` — Critical Stability, Zero `.bss` Conflicts, Focus FG & `LOCK 60 FG` *(implemented & hardware-verified on PS5)*
+## `v1.2` / `v1.2.1` — Critical Stability, Zero `.bss` Conflicts, Focus FG & `LOCK 60 FG` *(shipped & hardware-verified on PS5)*
 
-### 4. `v1.2.1` — Focus FrameGen (`L3+R3`) & Adaptive `LOCK 60 FG` MOTION *(hardware-verified on PS5 Base)*
+### 1. `v1.2.1` — Focus FrameGen (`L3+R3`) & Adaptive `LOCK 60 FG` MOTION *(hardware-verified on Base PS5)*
 
-- **Focus FrameGen ON by default (`f4q-focus-fg`):** `g_f4q_focus_fg` now defaults to `true` (opt-out via `/data/ps5-fg-f4q-focus-fg-off`) so Frame Generation stays running smoothly through GTA VI Focus (`L3+R3` / `focus-mid`), paired with `UL_FX_GLOBAL = MV_PUB_ADDR + 0x90` (`0xE7C5790`) + dedicated-memory `fx own` (zero yellow/purple artifacts).
-- **Adaptive **`LOCK 60 FG`** mode (`MODE_LOCK60_FG`, `/data/ps5-fg-lock60-fg`):** Uncaps real rendering up to 60 fps (`GT_STEP_PATCHED`) and paces MOTION using a per-frame 60 Hz phase accumulator (`l60_gen ∈ {0, 1}`, exact fractional `t ∈ [0.20, 0.80]`), locking display output to **60.00 Hz** on both 60 Hz and 120 Hz screens with zero extra VRAM (verified live on PS5 Base with Model K `720p → 1440p`: **`39.90 real → 59.37–60 fps total`** at `59.94 Hz`).
+- **Focus FrameGen ON by default (`f4q-focus-fg`):** `g_f4q_focus_fg` defaults to `true` (opt-out via `/data/ps5-fg-f4q-focus-fg-off`) so Frame Generation stays running smoothly through GTA VI Focus (`L3+R3` / `focus-mid`), paired with `UL_FX_GLOBAL = MV_PUB_ADDR + 0x90` (`0xE7C5790`) + dedicated-memory `fx own` (zero yellow/purple artifacts).
+- **Adaptive `LOCK 60 FG` mode (`MODE_LOCK60_FG`, `/data/ps5-fg-lock60-fg`):** Uncaps real rendering up to 60 fps (`GT_STEP_PATCHED`) and paces MOTION using a per-frame 60 Hz phase accumulator (`l60_gen ∈ {0, 1}`, exact fractional `t ∈ [0.20, 0.80]`), locking display output to **60.00 Hz** on both 60 Hz and 120 Hz screens with zero extra VRAM (verified live on Base PS5 with Model K `720p → 1440p`: **`39.90 real → 59.37–60 fps total`** at `59.94 Hz`, `gfg=4.80 ms`).
 - **Strict MOTION / FSR3 gating:** MOTION is strictly `×2`-only and exclusively selectable in **`LOCK 60 FG`**; leaving `LOCK 60 FG` or picking `×3`/`×4` automatically switches Generator to **FSR3**.
 
-### 1. Bug C — Zero `.bss` Overlap with VI-Patch 1.9.5
+### 2. Bug C — Zero `.bss` Overlap with VI-Patch 1.9.5
 
 In `v1.1.0`, three HelixFX/ViceFX data structures in the eboot `.bss` tail (`0xE7C54E8 .. 0xE7C8000`) overlapped VI-Patch 1.9.5's fixed memory slots:
 
-| Region / Structure | `v1.1.0` Range | `v1.2` Range | Size | VI-Patch 1.9.5 Conflict |
+| Region / Structure | `v1.1.0` Range | `v1.2.1` Range | Size | VI-Patch 1.9.5 Conflict |
 |---|---|---|---|---|
-| `MV_PUB_ADDR` / `VA_PUB` (`mv_pub` + `UL_FX_GLOBAL` at `+0x90`) | `0xE7C5500 .. 0xE7C55D8` | **`0xE7C5700 .. 0xE7C57D8`** (`UL_FX_GLOBAL` = `MV_PUB_ADDR + 0x90` = `0xE7C5790`) | `0xD8` (216 B) | **Was colliding** with VI-Patch state (`0xE7C5500 .. 0xE7C5518`) every world frame → **0 B overlap** (48 B guard above `0xE7C56D0`) |
-| `VA_ALLOC_DATA` (`alloc_shared`) | `0xE7C7000 .. 0xE7C7258` | **`0xE7C5800 .. 0xE7C5A58`** | `0x258` (600 B) | **Was colliding** with first 88 B of VI-Patch `ctx` (`0xE7C7200 .. 0xE7C72C0`) → **0 B overlap** (1,448 B free before `0xE7C6000`) |
-| `VA_REG_DATA` (`reg_shared` write) | `0xE7C6000 .. 0xE7C7368` (`0x1368` B) | **`0xE7C6000 .. 0xE7C6B00`** (`REG_H2_END` = `0xB00` B) | `0xB00` (2,816 B) | **Was clobbering** Gyro Aim (`0xE7C6B00 .. 0xE7C6C10`), VI-Patch `ctx` (`0xE7C7200 .. 0xE7C72C0`), and `rowtab[0..1]` (`0xE7C72C0 .. 0xE7C7368`) → **0 B overlap** |
+| `MV_PUB_ADDR` / `VA_PUB` (`mv_pub` + `UL_FX_GLOBAL` at `+0x90`) | `0xE7C5500 .. 0xE7C55D8` | **`0xE7C5700 .. 0xE7C57D8`** (`UL_FX_GLOBAL` = `0xE7C5790`) | `0xD8` (216 B) | **Was colliding** with VI-Patch state (`0xE7C5500..0xE7C5518`) → **0 B overlap** (48 B guard above `0xE7C56D0`) |
+| `VA_ALLOC_DATA` (`alloc_shared`) | `0xE7C7000 .. 0xE7C7258` | **`0xE7C5800 .. 0xE7C5A58`** | `0x258` (600 B) | **Was colliding** with VI-Patch `ctx` (`0xE7C7200..0xE7C72C0`) → **0 B overlap** (`1,448 B` free before `0xE7C6000`) |
+| `VA_REG_DATA` (`reg_shared` write) | `0xE7C6000 .. 0xE7C7368` (`0x1368` B) | **`0xE7C6000 .. 0xE7C6B00`** (`REG_H2_END` = `0xB00` B) | `0xB00` (2,816 B) | **Was clobbering** Gyro Aim (`0xE7C6B00..0xE7C6C10`), VI-Patch `ctx` (`0xE7C7200..0xE7C72C0`), and `rowtab[0..1]` (`0xE7C72C0..0xE7C7368`) → **0 B overlap** |
 | `STAGE_VA_SHARED` (`stage_shared`) | `0xE7C6C40 .. 0xE7C6D38` | `0xE7C6C40 .. 0xE7C6D38` (unchanged) | `0xF8` (248 B) | Cleanly between Gyro Aim (`0xE7C6C10`) and VI-Patch `ctx` (`0xE7C7200`) |
 | `GPB_SLOT` / `VA_COUNT` | `0xE7C7F10 .. 0xE7C7F20`, `0xE7C7FF8 .. 0xE7C8000` | Unchanged | 16 B, 8 B | Cleanly clear of Weather Fix (`0xE7C7F00..0xE7C7F08`) and FOV live (`0xE7C7F80..0xE7C7F88`) |
 
-> **Note on opt-in upstream features (`patch-seriesx` / `patch-gamegfx-full`):** `SSK_KEYHIT` (`0xE7C7BF0..0xE7C7BF4`) and `SS3_OLD` (`0xE7C7C00..0xE7C7E0F`) are OFF by default and already auto-yield via `seriess.inc` (`ss_words_taken()`) whenever an active XML/VI-Patch entry targets `0xE7C7C00+` (`rowtab` tail `0xE7C7BF0..0xE7C7C18`). All always-on HelixFX/ViceFX `.bss` regions have **0 bytes** of overlap with VI-Patch 1.9.5.
+> **Note on opt-in upstream features (`patch-seriesx` / `patch-gamegfx-full`):** `SSK_KEYHIT` (`0xE7C7BF0..0xE7C7BF4`) and `SS3_OLD` (`0xE7C7C00..0xE7C7E0F`) are OFF by default and auto-yield via `seriess.inc` (`ss_words_taken()`) whenever an active XML/VI-Patch entry targets `0xE7C7C00+`. All always-on HelixFX `.bss` regions have **0 bytes** of overlap with VI-Patch 1.9.5, and `UP_KEEP[]` in `native/one/user_patches.inc` is narrowed to our exact sub-ranges.
 
-Additionally, `UP_KEEP[]` in `native/one/user_patches.inc` was narrowed from a single monolithic `0xE7C5500 .. 0xE7C8000` block to our exact sub-ranges (`UP_OUR_PUB`, `UP_OUR_ALLOC`, `UP_OUR_REG`, `UP_OUR_STAGE`, `VA_COUNT`), allowing VI-Patch / XML patches to use their own `.bss` regions without false rejections while keeping our live data strictly protected (`UP_OURS[]` / R10).
+### 3. Bug A & Bug B — Atomic Startup & Complete `mvfg_destroy()` Reset
 
-### 2. Bug A — Atomic Startup (Zero Toggle Flicker & Zero Spurious Banners)
-
-- **Synchronous boot switch sync:** `menu_boot_sync()` runs synchronously inside `module_start()` right after `menu_hz_bringup()` and **before** `measure_refresh()`, `mvview_init()`/`ul_install()`, `f4_defer()`, and `write_setflip_got(&flip_hook)`.
-- **Final initial live state:** `seed_initial_live_state()` initializes `g_gens`, `g_off_direct`, `g_np_off`, `g_period_ticks`, and `g_game_flip_rate` right before `flip_hook` arms, eliminating the initial `live: generated frames per real 1 -> 0` transition when FG is OFF.
-- **No spurious boot banners or OS notifications:**
-  - `menu_thread()` gates `"FRAME GEN STARTING"` and `"FRAME GEN ON"` strictly on FG actually requested/active, and clears stale startup banners if FG is OFF.
-  - `"APPLYING CHANGES"` / `"RESOLUTION APPLIED"` banners only display for user-initiated menu changes (`g_menu_pick_t != 0`), while failure banners (`"CHANGE NOT APPLIED"`) always display.
-  - `ps5fg.c` gates the `"Frame generation is loading..."` OS notification on `/data/ps5-fg-f4-fg` being present at launch.
-- **Silent `Keep after restart` settle:** Launches at native 1440p so the live **Render resolution** (`1440P / 1080P / 720P`) menu row stays visible and switchable in all upscalers (Model K, Model E, FSR4, TAA), while boot-time resolution settle runs silently without flashing `"APPLYING CHANGES"` / `"RESOLUTION APPLIED"`.
-
-### 3. Bug B — Complete `mvfg_destroy()` Teardown State Reset
-
-In `native/m3b3/mvfg.inc`, `mvfg_destroy()` now resets all post-processing and UI-mask tracking state (`g_fg_post_sets`, `g_fg_post_pre`, `g_fg_uimask_on`, `g_fg_uim_passes`, `g_fg_uim_check_blocks`, `g_fg_uim_good_run`, `g_fg_uim_bad_run`, `g_fg_uim_fail_run`, `g_fg_uim_confirmed`, `g_fg_uim_distrust`, `g_fg_uim_rec`, `g_fg_uim_have`, `g_fg_uim_use`) so live `FG ON -> OFF -> ON` cycles start from a clean slate with zero stale UI-mask state or stale RCAS descriptor flags.
+- `menu_boot_sync()` and `seed_initial_live_state()` run synchronously before `flip_hook` arms (eliminating `live: 1 → 0` boot flicker).
+- Startup/resolution banners and the `ps5fg.c` loading toast are strictly gated on actual active/user-triggered state; native `1440p` launch keeps **Render resolution** (`1440P / 1080P / 720P`) visible in all upscalers while `Keep after restart` settles silently.
+- `mvfg_destroy()` resets all post-processing and UI-mask tracking globals (`g_fg_post_sets`, `g_fg_post_pre`, `g_fg_uimask_on`, `g_fg_uim_passes`, `g_fg_uim_check_blocks`, `g_fg_uim_good_run/bad_run/fail_run`, `g_fg_uim_confirmed`, `g_fg_uim_distrust`, `g_fg_uim_rec`, `g_fg_uim_have`, `g_fg_uim_use`) cleanly on live `FG ON → OFF → ON` cycles.
 
 ---
 
-## `v1.3` — MOTION (`LOCK 60 FG`), Auto-FSR3 on `×3` & UI-Mask Polish
+## `v1.3` — MOTION & UI-Mask Polish + Upstream Stability Prereqs *(Ticket `HX-130`, est. 3–5 days)*
 
-- **`LOCK 60 FG` mode (Adaptive Target-60 Hz MOTION):** Dedicated fractional-`t` adaptive frame-generation mode using MOTION (`gens ∈ {0, 1}`, exact `t = (T_out - t_A) / (t_B - t_A)`) to lock output smoothly to **60.00 Hz** even when real FPS fluctuates between 30–55 fps (e.g., Model K 720p→1440p at 35–41 fps).
-- **Strict generator/mode gating:** Keep MOTION strictly **`×2`-only** (never `×3`) and scoped exclusively to **`LOCK 60 FG`** (hidden/unavailable in other modes). Selecting **`×3`** (or `40→120`) automatically switches Generator to **FSR3**.
-- **3-state UI-Mask control:** `OFF` / `ON` / `DEBUG` cleanly persisted and hot-toggled without restarting.
-- **40 ms UI-Mask cadence & stale-mask guard:** Stabilize mask refresh timing and eliminate stale-mask bleed across camera cuts and rapid menus.
-- **`pan_fix`:** Mitigate fast horizontal camera-pan ghosting/disocclusion artifacts in MOTION.
-- **Large Minimap protection:** Extend HUD/UI-mask heuristics so expanded/large minimap overlays never warp under generated frames.
-- **Clean MOTION preset:** Curated default tuning profile pairing low-artifact disocclusion handling, UI-mask, and RCAS for `LOCK 60 FG` play.
+*(Note: `LOCK 60 FG`, strict MOTION `×2`-only gating, and the 3-state `IT_UIMASK` menu row shipped in `v1.2.1`; `v1.3` completes the remaining polish items and lands upstream heap/guard prerequisites needed for `v1.4` live `.pack` switching.)*
+
+- **40 ms UI-Mask cadence & stale-mask guard (`mvfg.inc`, `mvfg.comp`, `menu.inc`, `menu_draw.h`):**
+  - Enforce monotonic TSC refresh cadence (~40 ms target / bounded frame-age tag check) and explicitly invalidate borrowed masks (`mask_newest`) on `CUT`, `STALE` (menu entry/exit), and `g_fg_uim_relocate`.
+  - Standardize 3-state UI-Mask labels to **`OFF / ON / DEBUG`** with instant hot-toggle and persistence.
+- **`pan_fix` + upstream `PASS 9` Character Guard fix (`mvfg.comp`, `mvfg.inc`, `settings.inc`):**
+  - Add fast horizontal camera-pan disocclusion/halo mitigation in `PASS 6`/`PASS 10` (ON by default; live A/B opt-out `/data/ps5-fg-nopanfix`).
+  - Cherry-pick upstream `58cd1a0` `PASS 9` near-wall Character Guard fix (`dq < bd * 0.97 && length(gmv(q) - bm) > 4.0 + 0.25 * length(bm)`).
+- **Large Minimap protection (`mvfg.comp`, `mvfg.inc`):**
+  - Extend `PASS 7` HUD vote grid and fallback mask bounds to cover GTA VI's D-pad Down enlarged radar rectangle so Large Minimap never warps during mask warm-up or with UI-Mask OFF.
+- **Clean MOTION preset & `LOCK 60 FG` persistence fix (`menu.inc`, `menu_draw.h`):**
+  - Add `"lock60-fg"` to `MP_KEYS[0]` (`mode`) so user-saved presets round-trip `LOCK 60 FG` cleanly.
+  - Add built-in **`CLEAN MOTION`** preset (`MODE_LOCK60_FG` + `GEN_MOTION` + `UIM_ON` + `pan_fix` + `shadow_fade` + `RCAS LOW/OFF`).
+- **Upstream memory prerequisites (`heap.cpp`, `heap_pool.h`, tests):**
+  - Cherry-pick upstream `6e95586` (fixes mid-session 64 MiB kernel chunk leak) and `6dac77d` (PS5 Pro pool fix), with host tests `heap_spare_test.cpp` and `heap_pro_pool_test.cpp`.
+
+**Verification gates (`v1.3`):** `check_spv_headers.sh`, `menu_test`, `heap_spare_test`, `heap_pro_pool_test`, `settings_test`, `user_patches_test`, `check_hx_region.py > 6,000 KiB free`, `NODLL=1` DOS-header check, and PS5 live pass (fast 180° horizontal pan, D-pad Down Large Minimap, pause/cut UI-mask transition, `OFF/ON/DEBUG` hot toggle, `CLEAN MOTION` preset save/reload at `~59.4–60 fps` with `≥ 220 MiB` free).
 
 ---
 
-## `v1.4` — VRR Pacer, HDR Settle & Loader Web UI
+## `v1.4` — Lossless `.pack` BYOF (Phase 1) + Live Switch + HDR Settle *(Ticket `HX-140`, est. 5–7 days)*
 
-- **VRR Pacer:** Dynamic frame-delivery pacing tuned for VRR displays (48–120 Hz) to smooth mixed real/generated intervals without fixed-vblank judder.
-- **HDR settle:** Wait for stable SDR/HDR display-buffer registration before locking overlay/banner conversion and UI-mask mode, preventing SDR↔HDR color flash on launch.
-- **Loader Web UI (port `8111`) + QR code:** Lightweight embedded HTTP control panel served by the payload/launcher on LAN port `8111`, paired with an on-screen QR code so players can switch upscaler/FG/profiles/logs from a phone or PC browser without FTP.
+### 1. Unified `HXLSFG01` Offline SPIR-V `.pack` (Zero On-Console `vkd3d-shader`)
+
+- **Why not LPZ's `lossless.pack` directly:** LPZ packs raw **GFX1030 OpenGNM/PM4 ISA** (incompatible with `ps5vk`/Vulkan).
+- **Why not upstream ViceFX `vkd3d-shader` (`6259f00`):** Embedding `third_party/vkd3d-shader` (~94.6k LOC) burns ~1.5–2.5 MiB of the 32 MiB early region and still does not support LSFG 4.0.
+- **Unified `HXLSFG01` `.pack` (`/data/ps5-lsfg/lossless.pack`, ~400 KiB):**
+  - Our canonical build *already* links `third_party/lsfg-vk/` without `vkd3d-shader`, so replacing PE/RCDATA parsing with `HXLSFG01` SPIR-V loading adds **~0 KiB net** (saves ~10–30 KiB `.text`) to the early region.
+  - Binary container mirrors `hx_bundle.h` / `hxk_bundle.h`: 48-byte `HxLsfgPackHeader` (`magic="HXLSFG01"`, `container_ver=1`, `lsfg_api_ver=31` for Steam LS `3.1 / 3.2 / 3.3` [23 compute shaders, IDs `280..302`], `lsfg_api_ver=40` reserved for Phase 2 **LSFG 4.0**, flags, `payload_fnv64`, `source_dll_fnv`) + 16-byte `HxLsfgShaderEntry[]` + 4-byte-aligned validated SPIR-V blobs (`RenumberBindingsInOrder` + `OpEntryPoint GLCompute`).
+  - **Offline BYOF packer (`tools/helixsr/pack_lsfg.py` + Control Center button / optional browser WASM):** Runs locally on the user's owned `Lossless.dll` (extracting native SPIR-V on LS `3.1/3.2.x` or running offline DXBC→SPIR-V on LS `3.3`). Keeps an optional fallback to native-SPIR-V `Lossless.dll` if present.
+
+### 2. Live Cross-Generator Switch (`F4FG_LIVE_SWITCHING`) & Base PS5 VRAM Budget
+
+- Extend `f4fg_live_poll()` (`native/m3b3/fsr4/fsr4_f4.inc`) with `F4FG_LIVE_SWITCHING`: displays user-gated `"SWITCHING GENERATOR..."`, runs our verified F4e drain + `mvfg_destroy()` teardown + `lsfg_heap_reclaim()`, and builds the lean LSFG store + loads `lossless.pack`.
+- Wire `f4sc_scope` (`fsr4/shader_cache.h`) around `LsfgShaders` pipeline compilation in `fsr4_f4t.inc`: **~2.5–4.0 s** cold first load, **`< 0.5 s`** on warm subsequent switches/reboots.
+- Preserve `f4t_slots_take` / `f4t_slots_give` raw-view slot borrowing around LSFG 10-bit HDR blocks.
+- Cherry-pick upstream `58cd1a0` **`PASS 14` LSFG fast-turn checker** + `f5_mode_asks_x3()` (`40→120` honest status).
+
+| Active Upscaler (1440p out) | Upscaler Pool | FG Backend | Est. FG Pool + Chain | Est. Free Direct Memory (Base PS5) |
+|---|---:|---|---:|---:|
+| **Model K (1440p)** | 280 MiB | FG OFF *(v1.2.1 measured)* | 0 MiB | **402 MiB** |
+| **Model K (1440p)** | 280 MiB | MOTION diet *(v1.2.1 measured)* | 178 MiB | **224 MiB** |
+| **Model K (1440p)** | 280 MiB | **LSFG `.pack` (flow 0.5, lean)** | **~115 MiB** | **~287 MiB** *(+63 MiB vs MOTION)* |
+| **Model K (1440p)** | 280 MiB | **LSFG `.pack` (flow 0.5 + Guard/UI-mask)** | **~155 MiB** | **~247 MiB** *(+23 MiB vs MOTION)* |
+| **Model E (1440p)** | 160 MiB | **LSFG `.pack` (flow 0.5 + Guard/UI-mask)** | **~155 MiB** | **~367 MiB** |
+| **Game TAA** | 0 MiB | **LSFG `.pack` (flow 0.5 + Guard/UI-mask)** | **~155 MiB** | **~527 MiB** |
+
+### 3. HDR Settle Protection
+
+- Add `g_hdr_settled` barrier in `mvfg.inc` / `menu.inc`: after boot or `expand_count` change, require 4 consecutive agreeing format/HDR polls over `≥ 1.5 s` before locking SDR/HDR overlay conversion, banner tinting, and UI-mask self-checks (holding FG in pass-through while settling) to eliminate boot/mode-switch SDR↔HDR flashes.
+
+**Verification gates (`v1.4`):** `lsfg_pack_test.cpp`, `f4t_pick_test.cpp`, `f5_pick_test.cpp`, `lsfgchk_gpu_test.cpp`, `NODLL=1` check, `check_hx_region.py > 6,000 KiB free`, and PS5 live switch `MOTION → Lossless (.pack) → MOTION → FSR3` under Model K `1440p` (`~2.5–4 s` cold, `<0.5 s` warm, `≥ 240 MiB` free, zero leak, clean fast turns & HDR boot).
 
 ---
 
-## `v1.5` — 1.x Wrap-up, Extra Model K Traces & Evaluation Gate
+## `v1.5` — VRR Pacer, Loader Web UI (`:8111` + QR), Model K Traces & Evaluation Gate *(est. 1–2 weeks)*
 
-- **1.x stabilization & telemetry wrap-up:** Consolidate fixes from `v1.2`–`v1.4` into a long-term stable `1.x` baseline before native-menu invasive hooks begin.
-- **Expanded Model K traces:** Additional real-world GTA VI scenes (night, rain, fast driving, foliage, HDR) validating Model K BYOF (`HXPS5K01`) image stability and frametime consistency.
-- **Evaluation gate — LSFG `.pack` BYOF & LPZ XRS Engine:** Technical feasibility study and prototype benchmarks for:
-  - **LSFG `.pack` BYOF (LPZ Framegen / FGNG precompiled pack format, replacing raw `Lossless.dll`):** Precompiled shader `.pack` files built locally by the user (zero on-console `vkd3d-shader` translation overhead, supports LSFG 4.0); live generator switch via `mvfg_destroy()` teardown + `.pack` load (~2–4 s pause acceptable when selecting Lossless).
-  - **XRS engine (from LPZ Framegen):** Evaluate XRS frame-generation quality, compute cost, and VRAM coexistence alongside Model K/E on PS5 Base and Pro.
+- **VRR-Aware Frame Pacer (`native/m3b3/vrr_pace.h`, `loop_label_inline.inc`, `tests/vrr_pace_test.cpp`):**
+  - Pure host-testable pacer module with outlier-clamped EMA real-frame interval estimator, `48–120 Hz` VRR window and LFC boundary protection, and smooth coordination with `LOCK 60 FG` fractional-`t` on 120 Hz VRR displays (`/data/ps5-fg-vrr-pace`).
+- **Loader Web UI (port `8111`) + On-Screen QR Code (`native/one/webui.inc`, `native/m3b3/qr_tiny.h`):**
+  - **Runs exclusively in the loader / auto-launcher process (`ps5fg_auto.c` / resident `ps5fg.c`), NEVER inside the game process:** survives game restarts, has full `/data` + network access outside the game sandbox, and adds **0 bytes** to the 32 MiB early module region.
+  - Single non-blocking `poll()` pthread, `SO_REUSEADDR` on `0.0.0.0:8111` (clear of FTP `2121`, ELF `9021`, debug `744`, klog `9081`, LPZ `7979`), static `< 64 KiB` buffer, switch writes strictly validated via `st_name_ok()` + `!st_not_switch()`.
+  - Writes `http://<ip>:8111` to `/data/ps5-fg/webui-url.txt` for `menu.inc` to render as a compact QR code (`qr_tiny.h`, ~1.5 KiB).
+- **1.x Stabilization & Expanded Model K Traces:** Night, rain, fast driving, foliage, and HDR captures validating `HXPS5K01` frametime and image stability.
+- **Evaluation Gate — LSFG 4.0 & LPZ v2.0 `XRS`:**
+  - **LSFG 4.0 (`lsfg_api_ver=40`):** Evaluate porting FGNG / `lsfg-vk` LSFG 4.0 multi-stage compute graph into `lsfg4_chain.cpp` on top of our `HXLSFG01` container, benchmarking VRAM alongside Model K (`280 MiB`) and GPU ms on Base PS5.
+  - **LPZ v2.0 `XRS` / `XRS Sync` (2-day time-boxed audit):** `XRS` is an MV+depth GTA VI engine (same class as `MOTION`, ~140–180 MiB) on OpenGNM plus `XRS Sync` (pre-flip input-latency reduction). Must pass a **strict GPL-3.0 / open-source shader audit** (zero closed blobs). Prefer cherry-picking concrete algorithmic wins (e.g., `XRS Sync`-style pre-flip timing into `antilag.inc` or shadow/character heuristics into `mvfg.comp`) over maintaining a 4th redundant MV generator unless open GLSL decisively beats `v1.3` MOTION.
+
+---
+
+## Upstream ViceFX (`v1.0.0` – `v1.1.1`) Cherry-Pick Triage
+
+| Upstream Commit | Feature | Decision | Rationale |
+|---|---|---|---|
+| `6e95586` (1.0.0 hf3) | `heap.cpp` 64 MiB chunk-leak fix + `heap_spare_test.cpp` | **TAKE (`v1.3`)** | Prevents OOM across live FG / generator switches. |
+| `6dac77d` (1.1.0) | PS5 Pro pool fix (`heap_pool.h`) + LSFG Guard/HUD & cut fixes | **TAKE (`v1.3`/`v1.4`)** | Clean, host-tested stability improvements (`heap_pro_pool_test.cpp`). |
+| `58cd1a0` (1.1.1) | `PASS 9` near-wall Guard fix, `PASS 14` LSFG fast-turn checker, `f5_mode_asks_x3()` | **TAKE (`v1.3`/`v1.4`)** | High visual quality gain for MOTION Guard and LSFG fast turns; honest `40→120` status. |
+| `56f2e93` (1.0.0 auto) | Resident auto-launcher ELF packaging | **PARTIAL (`v1.5`)** | Natural host process for Loader Web UI (`:8111`). |
+| `6dac77d` (1.1.0) | `game_build.h` (`GB()`) `01.003.001` indirection | **DEFER** | Upstream did not commit `game_build_0103.h` / `01.003.001` offset tables; defer until we dump/maintain our own table. |
+| `6dac77d` (1.1.0) | Embedded 902 KiB Simplified Chinese font (`zh-Hans.bin`) | **SKIP** | Eats ~14% of remaining early-region headroom; keep out unless loaded externally from `/data/`. |
+| `6259f00` (1.0.0 hf2) | `third_party/vkd3d-shader` (94.6k LOC) + `/data/viceFx` path move | **HARD SKIP** | Replaced by offline `HXLSFG01` `.pack` BYOF (saves ~1.5–2.5 MiB early region) and preserves existing `/data/` paths. |
+| `0a0bd45` / `ea3b2a9` | WINDYFILM / WINDYLIGHTING / DoF bokeh / glossy cars | **SKIP** | Out of scope for HelixFX upscaler/FG focus. |
+| `6dac77d` (1.1.0) | `sbxdata.h` sandbox mount | **SKIP** | Already superseded by our verified `native/one/sandbox_mount.inc`. |
 
 ---
 
 ## `v1.6` – `v1.9` — Native GTA VI Settings Menu (Beta)
 
-- **Native Settings UI integration:** Expose HelixFX controls (Upscaler, Render/Output resolution, Frame Generation, MOTION/UI-Mask, VRR Pacer, Profiles) directly inside GTA VI's native Settings menu rather than relying solely on the custom overlay.
-- **Safe coexistence with VI-Patch & community XML patches:**
-  - Strict `.bss` isolation established in `v1.2` (`0xE7C7200..0xE7C7C18` stays 100% owned by VI-Patch `ctx`/`rowtab`).
-  - Dynamic coordination through `user_patches.inc` so native menu row registration coexists cleanly with VI-Patch `"Unlock hidden settings"` and third-party XML patches without clobbering hooks or row tables.
-- **Staged beta progression (`v1.6` read-only/probe → `v1.7` core toggles → `v1.8` full persistence + coexistence matrix → `v1.9` RC polish).**
+- **Hard `.bss` & Hook Safety Contract (non-negotiable):**
+  - **0 bytes** written inside VI-Patch 1.9.5 fixed slots (`0xE7C5500..0xE7C56D0`, `0xE7C6B00..0xE7C6C10`, `0xE7C7200..0xE7C7C18`, `0xE7C7F00`, `0xE7C7F80`).
+  - Keep new native-menu state inside our module heap/data (preferred) or, for small `< 512 B` loader-to-module handoffs, inside our free eboot `.bss` pocket **`0xE7C5A58..0xE7C5FFF`** (`1,448 B` free), guarded by compile-time `_Static_assert` + `user_patches_test.c`.
+  - **Chained `GX_SITE` text-lookup hook:** Save the existing `GX_SITE` target (original game or VI-Patch's stub) and chain-jump on any non-HelixFX string hash so HelixFX and VI-Patch `"Unlock hidden settings"` both show clean labels simultaneously.
+  - **Graceful fallback:** If any eboot byte/cave check fails (`vp_room.h`), native tab injection skips cleanly with zero crash while Overlay (`L1+R1+Touchpad`) and Web UI (`:8111`) remain 100% available.
+- **Staged Beta Progression:**
+  - **`v1.6` (Probe):** Read-only probe of `GT_SITE`, `GX_SITE`, row-dispatch vtable, and `vp_room.h` cave headroom with VI-Patch ON/OFF + automated host `.bss`-overlap regression test.
+  - **`v1.7` (Core Toggles):** Register `"HelixFX"` native Settings tab/submenu wired to live Upscaler, Render/Output Res, Frame Gen, Mode, Generator, and UI-Mask toggles.
+  - **`v1.8` (Persistence & Matrix):** Unified sync bus (`g_menu_change` + `/data/ps5-fg-*` + `settings.txt`) keeping Native Settings, Overlay, and Web UI in lockstep; verify 2×2×2 matrix `{VI-Patch ON/OFF} × {XML patches ON/OFF} × {patch-gfxtab ON/OFF}` on PS5 Base & Pro.
+  - **`v1.9` (RC Polish):** Smooth pause-menu F4e live transitions and full host/hardware regression sweep.
 
 ---
 
 ## `v2.0` — Major Release
 
 - Production-ready **native GTA VI Settings menu** with zero-conflict VI-Patch / XML coexistence.
-- Complete BYOF upscaler & frame-generation stack (**Model E**, **Model K**, **FSR4 Lite/Full**, **MOTION**, **FSR3**, plus any `v1.5`-approved additions), **VRR Pacer**, **HDR settle**, and **Web UI (`:8111`)**.
-- Full host test coverage, verified `check_hx_region.py` headroom, and reproducible canonical build pipeline.
+- Complete strict-BYOF upscaler & frame-generation stack (**Model E**, **Model K**, **FSR4 Lite/Full**, **MOTION `LOCK 60 FG`**, **FSR3**, **Lossless `.pack` BYOF**, plus any `v1.5`-approved LSFG 4.0 / `XRS Sync` additions), **VRR Pacer**, **HDR settle**, and **Loader Web UI (`:8111`)**.
+- Full host test coverage, verified `check_hx_region.py` (`> 6 MiB` free), and reproducible canonical `NODLL=1` build pipeline.
