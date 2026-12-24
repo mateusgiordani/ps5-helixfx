@@ -278,13 +278,13 @@ int M2INJ_PATCH(int pid);
 uintptr_t M2INJ_STAGE(int pid, uintptr_t base, const struct m2inj_stage_in *in);
 int M2INJ_STAGE_POLL(int pid, uintptr_t base);
 static int g_hook_is_stage; /* the first stage is on the GOT slot (the handshake is polled, the watch is its bytes) */
-/* stage_shared lies inside reg_shared's footprint (sizeof 0x1368: h2[64]) but above the hook's log (REG_H2_MAX entries):
- * try_install's staging write goes around it. If either moves, that write must be looked at again. */
+/* v1.2: try_install writes only REG_H2_END (0xb00) bytes of reg_shared, stopping strictly before VI-Patch Gyro Aim
+ * (0xe7c6b00..0xe7c6c10), stage_shared (0xe7c6c40..0xe7c6d38), and VI-Patch ctx/rowtab (0xe7c7200..0xe7c7c18). */
 _Static_assert(STAGE_VA_SHARED - VA_DATA >= __builtin_offsetof(struct reg_shared, h2) +
                                                REG_H2_MAX * sizeof(((struct reg_shared *)0)->h2[0]),
                "stage_shared overlaps the launch hook's allocation log");
-_Static_assert(STAGE_VA_SHARED - VA_DATA + sizeof(struct stage_shared) <= sizeof(struct reg_shared),
-               "stage_shared is no longer inside reg_shared's footprint: try_install's split write would underflow");
+_Static_assert(REG_H2_END <= STAGE_VA_SHARED - VA_DATA,
+               "reg_shared's written prefix reaches stage_shared");
 #endif
 
 /* Try to install the hook on `pid`. Returns 1 if installed (or already ours), 0 if the process is not ready yet,
@@ -462,13 +462,9 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
                 out("ABORT: first-stage placeholder x%d (need >=1)\n", sph);
                 return 0;
             }
-            /* reg_shared as step 1 writes it, less stage_shared's 256 bytes. sizeof(struct reg_shared) is 0x1368
-             * (h2[64]; the hook logs only REG_H2_MAX entries, below 0xb00), so the whole struct runs over stage_shared
-             * at page offset 0xc40 (h2[35..39], zeros here), which one_stage_setup has just written. Written whole
-             * (all10 to all12), it zeroed stage_shared: at the game's first registration the stage read target 0,
-             * skip_load 0 (even under the alloc test) and fn_alloc 0, and called address 0. */
-            const size_t so = STAGE_VA_SHARED - VA_DATA, se = so + sizeof(struct stage_shared);
-            if (wr(pid, data, &s, so) != 0 || wr(pid, data + se, (const uint8_t *)&s + se, sizeof(s) - se) != 0 ||
+            /* v1.2: write only REG_H2_END (0xb00) bytes so Gyro Aim (0xe7c6b00), stage_shared (0xe7c6c40), and
+             * VI-Patch ctx/rowtab (0xe7c7200..0xe7c7c18) are never touched. */
+            if (wr(pid, data, &s, REG_H2_END) != 0 ||
                 wr(pid, stage_at, sblob, stage_blob_len) != 0) {
                 g_why = "writing the first stage into the game failed";
                 return 0;
@@ -497,7 +493,8 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
         }
     }
 #endif
-    if (wr(pid, data, &s, sizeof(s)) != 0 || wr(pid, cave, blob, reghook_blob_len) != 0) {
+    /* v1.2: cap write to REG_H2_END (0xb00) so Gyro Aim (0xe7c6b00) and VI-Patch ctx/rowtab (0xe7c7200+) are untouched */
+    if (wr(pid, data, &s, REG_H2_END) != 0 || wr(pid, cave, blob, reghook_blob_len) != 0) {
         g_why = "writing the hook into the game failed";
         return 0;
     }

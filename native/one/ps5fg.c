@@ -56,7 +56,7 @@ int m3b3c_main(void);
 #define VA_STUB 0x8f6af80u                         /* fallback counting stub in the cave's gap after the reghook blob (0x8f6a000 + 3877 bytes; m2r/build.sh checks it ends before here) */
 #define VA_STUB_PSSR 0x8f6afa0u                    /* PSSR counting stub in the cave's gap */
 #define VA_STUB_END 0x8f6b000u                     /* m3b3c's threadblob starts here */
-#define VA_ALLOC_DATA 0xe7c7000u          /* m3b3c's alloc_shared */
+#define VA_ALLOC_DATA 0xe7c5800u          /* m3b3c's alloc_shared (v1.2: clear of VI-Patch ctx at 0xe7c7200) */
 #define VA_EBOOT_END 0xe7c8000u
 #define VA_COUNT (VA_EBOOT_END - 8u)      /* the stub's call counter: the image's last 8 bytes, past both structs */
 #define LOG_PATH "/data/ps5-framegen-logs/ps5-fg-loader.txt"
@@ -101,8 +101,8 @@ int m3b3c_main(void);
 #define WORLD_SAMPLES 10    /* in a row: 5 s of world */
 #define WORLD_MAX_S (30 * 60)
 
-_Static_assert(VA_REG_DATA + sizeof(struct reg_shared) <= VA_COUNT, "reg_shared overlaps the stub counter");
-_Static_assert(VA_ALLOC_DATA + sizeof(struct alloc_shared) <= VA_COUNT, "alloc_shared overlaps the stub counter");
+_Static_assert(VA_ALLOC_DATA + sizeof(struct alloc_shared) <= VA_REG_DATA, "alloc_shared overlaps reg_shared");
+_Static_assert(VA_REG_DATA + REG_H2_END <= VA_COUNT, "reg_shared written prefix overlaps the stub counter");
 #define STUB_LEN 21u /* lock inc [counter] (8) + movabs r11, orig (10) + jmp r11 (3) */
 _Static_assert(VA_STUB + STUB_LEN <= VA_STUB_PSSR && VA_STUB_PSSR + STUB_LEN <= VA_STUB_END,
                "stubs do not fit the cave gap");
@@ -306,7 +306,8 @@ static int set_ptrs(pid_t pid, size_t n, const uintptr_t *at, const uint64_t *va
 static uint64_t g_reg_seen = 0;
 static void watch_registrations(pid_t pid, uintptr_t base, const char *when) {
     struct reg_shared rs;
-    if (rd(pid, base + VA_REG_DATA, &rs, sizeof(rs)) != 0 || rs.magic != REG_MAGIC || rs.seen_calls == g_reg_seen)
+    memset(&rs, 0, sizeof(rs));
+    if (rd(pid, base + VA_REG_DATA, &rs, REG_H2_END) != 0 || rs.magic != REG_MAGIC || rs.seen_calls == g_reg_seen)
         return;
     out("registration #%lu (%s): handle %#lx set %lu start %lu count %lu attr %#lx | ours: expanded %lu at index %lu, "
         "total %lu, appended to %lu registration(s) so far (last rc %ld)\n",
@@ -391,7 +392,8 @@ static void poll_alloc_log(pid_t pid, uintptr_t base) {
     static struct reg_shared rs;
     static uint64_t shown = 0;
     static int late_shown = 0;
-    if (rd(pid, base + VA_REG_DATA, &rs, sizeof(rs)) != 0 || rs.magic != REG_MAGIC)
+    memset(&rs, 0, sizeof(rs));
+    if (rd(pid, base + VA_REG_DATA, &rs, REG_H2_END) != 0 || rs.magic != REG_MAGIC)
         return;
     const uint64_t n = rs.h2_n > REG_H2_MAX ? REG_H2_MAX : rs.h2_n;
     for (; shown < n; shown++) {
@@ -897,13 +899,14 @@ int main(void) {
     const pid_t pid = find_game();
     const uintptr_t base = pid > 0 ? (uintptr_t)kernel_dynlib_mapbase_addr(pid, 0) : 0;
     struct reg_shared rs;
+    memset(&rs, 0, sizeof(rs));
     /* the hook finishes the combined registration on the game's thread; give it a moment instead of a single read */
     for (int i = 0; base && i < 400; i++) {
-        if (rd(pid, base + VA_REG_DATA, &rs, sizeof(rs)) == 0 && rs.magic == REG_MAGIC && rs.expanded)
+        if (rd(pid, base + VA_REG_DATA, &rs, REG_H2_END) == 0 && rs.magic == REG_MAGIC && rs.expanded)
             break;
         sleep_ms(25);
     }
-    if (!base || rd(pid, base + VA_REG_DATA, &rs, sizeof(rs)) != 0 || rs.magic != REG_MAGIC || !rs.expanded) {
+    if (!base || rd(pid, base + VA_REG_DATA, &rs, REG_H2_END) != 0 || rs.magic != REG_MAGIC || !rs.expanded) {
         sb_cleanup_on_exit(pid, 0);
         out("the extra display buffers are not registered (pid %d, expanded %lu): frame generation cannot show its "
             "frames. Close the game and send this again.\nps5-fg: done\n",
@@ -963,7 +966,17 @@ int main(void) {
     }
     watch_registrations(pid, base, "before the module load");
     (void)sb_mount_for_game(pid, 1); /* idempotent: verify or retry self-mount before module.img is opened */
+#if ONE_60
     step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
+#else
+    {
+        struct stat fg_st;
+        if (stat("/data/ps5-fg-f4-fg", &fg_st) == 0)
+            step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
+        else
+            out("frame generation off at launch (/data/ps5-fg-f4-fg absent): skipping loading notification\n");
+    }
+#endif
 #if !ONE_60
     (void)unlink(TR_THUNK_FILE); /* the Trainer: the module writes its tick's addresses anew (trainer.inc) */
     (void)unlink(LK_THUNK_FILE); /* the look tick: the same (lookhook.inc) */
@@ -1010,7 +1023,8 @@ int main(void) {
     }
     {
         struct reg_shared rs;
-        if (rd(pid, base + VA_REG_DATA, &rs, sizeof(rs)) == 0 && rs.magic == REG_MAGIC)
+        memset(&rs, 0, sizeof(rs));
+        if (rd(pid, base + VA_REG_DATA, &rs, REG_H2_END) == 0 && rs.magic == REG_MAGIC)
             out("registrations seen in total: %lu, ours appended to %lu of them (last rc %ld)\n",
                 (unsigned long)rs.seen_calls, (unsigned long)rs.expand_count, (long)rs.expand_rc);
     }

@@ -1255,6 +1255,20 @@ static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
     g_fg_rw = g_fg_rh = 0;
     for (int i = 0; i < 3; i++)
         g_fg_slot_w[i] = g_fg_slot_h[i] = 0, g_fg_slot_seq[i] = ~0ull;
+    /* v1.2 (Bug B): reset post-processing and UI-mask tracking state so live FG ON->OFF->ON cycles start clean */
+    g_fg_post_sets = false;
+    g_fg_post_pre = false;
+    g_fg_uimask_on = false;
+    g_fg_uim_passes = 0;
+    g_fg_uim_check_blocks = 0;
+    g_fg_uim_good_run = 0;
+    g_fg_uim_bad_run = 0;
+    g_fg_uim_fail_run = 0;
+    g_fg_uim_confirmed = false;
+    g_fg_uim_distrust = false;
+    memset((void *)g_fg_uim_rec, 0, sizeof(g_fg_uim_rec));
+    memset(g_fg_uim_have, 0, sizeof(g_fg_uim_have));
+    memset(g_fg_uim_use, 0, sizeof(g_fg_uim_use));
 }
 
 /* the resolve sets over the sharpening pass's three pictures (post_rcas.inc calls this once they exist) */
@@ -2585,9 +2599,12 @@ static bool es_record(VkCommandBuffer cmd, uint64_t frame)
 
 static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target)
 {
+    const bool skip_gen = (gens == 0u); /* v1.2.1 (LOCK 60 FG): real-only frame — snapshot MVs/depth + UI mask + P, skip FG */
     const uint64_t count = g_backend->Advance();
     if (g_fg_copy)
     {
+        if (skip_gen)
+            return false;
         /* generation blocked (10-bit buffers without the opt-in, or the detector has not voted yet): our display
          * buffers are still presented, so write the real frame through instead of leaving them stale */
         fg_copy_real(cmd, seq, gens, count, target);
@@ -2603,11 +2620,11 @@ static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, u
     }
     ps5vk_ps5_set_raw_view(g_mv_views[0], words[0]);
     ps5vk_ps5_set_raw_view(g_mv_views[1], words[1]);
-    if (gens < 1 || gens > 2)
+    if (!skip_gen && (gens < 1 || gens > 2))
         gens = 1;
     fg_push pc = {};
     pc.seq = (uint32_t)seq;
-    pc.ntimes = gens;
+    pc.ntimes = skip_gen ? 1u : gens;
     pc.t0 = gens == 2 ? 1.0f / 3.0f : f4j_t(); /* F4j: UNLOCK FG's phase (0.5 unless lsfg_test.cpp g_f4j_adapt) */
     pc.t1 = 2.0f / 3.0f;
     /* bit 1 = the display buffers are 10-bit (HDR): the input images hold packed 2:10:10:10 words;
@@ -2683,6 +2700,12 @@ static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, u
         g_f4q_noprev++;
     g_fg_last_seq = seq;
     g_fg_blocks++;
+    if (skip_gen)
+    {
+        if (uim)
+            mvfg_uimask_pass(cmd, seq);
+        return false;
+    }
     if (!can)
         return false;
     if (!fg_gen_size(seq, pc))

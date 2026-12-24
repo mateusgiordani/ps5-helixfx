@@ -39,7 +39,7 @@ assert hook2 == 0xC80 and len(hook) > hook2, f"hook2 at {hook2:#x}, launch hook 
 assert hook.count(reg_ph) >= 1 and loader.count(a_ph) == 1, "placeholder counts"
 want = bytearray(b"\xcc" * (0x1000 + len(loader)))
 want[0:len(hook)] = hook.replace(reg_ph, le(base + 0xE7C6000))
-want[0x1000:] = loader.replace(a_ph, le(base + 0xE7C7000))
+want[0x1000:] = loader.replace(a_ph, le(base + 0xE7C5800))
 img = open(path, "rb").read()
 assert len(img) == nbytes == len(want) <= 0x2000, f"{len(img)} bytes, expected {len(want)}"
 assert img == bytes(want), "stage.img differs from the image rebuilt from the blob headers"

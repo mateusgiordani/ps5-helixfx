@@ -73,6 +73,7 @@ static const struct {
     {ST_G_MODE, "f4o-live", "Generator row live again: MOTION stays in memory under FSR3, as before one-generator (next launch)"},
     {ST_G_MODE, "gens0", "no generated frames (the menu's Mode OFF and UNLOCKED)"},
     {ST_G_MODE, "gens1", "one generated frame for each real one (the menu's Mode 60 -> 120)"},
+    {ST_G_MODE, "lock60-fg", "adaptive 60 Hz target with MOTION FG (30-60 real fps -> locked 60 Hz)"},
     {ST_G_MODE, "x2", "forces one generated frame at 120 Hz (for a 60 fps game)"},
     {ST_G_MODE, "off", "frame generation off (the owner's toggle, fg_toggle.py)"},
     {ST_G_MODE, "antilag", "Anti-Lag: the pre-input pacer (live)"},

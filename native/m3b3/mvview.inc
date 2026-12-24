@@ -51,8 +51,8 @@ static uint64_t g_mv_in[22];
 static volatile uint64_t g_mv_cuts = 0, g_mv_cuts_flag = 0, g_mv_cuts_fov = 0;
 
 /* the inputs, published for the loader (ps5fg.c reads them from outside the game, where chasing an unknown pointer
- * cannot fault): the free .bss after m4b's probe data (item 44: 0xe7c5500..0xe7c6000, unused since) */
-#define MV_PUB_ADDR (GAME_BASE + 0xe7c5500ull)
+ * cannot fault): v1.2 relocated to 0xe7c5700..0xe7c57d8 (48 B clear above VI-Patch's 0xe7c5500..0xe7c56d0) */
+#define MV_PUB_ADDR (GAME_BASE + 0xe7c5700ull)
 #define MV_PUB_MAGIC 0x3142555056554d47ull /* "GMUVPUB1" */
 struct mv_pub
 {

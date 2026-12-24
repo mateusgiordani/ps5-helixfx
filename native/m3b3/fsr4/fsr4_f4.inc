@@ -5226,11 +5226,9 @@ static void f4_poll(void)
         }
     }
     {
-        /* F4q 6.5: the Focus test switches (none by default). 6.8 (owner 12-16, all16 on the console: L3+R3 twice, the
-         * user data found and put back both times, no crash, a clean picture): focus-mid is ON by default now -
-         * /data/ps5-fg-f4q-focus-mid-off goes back to the GAME TAA picture in Focus (focus-insert only acts where
-         * focus-mid finds no place, as before) */
-        const bool fi = sw_on("/data/ps5-fg-f4q-focus-insert"), ff = sw_on("/data/ps5-fg-f4q-focus-fg");
+        /* F4q 6.5 / v1.2.1: focus-mid and focus-fg are ON by default; -off switches restore the old behavior. */
+        const bool fi = sw_on("/data/ps5-fg-f4q-focus-insert");
+        const bool ff = !sw_on("/data/ps5-fg-f4q-focus-fg-off");
         const bool fm = !sw_on("/data/ps5-fg-f4q-focus-mid-off"); /* 6.6, 6.8 */
         static int said = -1;
         const int now = (fi ? 1 : 0) + (ff ? 2 : 0) + (fm ? 4 : 0);
@@ -5244,7 +5242,7 @@ static void f4_poll(void)
                 fm   ? "our block right behind the second pass when it starts with the plain two (focus-mid, the default since 6.8)"
                 : fi ? "our block anyway (TEST: focus-insert)"
                      : "no FSR4 block (GAME TAA shows)",
-                ff ? "keeps running (TEST: focus-fg)" : "is held (real frames only)");
+                ff ? "keeps running (focus-fg, default since v1.2.1)" : "is held (real frames only; /data/ps5-fg-f4q-focus-fg-off)");
         }
     }
     {
@@ -6315,7 +6313,7 @@ static void *f4_status_thread(void *)
                     (unsigned long long)(sk[0] - w_skip[0]),
                     (unsigned long long)(sh[4] - w_sh[4]), (unsigned long long)(sh[5] - w_sh[5]),
                     __atomic_load_n(&g_f4q_focus_insert, __ATOMIC_ACQUIRE) ? " | TEST focus-insert" : "",
-                    __atomic_load_n(&g_f4q_focus_fg, __ATOMIC_ACQUIRE) ? " | TEST focus-fg" : "",
+                    __atomic_load_n(&g_f4q_focus_fg, __ATOMIC_ACQUIRE) ? " | focus-fg" : " | focus-fg OFF",
                     __atomic_load_n(&g_f4q_focus_mid, __ATOMIC_ACQUIRE) ? " | focus-mid" : " | focus-mid OFF");
                 memcpy(w_sh, sh, sizeof(w_sh));
                 w_mud = mud;

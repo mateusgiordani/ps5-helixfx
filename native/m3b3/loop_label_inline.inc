@@ -37,6 +37,8 @@ struct label_slot
     uint32_t label;
     bool gpu_flip; /* gens 0, nothing of ours on top: the game's own flip went into its DCB (off_direct_ok) */
     int8_t np_rate; /* I6: native pacing - the flip rate the worker gives the handle (-1: not a native frame) */
+    uint8_t l60_gen; /* v1.2.1 (LOCK 60 FG): 0=real-only diet copy, 1=1 gen frame at l60_t, 255=normal mode */
+    float l60_t;     /* v1.2.1 (LOCK 60 FG): exact fractional phase in [0.20, 0.80] for this block */
 };
 static label_slot g_lslots[FLIP_RING];
 static volatile uint64_t g_worker_done = 0; /* the last seq the worker finished (worker writes) */
@@ -888,7 +890,7 @@ static void live_step(void)
     if (sw_on("/data/ps5-fg-nolivestep"))
         return;
     const int m = g_ival[IT_MODE];
-    const bool want = m == MODE_40_120 || m == MODE_60_120 || m == MODE_UNLOCKED;
+    const bool want = m == MODE_40_120 || m == MODE_60_120 || m == MODE_UNLOCKED || m == MODE_LOCK60_FG;
     const bool stock = m == MODE_30_60 || m == MODE_OFF;
     const uint32_t cur = *GT_STEP;
     if (want && cur == GT_STEP_STOCK)
@@ -911,9 +913,12 @@ static void live_step(void)
              (unsigned long long)g_step_restores, *GT_STEP);
     }
 }
-/* the limiter's period as it runs now: 4 vblanks while 30 -> 60 is held on a 120 Hz output (g_hold2) */
+/* the limiter's period as it runs now: 60 Hz in LOCK 60 FG (2 vblanks on 120 Hz, 1 on 60 Hz), 4 vblanks while
+ * 30 -> 60 is held on a 120 Hz output (g_hold2) */
 static uint64_t live_period(uint32_t gens, uint64_t vb)
 {
+    if (__atomic_load_n(&g_lock60_fg, __ATOMIC_ACQUIRE))
+        return g_hold2 ? vb * 2u : vb;
     return g_hold2 ? vb * 4u : period_for(gens, vb);
 }
 static void measure_refresh(int32_t handle)
@@ -1163,6 +1168,39 @@ static uint32_t f5d_poll(bool ok, uint32_t want, uint32_t n_max)
     }
 }
 #endif
+/* v1.2 (Bug A): initialize g_gens / g_off_direct / g_np_off to their exact initial state in module_start before
+ * flip_hook is armed, avoiding the spurious first-poll "live: generated frames per real 1 -> 0" transition. */
+#define G6_HAS_SEED_LIVE 1
+static void seed_initial_live_state(void)
+{
+    g_off_direct = !sw_on("/data/ps5-fg-off-copy");
+    g_np_off = sw_on("/data/ps5-fg-native-off");
+    uint32_t want = g_gens_auto;
+    if (sw_on("/data/ps5-fg-gens0"))
+        want = 0;
+    else if (sw_on("/data/ps5-fg-gens1"))
+        want = 1;
+#if G6_FSR4_F4
+    {
+        const uint32_t cap = f5_gens_cap();
+        if (want > cap)
+            want = cap;
+    }
+#if G6_HELIXSR_BYOF_ONLY
+    if (!__atomic_load_n(&hx_fg_requested, __ATOMIC_ACQUIRE))
+        want = 0u;
+#endif
+#endif
+    g_gens = want;
+    g_period_ticks = live_period(g_gens, g_vblank_ticks);
+    {
+        const uint64_t iv = g_vblank_ticks ? g_period_ticks / g_vblank_ticks : 2;
+        g_game_flip_rate = (int32_t)(iv > 3 ? 2 : iv ? iv - 1 : 0);
+    }
+    flog("/data/ps5-framegen-logs/ps5-worker.txt",
+         "boot: initial live state gens=%u (auto %u) off_direct=%d np_off=%d\n",
+         g_gens, g_gens_auto, g_off_direct ? 1 : 0, g_np_off ? 1 : 0);
+}
 static void poll_live_switches(void)
 {
     struct stat st;
@@ -1337,11 +1375,13 @@ static void poll_live_switches(void)
      * counts only when this module wrote it live (#167) or the launch had our 40 / 60 / UNLOCKED mode. */
     if (g_launch_mode < 0)
         g_launch_mode = g_ival[IT_MODE];
-    const bool launch_patched = g_launch_mode == MODE_40_120 || g_launch_mode == MODE_60_120 || g_launch_mode == MODE_UNLOCKED;
+    const bool launch_patched = g_launch_mode == MODE_40_120 || g_launch_mode == MODE_60_120 ||
+                                g_launch_mode == MODE_UNLOCKED || g_launch_mode == MODE_LOCK60_FG;
     const bool step_known = g_game_step == GT_STEP_STOCK ||
                             (g_game_step == GT_STEP_PATCHED && (g_step_ours || launch_patched));
-    const bool hold_mode = out120 && step_known && g_ival[IT_MODE] == MODE_30_60;
-    if (hold_mode)
+    const bool lock60_mode = g_ival[IT_MODE] == MODE_LOCK60_FG && (!G6_FSR4_F4 || g_f4fg_on);
+    const bool hold_mode = out120 && step_known && (g_ival[IT_MODE] == MODE_30_60 || lock60_mode);
+    if (hold_mode || lock60_mode)
         want = (G6_FSR4_F4 && !g_f4fg_on) ? 0u : 1u; /* F4: no generated frame, whatever the mode (F4i: one with MOTION) */
     /* F5h: the same hold for x4's fallback (the dynamic count, below); g_hold2 is set after it */
     bool hold = hold_mode;
@@ -1387,10 +1427,24 @@ static void poll_live_switches(void)
         hold = false;
     }
 #endif
+    /* v1.2.1: LOCK 60 FG adaptive fractional-t MOTION pacing (target 60.00 Hz from 30-60 real fps) */
+    {
+        const bool l60 = lock60_mode && want == 1u;
+        if (l60 != __atomic_load_n(&g_lock60_fg, __ATOMIC_ACQUIRE))
+        {
+            g_l60_cur_t = 0.5f;
+            __atomic_store_n(&g_lock60_fg, l60, __ATOMIC_RELEASE);
+            g_period_ticks = live_period(want, g_vblank_ticks);
+            flog("/data/ps5-framegen-logs/ps5-worker.txt",
+                 "live: LOCK 60 FG adaptive MOTION %s (target 60 Hz, flip every %u vblank%s, limiter %.2f fps)\n",
+                 l60 ? "ON" : "off", hold ? 2u : 1u, hold ? "s" : "",
+                 g_period_ticks ? (double)g_tsc_hz / (double)g_period_ticks : 0.0);
+        }
+    }
     /* F4j: UNLOCK FG 120HZ - Mode 60 -> 120 with MOTION beside FSR4 (the base stays below the 60 cap): the generated
      * frame's phase follows the real frame rate (f4j_sample); /data/ps5-fg-f4j-fixed-t keeps F4i's 0.5 */
     {
-        const bool adapt = g_f4fg_on && g_ival[IT_MODE] == MODE_60_120 && want == 1u && !hold &&
+        const bool adapt = g_f4fg_on && g_ival[IT_MODE] == MODE_60_120 && want == 1u && !hold && !lock60_mode &&
                            !sw_on("/data/ps5-fg-f4j-fixed-t");
         if (adapt != g_f4j_adapt)
         {
@@ -3008,6 +3062,11 @@ static int wf_begin(const label_slot &f, uint64_t seq, bool first, bool early, w
     if (vkResetCommandBuffer(cmd, 0) == VK_SUCCESS && vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS)
     {
         uint32_t bgens = gens; /* this block's own count of generated frames */
+        const bool l60_skip = (f.l60_gen == 0u && diet);
+        if (l60_skip)
+            bgens = 0u;
+        else if (f.l60_gen == 1u)
+            g_l60_cur_t = f.l60_t;
 #if G6_FSR4_F4 && G6_FSR4_FG
         /* F4s: the block's generator (the Generator row; the measure's window while it runs) and its timestamps */
         const int f4s_gen = f4s_block_gen(gens);
@@ -3015,8 +3074,9 @@ static int wf_begin(const label_slot &f, uint64_t seq, bool first, bool early, w
         /* F5: two only in a block FSR3 records live on the x3 store; MOTION's (the real frame written through, the
          * measure's windows) carries one - it has no second generation's sets on the diet store. F5d S6: three only
          * with FSR3's third generation (g_f5_x4_ready) - f4s_fsr3_block writes three outputs exactly then */
-        bgens = f5_block_gens(gens, f4s_gen == F4S_GEN_FSR3_LIVE && __atomic_load_n(&g_f5_x3_ready, __ATOMIC_ACQUIRE),
-                              __atomic_load_n(&g_f5_x4_ready, __ATOMIC_ACQUIRE));
+        if (!l60_skip)
+            bgens = f5_block_gens(gens, f4s_gen == F4S_GEN_FSR3_LIVE && __atomic_load_n(&g_f5_x3_ready, __ATOMIC_ACQUIRE),
+                                  __atomic_load_n(&g_f5_x4_ready, __ATOMIC_ACQUIRE));
         f4s_rec_begin(s.buf, f4s_gen);
 #endif
 #if G6_MVFG
@@ -3032,9 +3092,10 @@ static int wf_begin(const label_slot &f, uint64_t seq, bool first, bool early, w
             const bool prev_ran = ps.seq == seq - 1 && __atomic_load_n(&ps.state, __ATOMIC_ACQUIRE) == SLOT_CALLED;
             const bool gen_fsr3 = g_fsr3_on && g_fsr3_ready;
             post_slot = post_rcas_once(cmd, seq, ring_idx, gen_fsr3,
-                                       !gen_fsr3 && g_fg_on && g_fg_ready && !g_fg_copy, prev_ran);
+                                       !gen_fsr3 && g_fg_on && g_fg_ready && !g_fg_copy && !l60_skip, prev_ran);
         }
-        const bool has_gens = (g_fsr3_on && g_fsr3_ready)
+        const bool has_gens = l60_skip ? mvfg_record(cmd, seq, 0u, target)
+                              : (g_fsr3_on && g_fsr3_ready)
                                   ? (fsr3_record(cmd, seq, gens, target) && (g_fg_copy || lh_ok))
 #if G6_FSR4_F4 && G6_FSR4_FG
 #if G6_FSR4_LSFG
@@ -3112,7 +3173,7 @@ static int wf_begin(const label_slot &f, uint64_t seq, bool first, bool early, w
 #if G6_MVFG
     es_build(seq + 2); /* after this frame's chain: recorded in the order they run (chain seq, then frame seq+2's snapshot) */
 #endif
-    st.gens = gens;
+    st.gens = (f.l60_gen == 0u && diet) ? 0u : gens;
     st.src = src;
     st.diet = diet;
     st.frame = frame;
@@ -3370,10 +3431,54 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
         antilag_on_flip_entry(now, g_flip_seq, al_lbl_entry, al_due_prev);
         if (g_loop_start_tsc == 0)
             g_loop_start_tsc = now;
+        uint8_t l60_g = 255u;
+        float l60_t = 0.5f;
         {
             static uint64_t prev_entry = 0;
+            static uint64_t s_l60_acc = 0;
             if (prev_entry != 0 && __atomic_load_n(&g_f4j_adapt, __ATOMIC_RELAXED))
                 f4j_sample(now - prev_entry); /* F4j: UNLOCK FG's real frame interval */
+            if (__atomic_load_n(&g_lock60_fg, __ATOMIC_ACQUIRE))
+            {
+                const uint64_t slot_ticks = g_hold2 ? g_vblank_ticks * 2u : g_vblank_ticks;
+                if (prev_entry != 0 && slot_ticks != 0)
+                {
+                    uint64_t dt = now - prev_entry;
+                    if (dt < slot_ticks / 2u)
+                        dt = slot_ticks / 2u;
+                    if (dt > slot_ticks * 4u)
+                        dt = slot_ticks * 4u;
+                    const uint64_t acc0 = s_l60_acc;
+                    const uint64_t total = acc0 + dt;
+                    if (total < slot_ticks * 2u)
+                    {
+                        l60_g = 0u;
+                        l60_t = 0.5f;
+                        s_l60_acc = total >= slot_ticks ? (total - slot_ticks) : 0ull;
+                    }
+                    else
+                    {
+                        l60_g = 1u;
+                        const double num = acc0 < slot_ticks ? (double)(slot_ticks - acc0) : 0.0;
+                        float t = (float)(num / (double)dt);
+                        if (t < 0.20f)
+                            t = 0.20f;
+                        if (t > 0.80f)
+                            t = 0.80f;
+                        l60_t = t;
+                        const uint64_t rem = total - slot_ticks * 2u;
+                        s_l60_acc = rem < slot_ticks ? rem : (slot_ticks - 1u);
+                    }
+                }
+                else
+                {
+                    l60_g = 0u;
+                    l60_t = 0.5f;
+                    s_l60_acc = 0ull;
+                }
+            }
+            else
+                s_l60_acc = 0ull;
 #if G6_FSR4_F4
             if (prev_entry != 0)
                 gs_frame_interval(now - prev_entry, g_vblank_ticks); /* gfxset.inc: the 60 s window's frame counts */
@@ -3654,6 +3759,8 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
                 slot->label = (uint32_t)n;
                 slot->gpu_flip = gpu_flip;
                 slot->np_rate = (int8_t)(gpu_flip ? np_r : -1); /* native only with the game's own flip in */
+                slot->l60_gen = l60_g;
+                slot->l60_t = l60_t;
 #if G6_MVVIEW
                 mvview_on_flip(n); /* frame n's inputs (its apply ran earlier in this frame), for the calibration */
 #endif

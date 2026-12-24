@@ -62,7 +62,7 @@ extern const unsigned char _binary_lossless_bin_end[];
 #define VA_SF_GOT 0xa3eb6c0u
 #define VA_CAVE 0x8f6b000u
 #define VA_CAVE_END 0x8f6c000u
-#define VA_DATA 0xe7c7000u
+#define VA_DATA 0xe7c5800u /* alloc_shared (v1.2: clear of VI-Patch ctx at 0xe7c7200) */
 #define VA_REG_DATA 0xe7c6000u /* the reghook's reg_shared (m2r), for the pre-allocated module region */
 #define VA_EBOOT_END 0xe7c8000u
 #define THREAD_ENTRY_OFF 0x400u
@@ -584,7 +584,8 @@ dyn_done:
         int64_t game_dms = 0;
         {
             struct reg_shared rs0;
-            if (rd(pid, base + VA_REG_DATA, &rs0, sizeof(rs0)) == 0 && rs0.magic == REG_MAGIC)
+            memset(&rs0, 0, sizeof(rs0));
+            if (rd(pid, base + VA_REG_DATA, &rs0, REG_H2_END) == 0 && rs0.magic == REG_MAGIC)
                 game_dms = (int64_t)rs0.dms;
         }
         /* (review) by hand when the reading is wrong: /data/ps5-fg-nopool = a base PS5's (none), /data/ps5-fg-pool =
@@ -639,7 +640,8 @@ dyn_done:
      * searchEnd = dms, after the game's 6.2 GiB block exists. */
     {
         struct reg_shared rs;
-        if (rd(pid, base + VA_REG_DATA, &rs, sizeof(rs)) == 0 && rs.magic == REG_MAGIC) {
+        memset(&rs, 0, sizeof(rs));
+        if (rd(pid, base + VA_REG_DATA, &rs, REG_H2_END) == 0 && rs.magic == REG_MAGIC) {
             s.dms = (uint64_t)rs.dms;
             const struct m3_place pl = m3_place(rs.mod_region, rs.mod_region_bytes, rs.pool_base, rs.pool_bytes, total_size);
             if (pl.how == M3_PLACE_POOL_HEAD) {

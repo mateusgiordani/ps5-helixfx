@@ -130,7 +130,7 @@ static void test_real_blobs(const char *dir) {
         CHECK(info.hook_patched == hook_n && info.loader_patched == 1, "patched %u / %u", info.hook_patched,
               info.loader_patched);
         check_part(img, STG_IMG_HOOK_OFF, &HOOK, base + 0xe7c6000u, "the launch hook");
-        check_part(img, STG_IMG_LOADER_OFF, &LOADER, base + 0xe7c7000u, "the module loader");
+        check_part(img, STG_IMG_LOADER_OFF, &LOADER, base + STG_IMG_LOADER_DATA, "the module loader");
         size_t gap_bad = 0;
         for (size_t i = STG_IMG_HOOK_OFF + reghook_blob_len; i < STG_IMG_LOADER_OFF; i++)
             gap_bad += img[i] != STG_IMG_FILL;
@@ -141,9 +141,9 @@ static void test_real_blobs(const char *dir) {
               "a placeholder is left in the image");
         /* the addresses are where they belong, as many times as the blobs hold placeholders */
         CHECK(find64(img, STG_IMG_LOADER_OFF, base + 0xe7c6000u, at, 8) == hook_n, "reg_shared's address in the hook");
-        CHECK(find64(img + STG_IMG_LOADER_OFF, threadblob_blob_len, base + 0xe7c7000u, at, 8) == 1,
+        CHECK(find64(img + STG_IMG_LOADER_OFF, threadblob_blob_len, base + STG_IMG_LOADER_DATA, at, 8) == 1,
               "alloc_shared's address in the loader");
-        CHECK(find64(img, info.bytes, base + 0xe7c7000u, at, 8) == 1 &&
+        CHECK(find64(img, info.bytes, base + STG_IMG_LOADER_DATA, at, 8) == 1 &&
                   find64(img, info.bytes, base + 0xe7c6000u, at, 8) == hook_n,
               "each address only in its own blob");
         /* the entry points: reg_entry at 0, hook2 at 0xC80, the flip hook at 0x1000, the thread entry at 0x1400 */

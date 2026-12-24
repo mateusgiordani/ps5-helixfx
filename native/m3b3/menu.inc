@@ -1372,6 +1372,8 @@ static void menu_render_write(void)
 /* Mode from the frame-generation, frame-rate and 120 Hz switches */
 static int menu_mode_from_switches(void)
 {
+    if (flag_on("lock60-fg"))
+        return MODE_LOCK60_FG;
     const int g = flag_on("gens0") ? 2 : flag_on("gens1") ? 1 : 0;
     const int fps = flag_on("patch-fps-unlock") ? 1 : flag_on("patch-fps-40") ? 2 : flag_on("patch-fps-full") ? 3 : 0;
     const bool hz = flag_on("patch-120hz");
@@ -1434,6 +1436,11 @@ static void menu_read_values(void)
     g_ival[IT_GEN] = flag_on("fsr3") ? GEN_FSR3 : flag_on("lsfg") ? GEN_LSFG : GEN_MOTION;
 #else
     g_ival[IT_GEN] = flag_on("lsfg") ? GEN_LSFG : GEN_MOTION; /* MOTION unless /data/ps5-fg-lsfg (mvfg.inc) */
+#endif
+#if G6_FSR4_F4 && G6_FSR3
+    /* v1.2.1: MOTION only runs in LOCK 60 FG mode; outside it, default to FSR3 instead of MOTION */
+    if (g_ival[IT_MODE] != MODE_LOCK60_FG && g_ival[IT_GEN] == GEN_MOTION)
+        g_ival[IT_GEN] = GEN_FSR3;
 #endif
     g_ival[IT_RCAS] = flag_on("rcas-high") ? 3 : flag_on("rcas-med") ? 2 : flag_on("rcas-low") ? 1 : 0;
     g_ival[IT_COLOR] = flag_on("color-cinema") ? 3 : flag_on("color-vivid") ? 2 : flag_on("color-subtle") ? 1 : 0;
@@ -1546,6 +1553,9 @@ static void mk_log(const char *why)
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: open with %s - %s%s\n", MK_LOG_NAMES[k], why,
          g_mk_mixed ? " (more than one /data/ps5-fg-menukey-* switch: the default)" : "");
 }
+#if G6_FSR4_F4
+static int g_f4fg_prev = -1; /* seeded by menu_boot_sync() so boot never triggers OFF->ON auto-promotion */
+#endif
 /* the worker: the switches from the rows' values (a row showing OTHER / MIXED leaves its switches alone) */
 static void menu_write_switches(void)
 {
@@ -1553,9 +1563,8 @@ static void menu_write_switches(void)
     {
         /* When Frame gen is toggled OFF -> ON live, auto-promote UNLOCK 60HZ / OFF (30) out of gens0 so generated
          * frames actually start without forcing the player to also hunt the Mode row. */
-        static int s_f4fg_prev = -1;
         const int cur_fg = g_ival[IT_F4FG];
-        if (s_f4fg_prev == 0 && cur_fg >= 1)
+        if (g_f4fg_prev == 0 && cur_fg >= 1)
         {
             if (g_ival[IT_MODE] == MODE_UNLOCKED || g_ival[IT_MODE] == MODE_OFF)
             {
@@ -1563,7 +1572,7 @@ static void menu_write_switches(void)
                 g_menu_change++;
             }
         }
-        s_f4fg_prev = cur_fg;
+        g_f4fg_prev = cur_fg;
     }
 #endif
     const int mode = g_ival[IT_MODE];
@@ -1571,9 +1580,10 @@ static void menu_write_switches(void)
     {
         /* 40 -> 120: no frame-rate patch - with 120 Hz the payload switches 40 LOCK on by itself, unless a frame-rate
          * patch of the player's own XML is on (native/one/patches.inc) */
+        flag_set("lock60-fg", mode == MODE_LOCK60_FG);
         flag_set("gens0", mode == MODE_UNLOCKED || mode == MODE_OFF);
-        flag_set("gens1", mode == MODE_60_120);
-        flag_set("patch-fps-unlock", mode == MODE_UNLOCKED);
+        flag_set("gens1", mode == MODE_60_120 || mode == MODE_LOCK60_FG);
+        flag_set("patch-fps-unlock", mode == MODE_UNLOCKED || mode == MODE_LOCK60_FG);
         flag_set("patch-fps-40", false);
         flag_set("patch-fps-full", mode == MODE_60_120);
         flag_set("patch-120hz", mode == MODE_40_120 || mode == MODE_60_120);
@@ -2097,13 +2107,14 @@ static void menu_input(uint32_t b, uint64_t now)
         }
     }
 #endif
-    if (id == IT_GEN) /* F4s step 4: no LSFG beside FSR4 - MOTION <-> FSR3; F4t: MOTION -> FSR3 -> LSFG when offered */
+    if (id == IT_GEN) /* v1.2.1: MOTION only selectable in LOCK 60 FG; outside it, step FSR3 <-> LSFG */
     {
+        const bool allow_motion = (g_ival[IT_MODE] == MODE_LOCK60_FG);
 #if G6_HELIXSR_BYOF_ONLY
         // NODLL build has no LSFG backend.
-        next = md_f4_gen_next(cur, d, n, false);
+        next = md_f4_gen_next_for_mode(cur, d, n, false, allow_motion);
 #else
-        next = md_f4_gen_next(cur, d, n, f4t_offered());
+        next = md_f4_gen_next_for_mode(cur, d, n, f4t_offered(), allow_motion);
 #endif
         g_ival[IT_F4FG] = md_f4fg_for_gen(g_ival[IT_F4FG], next, g_f4fg_last_on); /* all4: FSR3 / LSFG need it ON */
     }
@@ -2120,6 +2131,29 @@ static void menu_input(uint32_t b, uint64_t now)
         mp_apply(next);
     else
         g_ival[id] = next;
+#if G6_FSR4_F4
+    /* v1.2.1: MOTION runs exclusively in LOCK 60 FG (x2); leaving LOCK 60 FG or picking x3/x4 auto-switches to FSR3. */
+    if (id == IT_MODE)
+    {
+        if (next == MODE_LOCK60_FG)
+        {
+            g_ival[IT_GEN] = GEN_MOTION;
+            g_ival[IT_FGMULT] = 1; /* X2 */
+            if (g_ival[IT_F4FG] < 1)
+                g_ival[IT_F4FG] = md_f4fg_press(0, g_f4fg_last_on);
+        }
+        else if (g_ival[IT_GEN] == GEN_MOTION)
+        {
+            g_ival[IT_GEN] = GEN_FSR3;
+        }
+    }
+    else if (id == IT_FGMULT && (next == 2 || next == 3) && g_ival[IT_GEN] == GEN_MOTION)
+    {
+        g_ival[IT_GEN] = GEN_FSR3;
+        if (g_ival[IT_MODE] == MODE_LOCK60_FG)
+            g_ival[IT_MODE] = MODE_60_120;
+    }
+#endif
     /* one weather patch at a time (native/one/patches.inc applies only the story fix when both are on): Dynamic weather
      * picks from every cycle with no forecast, the Story Mode Weather Fix sets the chapter's season */
     if (id == IT_WEATHER && next == 1)
@@ -2669,33 +2703,63 @@ static void *menu_thread(void *arg)
     for (;;)
     {
         mgg_write_pending(); /* F4z2 part B: the Game graphics own choices -> their file (here: off the frame path) */
-        /* the status banner: what to say now */
+        /* the status banner: what to say now (v1.2: silent at boot when FG is OFF or auto-settling) */
         {
             static int said_on = 0, ul_was = 0;
+            static bool ul_noted = false;
             static uint64_t t_start = 0;
-            if (!t_start)
-            {
-                t_start = tsc();
-                menu_note("FRAME GEN STARTING", "PLEASE WAIT", 45000);
-            }
-            /* the second reading with generated frames: the first one covers part of the start (35 / 101 at 40 / 120) */
             static uint32_t on_seq = 0;
-            if (!said_on && g_mstat_gen > 0 && !on_seq)
-                on_seq = g_mstat_seq;
-            if (!said_on && g_mstat_gen > 0 && on_seq && g_mstat_seq != on_seq)
+#if G6_FSR4_F4
+            const bool fg_want = g_ival[IT_F4FG] >= 1 || __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE);
+#else
+            const bool fg_want = g_ival[IT_MODE] != MODE_OFF && g_ival[IT_MODE] != MODE_UNLOCKED;
+#endif
+            if (!fg_want)
             {
-                char l2[40];
-                snprintf(l2, sizeof(l2), "%d REAL  %d TOTAL", (int)g_mstat_real, (int)g_mstat_real + (int)g_mstat_gen);
-                menu_note("FRAME GEN ON", l2, 10000);
-                said_on = 1;
+                if (t_start && !said_on)
+                {
+                    __atomic_store_n(&g_note_t0, 0ull, __ATOMIC_RELEASE);
+                    t_start = 0;
+                }
+                on_seq = 0;
+                said_on = 0;
+            }
+            else
+            {
+                if (!t_start)
+                {
+                    t_start = tsc();
+                    menu_note("FRAME GEN STARTING", "PLEASE WAIT", 45000);
+                }
+                /* the second reading with generated frames: the first one covers part of the start (35 / 101 at 40 / 120) */
+                if (!said_on && g_mstat_gen > 0 && !on_seq)
+                    on_seq = g_mstat_seq;
+                if (!said_on && g_mstat_gen > 0 && on_seq && g_mstat_seq != on_seq)
+                {
+                    char l2[40];
+                    snprintf(l2, sizeof(l2), "%d REAL  %d TOTAL", (int)g_mstat_real, (int)g_mstat_real + (int)g_mstat_gen);
+                    menu_note("FRAME GEN ON", l2, 10000);
+                    said_on = 1;
+                }
             }
             const int ul = menu_ups_state();
             if (ul == 1 && ul_was != 1)
-                menu_note("APPLYING CHANGES", "A SHORT HITCH", 60000);
+            {
+                ul_noted = (g_menu_pick_t != 0);
+                if (ul_noted)
+                    menu_note("APPLYING CHANGES", "A SHORT HITCH", 60000);
+            }
             else if (ul == 0 && ul_was == 1)
-                menu_note("RESOLUTION APPLIED", "", 3000);
+            {
+                if (ul_noted)
+                    menu_note("RESOLUTION APPLIED", "", 3000);
+                ul_noted = false;
+            }
             else if (ul == 2 && ul_was == 1)
+            {
                 menu_note("CHANGE NOT APPLIED", "RESTART THE GAME", 6000);
+                ul_noted = false;
+            }
             ul_was = ul;
         }
         const bool note = menu_note_on();
@@ -2925,12 +2989,16 @@ static void menu_status(uint64_t real_flips, uint64_t gen_shown)
     g_mstat_t = now, g_mstat_real0 = real_flips, g_mstat_gen0 = gen_shown;
 }
 
-/* the worker thread, once: hook the pad (the .got is RELRO: lifted for the store, as for SetFlip), start the menu
- * thread */
+/* v1.2 (Bug A): synchronous boot switch & preset sync, called in module_start before measure_refresh / ul_install /
+ * f4_defer / flip_hook so every subsystem sees the final boot state with zero toggle flicker. */
 alignas(0x4000) static uint8_t g_menu_stack[256u * 1024u];
 static bool g_menu_facts_hdr = false, g_menu_facts_120 = false;
-static void menu_install(void)
+static bool g_menu_boot_synced = false;
+static void menu_boot_sync(void)
 {
+    if (g_menu_boot_synced)
+        return;
+    g_menu_boot_synced = true;
     tr_publish(); /* the Trainer (trainer.inc): its tick's addresses for the payload, the slots, the page's rows */
     lk_load();    /* LOOK & WORLD (menu_lk.inc): its values from the switches, the page's rows */
     const int64_t dms = sceKernelGetDirectMemorySize();
@@ -2961,6 +3029,9 @@ static void menu_install(void)
 #endif
     mgg_start(); /* F4z2 part B: this launch's switches, before the menu writes any, and the own choices' file */
     menu_read_switches();
+#if G6_FSR4_F4
+    g_f4fg_prev = g_ival[IT_F4FG]; /* seed so boot never fires live OFF->ON auto-promotion */
+#endif
     mk_log("at launch");
     mgg_read_live(g_gg.live);
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
@@ -2992,6 +3063,13 @@ static void menu_install(void)
          (long long)g_menu_dms_mib, g_hz_offered > 0 ? "yes" : g_hz_offered == 0 ? "no" : "not asked yet",
          g_ival[IT_PRESET] < g_mp_n ? g_mp[g_ival[IT_PRESET]].name : "CUSTOM / STOCK");
     md_init_tiling();
+}
+
+/* the worker thread, once: hook the pad (the .got is RELRO: lifted for the store, as for SetFlip), start the menu
+ * thread */
+static void menu_install(void)
+{
+    menu_boot_sync();
     g_menu_install_t = tsc();
     const uint64_t cur = *(volatile uint64_t *)(uintptr_t)MENU_PAD_GOT;
     if (!cur || (cur >= GAME_BASE && cur < GAME_BASE + 0xe7c8000ull))

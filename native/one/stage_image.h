@@ -4,7 +4,7 @@
  *     +0x0000  the launch hook blob (m2r reghook: reg_entry at 0, hook2 at REG_HOOK2_OFF 0xC80), its placeholder set
  *              to base + 0xe7c6000 (reg_shared), as m2inj.c try_install sets it in the padding
  *     +0x1000  the module loader blob (m3b2 threadblob: the flip hook at 0, the thread entry at 0x400), its
- *              placeholder set to base + 0xe7c7000 (alloc_shared), as m3b3c.c sets it in the padding
+ *              placeholder set to base + 0xe7c5800 (alloc_shared), as m3b3c.c sets it in the padding
  * Between the two: int3 (0xcc), as the blobs' own padding. The image ends with the loader (0x1814 bytes with today's
  * blobs). Both placeholders are patched in the file, so the block is complete once the stage has read it; the sum is
  * the one the stage takes of the bytes it read (the module load's "fnv1a-64", see stg_fnv1a64), so the payload knows
@@ -23,7 +23,7 @@
 #define STG_IMG_LOADER_OFF 0x1000u
 #define STG_IMG_MAX 0x2000u
 #define STG_IMG_HOOK_DATA 0xe7c6000u   /* eboot-relative: reg_shared (m2inj.c VA_DATA), the launch hook's placeholder */
-#define STG_IMG_LOADER_DATA 0xe7c7000u /* eboot-relative: alloc_shared (m3b3c.c VA_DATA), the loader's placeholder */
+#define STG_IMG_LOADER_DATA 0xe7c5800u /* eboot-relative: alloc_shared (m3b3c.c VA_DATA), the loader's placeholder */
 #define STG_IMG_FILL 0xccu             /* between the two blobs */
 
 struct stg_blob {

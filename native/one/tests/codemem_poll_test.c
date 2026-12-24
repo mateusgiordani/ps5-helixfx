@@ -31,7 +31,7 @@
 /* what ps5fg.c and cave.inc give codemem.inc */
 #define ONE_CONTROL 0
 #define VA_REG_DATA 0xe7c6000u
-#define VA_ALLOC_DATA 0xe7c7000u
+#define VA_ALLOC_DATA 0xe7c5800u
 #define VA_EBOOT_END 0xe7c8000u
 static uintptr_t g_codemem_block;
 static int g_codemem_mode = VP_CM_OFF;
@@ -45,13 +45,13 @@ static int g_codemem_mode = VP_CM_OFF;
 #define ORIG UINT64_C(0x800123450)
 #define IMG_BYTES 6164u
 #define IMG_SUM UINT64_C(0xc0939834714c0fef)
-static uint8_t g_data[VA_EBOOT_END - VA_REG_DATA];
+static uint8_t g_data[VA_EBOOT_END - VA_ALLOC_DATA];
 static uint8_t g_pad[PAD_HI - PAD_LO];
 static int g_dead; /* the game's address space is gone: every read fails */
 
 static uint8_t *fake_at(uintptr_t addr, size_t n) {
-    if (addr >= BASE + VA_REG_DATA && addr + n <= BASE + VA_EBOOT_END)
-        return g_data + (addr - BASE - VA_REG_DATA);
+    if (addr >= BASE + VA_ALLOC_DATA && addr + n <= BASE + VA_EBOOT_END)
+        return g_data + (addr - BASE - VA_ALLOC_DATA);
     if (addr >= BASE + PAD_LO && addr + n <= BASE + PAD_HI)
         return g_pad + (addr - BASE - PAD_LO);
     return NULL;

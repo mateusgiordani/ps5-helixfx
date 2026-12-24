@@ -156,6 +156,7 @@ enum
     MODE_30_60,
     MODE_UNLOCKED,
     MODE_OFF,
+    MODE_LOCK60_FG, /* v1.2.1: adaptive target 60 Hz with MOTION FG (30-60 real fps -> locked 60 Hz) */
     MODE_OTHER
 };
 enum
@@ -342,9 +343,9 @@ static const char *const MD_GEN_NAMES[3] = {"MOTION", "LSFG", "FSR3"};
 static const md_item MD_IT[IT_COUNT] = {
     {"★", "Preset", 0, {}, ""}, /* values and help from md_state: the built-in presets and the players' own */
 #if G6_FSR4_F4 /* F4d: no generated frames in FSR4 builds - the same modes and switches, named for the real frames */
-    {"⚡", "Mode", 5, {"40 LOCK 120HZ", "UNLOCK 120HZ", "30 LOCK", "UNLOCK 60HZ", "OFF (30)", "OTHER"}, ""},
+    {"⚡", "Mode", 6, {"40 LOCK 120HZ", "UNLOCK 120HZ", "30 LOCK", "UNLOCK 60HZ", "OFF (30)", "LOCK 60 FG", "OTHER"}, ""},
 #else
-    {"⚡", "Mode", 5, {"40→120", "60→120", "30→60", "UNLOCKED", "OFF", "OTHER"}, ""}, /* help: MD_MODE_HELP */
+    {"⚡", "Mode", 6, {"40→120", "60→120", "30→60", "UNLOCKED", "OFF", "LOCK 60 FG", "OTHER"}, ""}, /* help: MD_MODE_HELP */
 #endif
     {"✦", "Generator", G6_FSR3 ? 3 : 2, {"MOTION", "LSFG", "FSR3"}, ""},  /* help: MD_GEN_HELP */
     {"◈", "Sharpness", 4, {"OFF", "LOW", "MED", "HIGH"},
@@ -453,20 +454,22 @@ static_assert(FAN_NVALS == 6, "the Fan row's values are k_fan_names");
 static const char *const MD_RENDER_VALS[3] = {"1440P", "1080P", "720P"};
 /* the help of the rows whose values differ most: one a value */
 #if G6_FSR4_F4 /* F4d: what each mode does with frame generation off (loop_label_inline.inc: gens forced 0) */
-static const char *const MD_MODE_HELP[6] = {
+static const char *const MD_MODE_HELP[7] = {
     "FSR4 build: no generated frames. 40 real fps; the output\ngoes to 120 Hz at once where the screen offers it.",
     "FSR4 build: no generated frames. No cap, up to 120 fps:\nthe output goes to 120 Hz at once where offered.",
     "FSR4 build: no generated frames. 30 real fps. At once\non a 120 Hz output; else at the next launch.",
     "FSR4 build: no generated frames. No 30 fps cap, at once:\nup to the output’s rate. FPS: Overlay → GAME FPS.",
     "FSR4 build: no generated frames. The game’s own 30 fps.\nThe frame rate: at the next launch.",
+    "Adaptive 60 Hz target with MOTION FG (30-60 real fps ->\nlocked 60 Hz). Turns Frame gen ON with MOTION x2.",
     "Your /data switches make a mix no mode stands for.\nLeft / right picks a mode."};
 #else
-static const char *const MD_MODE_HELP[6] = {
+static const char *const MD_MODE_HELP[7] = {
     "40 real fps, 2 generated after each: 120 Hz output.\nA 120 Hz screen. Applies at once.",
     "60 real fps, 1 generated after each: 120 Hz output. A\n120 Hz screen; dips in busy places. Applies at once.",
     "30 real fps, 1 generated after each: 60 on screen.\nAt once on a 120 Hz output; else at the next launch.",
     "No 30 fps cap and no frame generation: real frames\nonly, as fast as the game runs. Applies at once.",
     "No frame generation: the game’s own 30 fps, real\nframes only. The frame rate: at the next launch.",
+    "Adaptive 60 Hz target with MOTION FG (30-60 real fps ->\nlocked 60 Hz). Applies at once.",
     "Your /data switches make a mix no mode stands for.\nLeft / right picks a mode."};
 #endif
 #if G6_FSR4_F4
@@ -531,14 +534,15 @@ static const char *const MD_F4FG_SIZE_HELP[3] = {
     "No generated frames: the render is above 1080P.\nLaunch resolution: PERF 1080P or PERF 720P, next launch."};
 /* F4j: slot 1 (MODE_60_120) is UNLOCK FG 120HZ - no cap, 1 generated after each real frame, its phase following the
  * real frame rate (loop_label_inline.inc f4j_sample, mvfg.inc pc.t0) */
-static const char *const MD_MODE_FG_NAMES[6] = {"40 LOCK 120HZ", "UNLOCK FG 120HZ", "30→60", "UNLOCK 60HZ", "OFF (30)",
-                                                "OTHER"};
-static const char *const MD_MODE_FG_HELP[6] = {
+static const char *const MD_MODE_FG_NAMES[7] = {"40 LOCK 120HZ", "UNLOCK FG 120HZ", "30→60", "UNLOCK 60HZ", "OFF (30)",
+                                                "LOCK 60 FG", "OTHER"};
+static const char *const MD_MODE_FG_HELP[7] = {
     "No generated frames: two do not fit beside FSR4.\n40 real fps; 120 Hz at once where the screen offers it.",
     "No cap, up to 60 real fps, 1 generated after each.\nThe generated frame is timed to the real frame rate.",
     "30 real fps, 1 generated after each: 60 on screen.\nThe pair for FSR4. Applies at once.",
     "No generated frames at a 60 Hz output. With Frame gen:\nMode UNLOCK FG 120HZ. No 30 fps cap, at once.",
     "No generated frames. The game’s own 30 fps.\nThe frame rate: at the next launch.",
+    "Adaptive 60 Hz with MOTION FG: 30-60 real fps locked to\n60 Hz via fractional phase. MOTION runs in this mode.",
     "Your /data switches make a mix no mode stands for.\nLeft / right picks a mode."};
 /* F5 (THIET-KE-F5-X3-FSR3.md S6): the Frame gen row at ON X3 (/data/ps5-fg-f4-x3, next launch) - [the x3 layout runs
  * this session] - and, while it runs, the Mode row's first slot: upstream's 40→120 (40 real + 2 generated), by FSR3.
@@ -742,6 +746,24 @@ static inline int md_f4_gen_next(int cur, int d, int n, bool lsfg_offered)
             i = j;
     return order[i < 0 ? (d > 0 ? 0 : k - 1) : (i + k + d) % k];
 }
+/* v1.2.1: MOTION is only selectable in LOCK 60 FG mode; outside LOCK 60 FG, step only between FSR3 (and LSFG when offered). */
+static inline int md_f4_gen_next_for_mode(int cur, int d, int n, bool lsfg_offered, bool allow_motion)
+{
+    if (allow_motion)
+        return md_f4_gen_next(cur, d, n, lsfg_offered);
+    int order[2], k = 0;
+    if (n > GEN_FSR3)
+        order[k++] = GEN_FSR3;
+    if (lsfg_offered)
+        order[k++] = GEN_LSFG;
+    if (k == 0)
+        return GEN_MOTION;
+    int i = -1;
+    for (int j = 0; j < k; j++)
+        if (order[j] == cur)
+            i = j;
+    return order[i < 0 ? 0 : (i + k + d) % k];
+}
 /* all4 (owner 12-14: LSFG picked after the Frame gen row was turned OFF - its help named MOTION alone - so nothing was
  * built at the next launch): the Frame gen row is every generator's switch at the next launch. Picking FSR3 or LSFG on
  * the Generator row while it is OFF turns it back ON at the layout it had (md_f4fg_press); MOTION, and a row already
@@ -784,7 +806,7 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             if (s.f4fg_now) /* F4i */
             {
                 it.help = MD_MODE_FG_HELP[v >= 0 && v <= MODE_OTHER ? v : 0];
-                for (int j = 0; j < 6; j++)
+                for (int j = 0; j <= MODE_OTHER; j++)
                     it.vals[j] = MD_MODE_FG_NAMES[j];
                 if (s.f5_x3) /* F5: two generated frames fit - the slot is upstream's 40→120 again */
                 {

@@ -1019,7 +1019,7 @@ static void test_f5d_x4(void)
         md_build_pages(s);
         m = row_item(IT_MODE);
         CHECK(m && m->help == MD_MODE_FG_HELP[MODE_60_120], "x3: UNLOCK keeps F5c's help");
-        for (int mode = 0; mode < 6; mode++)
+        for (int mode = 0; mode <= MODE_OTHER; mode++)
             if (mode != MODE_40_120 && mode != MODE_60_120)
             {
                 s = f5d_state(true, false, true, 3, mode);

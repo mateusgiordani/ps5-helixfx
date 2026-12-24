@@ -301,7 +301,7 @@ static volatile uint32_t g_f4q_kfree_mib = 0;  /* the kernel's free MiB at the g
 static volatile uint32_t g_f4q_shape_now = 0, g_f4q_shape_nd = 2;
 static volatile uint64_t g_f4q_shape_tsc = 0;
 static volatile uint32_t g_f4q_fg_hold = 0;
-static volatile bool g_f4q_focus_insert = false, g_f4q_focus_fg = false; /* the test switches (6.5) */
+static volatile bool g_f4q_focus_insert = false, g_f4q_focus_fg = true; /* v1.2.1: focus-fg ON by default */
 static volatile bool g_f4q_focus_mid = false; /* 6.6: the block right behind the second pass in Focus (opt-in) */
 /* F4q 5 (THIET-KE-F4Q 5, F4P 2.1-2.3): the diet store - MOTION's previous frame in one image P (the current one through a
  * raw view on the game's display buffer: mvfg.inc), one output image, one pyramid. Decided at module start (fsr4_f4.inc
@@ -346,8 +346,13 @@ static volatile bool g_f4j_adapt = false;
 static volatile uint64_t g_f4j_ema = 0;     /* ticks */
 static volatile float g_f4j_t = 0.5f;
 static volatile uint64_t g_f4j_hist[5] = {}; /* real intervals of 2 / 3 / 4 / 5 / 6+ vblanks */
+/* v1.2.1 (LOCK 60 FG): adaptive fractional-t phase for target-60 Hz MOTION (per-block exact t in [0.20, 0.80]) */
+static volatile bool g_lock60_fg = false;
+static volatile float g_l60_cur_t = 0.5f;
 static inline float f4j_t(void)
 {
+    if (__atomic_load_n(&g_lock60_fg, __ATOMIC_ACQUIRE))
+        return g_l60_cur_t;
     return __atomic_load_n(&g_f4j_adapt, __ATOMIC_ACQUIRE) ? g_f4j_t : 0.5f;
 }
 static VmaPool g_alloc_pool = VK_NULL_HANDLE;
@@ -2396,6 +2401,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
 #ifdef G6_HAS_MENU
         if (g_reg_handle >= 0)
             menu_hz_bringup(g_reg_handle); /* 120 Hz output (menu.inc), before the refresh is measured */
+        menu_boot_sync(); /* v1.2 (Bug A): sync switches + preset-auto before measure_refresh / ul_install / f4_defer */
 #endif
         if (g_reg_handle >= 0)
             measure_refresh(g_reg_handle);
@@ -2482,6 +2488,9 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
 #endif
 #if G6_FSR4_F4
         f4_defer(pd, device, allocator, qf); /* FSR4 (fsr4/fsr4_f4.inc): built on the worker when first picked */
+#endif
+#ifdef G6_HAS_SEED_LIVE
+        seed_initial_live_state(); /* v1.2 (Bug A): arm flip_hook already in final gens / off_direct / np_off state */
 #endif
     }
     /* (c) install the per-flip hook. The GOT currently holds the loader payload's one-shot

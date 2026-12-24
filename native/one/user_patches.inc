@@ -215,7 +215,14 @@ static const struct {
     {0x2afbfc0u, 0x100u, "the upscaler the motion vectors come from"},
     {0x62e8200u, 0xe00u, "the upscaler the motion vectors come from"},
     {0x62eae60u, 0x800u, "the upscaler the motion vectors come from"},
-    {0xe7c5500u, VA_EBOOT_END - 0xe7c5500u, "frame generation's shared data"},
+    /* v1.2: protect only our exact .bss sub-ranges so VI-Patch's fixed slots (0xe7c5500..0xe7c56d0,
+     * 0xe7c6b00..0xe7c6c10, 0xe7c7200..0xe7c7c18, 0xe7c7f00, 0xe7c7f80) stay open for coexistence. */
+    {0xe7c5700u, 216u, "frame generation's upscaler inputs"},
+    {0xe7c5800u, 0x258u, "frame generation's loader shared data"},
+    {0xe7c6000u, 0xb00u, "frame generation's launch hook data"},
+    {0xe7c6c40u, 248u, "frame generation's first stage data"},
+    {0xe7c7f10u, 16u, "frame generation's settings probe words"},
+    {VA_EBOOT_END - 8u, 8u, "frame generation's world-wait counter"},
 };
 static int up_overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen) {
     return a < b + blen && b < a + alen;
@@ -323,11 +330,11 @@ static inline int up_words_hit(uint32_t va, const uint8_t *b, uint32_t len, cons
  * image's bss. An entry whose code points at any of it (or writes into it) is not usable here. The Series S words keep
  * their own rule: that feature steps aside (seriess.inc ss_words_taken; the list's S flag). ps5fg.c checks these
  * numbers against the structs. */
-#define UP_OUR_PUB 0xe7c5500u     /* inputs_report.inc VA_PUB: the upscaler inputs the module publishes ... */
+#define UP_OUR_PUB 0xe7c5700u     /* inputs_report.inc VA_PUB: the upscaler inputs the module publishes ... */
 #define UP_OUR_PUB_LEN 216u       /* ... sizeof(struct pub_view) */
 #define UP_OUR_REG 0xe7c6000u     /* VA_REG_DATA: the launch hook's reg_shared, up to its allocation log's end */
 #define UP_OUR_REG_LEN 0xb00u     /* (m2r/reg_shared.h REG_H2_END): VI-Patch's Gyro aim keeps its state at 0xe7c6b00 */
-#define UP_OUR_ALLOC 0xe7c7000u   /* VA_ALLOC_DATA: the module loader's alloc_shared ... */
+#define UP_OUR_ALLOC 0xe7c5800u   /* VA_ALLOC_DATA: the module loader's alloc_shared (v1.2: clear of VI-Patch ctx) */
 #define UP_OUR_ALLOC_LEN 0x258u   /* ... sizeof(struct alloc_shared) */
 #define UP_OUR_PROBE 0xe7c7f10u   /* gfxprobe_build.h GPB_SLOT_PTR, GPB_SLOT_CNT: the settings probe's two words */
 /* VI-Patch step 2's first stage: its struct stage_shared, behind Gyro aim's state in the launch hook's data page

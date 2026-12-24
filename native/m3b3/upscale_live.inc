@@ -625,7 +625,8 @@ static void ul_haze_log(void) /* worker */
  * the effect samples the scene it drew, as at the launch size (sampling is by UV, so the size does not matter).
  * Checked by hand on the Pro 13.00 first (native/m2r/pokecopy.c copied the four entries live): the effect's picture
  * was right again. */
-#define UL_FX_GLOBAL (GAME_BASE + 0xe7c5590ull)
+/* v1.2: UL_FX_GLOBAL reads mv_pub.in[13..18] published by mvview.inc at MV_PUB_ADDR + 0x90 (0xe7c5790) */
+#define UL_FX_GLOBAL (MV_PUB_ADDR + 0x90ull)
 #define UL_VT_TEX (GAME_BASE + 0xa398c50ull)
 #define UL_VT_RTV (GAME_BASE + 0xa398cf8ull)
 #define UL_FX_SCAN (2ull << 20)     /* the heap searched on each side of the output-size image's own entry */
@@ -685,7 +686,7 @@ static int ul_fx_check(bool frame)
             if (!frame && g_ul_fx_said != resets && g_ul_applied != UL_KEEP)
             {
                 g_ul_fx_said = resets;
-                flog(UL_LOG, "upscale: the L3+R3 effect's %s images were not found (eboot +0xe7c5590: %#llx / %#llx, "
+                flog(UL_LOG, "upscale: the L3+R3 effect's %s images were not found (eboot +0xe7c5790: %#llx / %#llx, "
                              "objects %s / %s): its picture is not checked\n",
                      what[k], (unsigned long long)rt, (unsigned long long)rv, er ? "ok" : "not a texture",
                      eo ? "ok" : "not a texture");
