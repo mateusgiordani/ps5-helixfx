@@ -53,6 +53,11 @@ In `v1.1.0`, three HelixFX/ViceFX data structures in the eboot `.bss` tail (`0xE
 - Startup/resolution banners and the `ps5fg.c` loading toast are strictly gated on actual active/user-triggered state; native `1440p` launch keeps **Render resolution** (`1440P / 1080P / 720P`) visible in all upscalers while `Keep after restart` settles silently.
 - `mvfg_destroy()` resets all post-processing and UI-mask tracking globals (`g_fg_post_sets`, `g_fg_post_pre`, `g_fg_uimask_on`, `g_fg_uim_passes`, `g_fg_uim_check_blocks`, `g_fg_uim_good_run/bad_run/fail_run`, `g_fg_uim_confirmed`, `g_fg_uim_distrust`, `g_fg_uim_rec`, `g_fg_uim_have`, `g_fg_uim_use`) cleanly on live `FG ON → OFF → ON` cycles.
 
+### 4. Known Bugs (`v1.2.1`)
+
+- **Heavy screen-space "filter" effects under Frame Gen (`L3+R3` Focus, heavy damage, Adrenaline):** Much reduced compared to earlier builds, but visual corruption/artifacts still appear intermittently when heavy full-screen post-process filter effects activate or stack during intense fighting or fast driving. Likely caused by transient post-process filter passes/targets around `focus-mid` / `fx own` or non-MV screen-space overlays colliding with the FG splice. *(Workaround for Focus specifically: `/data/ps5-fg-f4q-focus-fg-off`; tracked for `v1.3` investigation.)*
+- **Generated-frame lag / trailing on car lights & bright effects during fast movement (`LOCK 60 FG`):** Overall framerate and fluidity are smooth, but during fast movement generated frames can occasionally feel/land slightly late, causing emissive/light effects (such as car headlights/taillights) to trail or lag behind moving vehicles. Likely a combination of `LOCK 60 FG` fractional-`t` phase vs real presentation timing and bloom/emissive coronas lacking matching object motion vectors. *(Tracked for `v1.3` MOTION tuning / `pan_fix` and `v1.5` VRR Pacer.)*
+
 ---
 
 ## `v1.3` — MOTION & UI-Mask Polish + Upstream Stability Prereqs *(Ticket `HX-130`, est. 3–5 days)*
