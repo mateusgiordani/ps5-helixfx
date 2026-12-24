@@ -660,6 +660,34 @@ static uint64_t ul_tex_entry(uint64_t t, uint64_t alt)
 
 static uint32_t g_ul_fx_fixed = 0;  /* heap entries re-pointed this launch */
 static uint32_t g_ul_fx_said = ~0u; /* the reset count the "not found" line was written for */
+
+/* v1.3 (F3): read the 6 FX input qwords (mv_pub.in[13..18]) via g_mv_seq seqlock; fail closed on contention once
+ * mv_apply_hook has published (only falls back to UL_FX_GLOBAL before the first publish, when g_mv_seq == 0). */
+static inline bool ul_fx_pair_read(uint64_t fx[6])
+{
+    if (__atomic_load_n(&g_mv_seq, __ATOMIC_ACQUIRE) != 0)
+        return mv_in_read(fx, 13);
+    if (!ul_mem_ok(UL_FX_GLOBAL, 0x30, 1))
+        return false;
+    for (int i = 0; i < 6; i++)
+        fx[i] = ul_q(UL_FX_GLOBAL + 8ull * (uint64_t)i);
+    return true;
+}
+static inline uint64_t ul_fx_cur_colour(void)
+{
+    uint64_t fx[6];
+    return ul_fx_pair_read(fx) ? fx[0] : 0ull;
+}
+static inline bool ul_fx_cur_pair(uint64_t *c_out, uint64_t *m_out)
+{
+    uint64_t fx[6];
+    if (!ul_fx_pair_read(fx))
+        return false;
+    *c_out = fx[0];
+    *m_out = fx[3];
+    return true;
+}
+
 /* The effect's images are made when it starts (the global's texture objects are 0 while it is off), with their
  * descriptors, so the re-point is due on its first frame each time; the poll alone left up to half a second of the
  * wrong picture at the start. The frame worker runs this (`frame`) as soon as it sees the objects appear; its line
@@ -671,14 +699,14 @@ static volatile bool g_ul_fx_noted[2] = {};
 static int ul_fx_check(bool frame)
 {
     const uint32_t resets = __atomic_load_n(&g_ul_resets_done, __ATOMIC_ACQUIRE);
-    if (!ul_mem_ok(UL_FX_GLOBAL, 0x30, 1))
+    uint64_t fx[6];
+    if (!ul_fx_pair_read(fx))
         return 0;
     static const char *const what[2] = {"colour", "mask"};
     int settled = 0;
     for (int k = 0; k < 2; k++)
     {
-        const uint64_t g = UL_FX_GLOBAL + 0x18ull * (uint64_t)k;
-        const uint64_t rt = ul_q(g), rv = ul_q(g + 8);
+        const uint64_t rt = fx[3 * k], rv = fx[3 * k + 1];
         const uint64_t ot = (rv && !(rv & 7) && ul_mem_ok(rv, 0x10, 1) && ul_q(rv) == UL_VT_RTV) ? ul_q(rv + 8) : 0;
         const uint64_t er = ul_tex_entry(rt, 0), eo = er ? ul_tex_entry(ot, ul_q(rt + 0x18)) : 0;
         if (!er || !eo)
@@ -741,6 +769,8 @@ static int ul_fx_check(bool frame)
             const volatile uint64_t *src = (const volatile uint64_t *)(uintptr_t)y;
             for (int i = 3; i >= 0; i--) /* word 0 (the base) last */
                 dst[i] = src[i];
+            /* v1.3: explicitly flush rewritten GPU descriptor cacheline so the GPU sees it immediately */
+            ps5vk_flush_cpu_cache((const void *)(uintptr_t)a, 32);
             n++;
         }
         g_ul_fx_fixed += (uint32_t)n;
@@ -860,7 +890,7 @@ static int64_t ul_fxo_off_at(uint64_t p)
 }
 
 static inline uint64_t ul_fxo_epoch(void) { return __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_ACQUIRE); }
-static inline bool ul_fxo_effect_on(void) { return ul_q(UL_FX_GLOBAL) != 0; }
+static inline bool ul_fxo_effect_on(void) { return ul_fx_cur_colour() != 0; }
 
 /* a live render of ours, no reset asked for, due or running */
 static bool ul_fxo_layout_ok(void)
@@ -1116,17 +1146,28 @@ static bool ul_fx_frame_ok(void)
 }
 static void ul_fx_frame(void)
 {
-    const uint64_t c = ul_q(UL_FX_GLOBAL), m = ul_q(UL_FX_GLOBAL + 0x18), ep = ul_fxo_epoch();
+    uint64_t c = 0, m = 0;
+    if (!ul_fx_cur_pair(&c, &m))
+        return;
+    const uint64_t ep = ul_fxo_epoch();
+    static uint32_t s_fx_active_ticks = 0;
     if (c != g_ul_fx_seen[0] || m != g_ul_fx_seen[1])
     {
         g_ul_fx_seen[0] = c;
         g_ul_fx_seen[1] = m;
         g_ul_fx_tries = (c || m) ? 16 : 0;
+        s_fx_active_ticks = 0;
         if (!c)
             g_fxo.seen_obj = 0; /* it ended: the game reuses the object's address, so the next start counts anew */
     }
     else if ((c || m) && ep != g_ul_fx_epoch && !g_ul_fx_tries)
         g_ul_fx_tries = 16; /* a reset ran (or runs) with the effect on: checked again once the layout is settled */
+    else if ((c || m) && !g_ul_fx_tries && ++s_fx_active_ticks >= 20u)
+    {
+        /* v1.3: periodic active recheck (~2 Hz) in case descriptors are rebuilt mid-effect without pointer change */
+        s_fx_active_ticks = 0;
+        g_ul_fx_tries = 1;
+    }
     if (!g_ul_fx_tries)
         return;
     if (!ul_fx_frame_ok())
@@ -1145,7 +1186,7 @@ static void ul_fxo_frame_wait(void)
 {
     if (g_fxo.state != FXO_READY || !ul_fxo_settled())
         return;
-    const uint64_t rt = ul_q(UL_FX_GLOBAL);
+    const uint64_t rt = ul_fx_cur_colour();
     if (rt)
         ul_fxo_look(rt);
 }
@@ -1164,7 +1205,7 @@ static void ul_fxo_frame_landed(void)
     }
     if (g_fxo.state != FXO_READY || !g_fxo.prepared || !ul_fxo_settled() || g_fxo.prep_epoch != ul_fxo_epoch())
         return;
-    if (ul_q(UL_FX_GLOBAL) != g_fxo.obj)
+    if (ul_fx_cur_colour() != g_fxo.obj)
     {
         g_fxo.prepared = false;
         return;
@@ -1260,7 +1301,7 @@ static void ul_fxo_check(void)
     if (g_fxo.state != FXO_READY)
         return;
     /* the colour object also looked at here (no frame may have looked); the fallback: once the effect is off */
-    const uint64_t rt = ul_q(UL_FX_GLOBAL);
+    const uint64_t rt = ul_fx_cur_colour();
     if (rt)
     {
         g_fxo.off_polls = 0;

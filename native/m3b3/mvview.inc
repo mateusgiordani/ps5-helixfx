@@ -124,6 +124,26 @@ static inline void mv_desc_size(uint32_t d1, uint32_t d2, uint32_t *w, uint32_t 
     *h = ((d2 >> 14) & 0x3fffu) + 1u;
 }
 
+/* v1.3 (F3): in-process seqlocked read of g_mv_in[first..first+5], avoiding raw unlocked reads of the .bss mirror */
+static bool mv_in_read(uint64_t out[6], int first)
+{
+    if (first < 0 || first + 6 > 22)
+        return false;
+    for (int tries = 0; tries < 64; tries++)
+    {
+        const uint64_t s0 = __atomic_load_n(&g_mv_seq, __ATOMIC_ACQUIRE);
+        if (s0 == 0 || (s0 & 1u) != 0)
+            continue;
+        for (int i = 0; i < 6; i++)
+            out[i] = g_mv_in[first + i];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&g_mv_seq, __ATOMIC_ACQUIRE) == s0)
+            return true;
+    }
+    return false;
+}
+static bool g_mv_fxchg_last = false; /* render-thread only: in[13] or in[16] changed on this apply */
+
 #include "upscale_live.inc" /* the output and render, live: slot 10 hook, the game's own reset, the size-change cut */
 #include "lod_bias.inc"     /* the game's own texture LOD bias below the output (/data/ps5-fg-lodbias-auto) */
 
@@ -162,6 +182,14 @@ static uint64_t mv_apply_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
         }
         __atomic_store_n(&g_mv_seq, s + 2, __ATOMIC_RELEASE);
         g_mv_calls++;
+        /* v1.3 (F1): detect effect onset/exit on the render thread for the per-frame FX class ring */
+        {
+            static uint64_t s_fx_prev[2] = {0, 0};
+            const uint64_t fx_c = g_mv_in[13], fx_m = g_mv_in[16];
+            g_mv_fxchg_last = (fx_c != s_fx_prev[0] || fx_m != s_fx_prev[1]);
+            s_fx_prev[0] = fx_c;
+            s_fx_prev[1] = fx_m;
+        }
         const bool flag = ((g_mv_in[7] >> 40) & 0xffu) != 0; /* +0x3d */
         const bool resized = ul_apply_before(b); /* upscale_live.inc: a reset re-made the images at another size */
         bool fov_jump = false;

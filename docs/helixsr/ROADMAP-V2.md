@@ -15,7 +15,8 @@ This document tracks the incremental release plan from **`v1.2`** to **`v2.0`** 
 | Release | Focus | Headline Deliverables |
 |---|---|---|
 | **`v1.2` / `v1.2.1`** *(shipped)* | **Zero `.bss` Conflicts, Focus FG & `LOCK 60 FG`** | Zero-byte `.bss` overlap with VI-Patch 1.9.5; atomic boot with zero flicker/spurious banners; complete `mvfg_destroy()` reset; Focus FG (`L3+R3`) ON by default; adaptive `LOCK 60 FG` MOTION (`×2`-only, auto-FSR3 on `×3`/other modes). |
-| **`v1.3`** *(Ticket `HX-130`, 3–5d)* | **MOTION & UI-Mask Polish + Upstream Prereqs** | `pan_fix`, Large Minimap protection, 40 ms UI-mask cadence / stale-mask guard (`OFF / ON / DEBUG`), `CLEAN MOTION` preset + `lock60-fg` preset persistence fix, plus upstream `heap.cpp` 64 MiB chunk-leak fix (`6e95586`), PS5 Pro pool fix (`6dac77d`), and `PASS 9` near-wall Guard fix (`58cd1a0`). |
+| **`v1.3.0`** *(shipped)* | **Focus Fix, `LOCK 60 FG` Stride, MOTION/UI-Mask Polish & Pro Pool** | Per-frame FX class ring (`fx_class.h`, Focus `L3+R3` verified clean on PS5 + descriptor `ps5vk_flush_cpu_cache` + seqlocked reads); `LOCK 60 FG` `l60_pace.h` (`t=0.5f` even stride, E1–E6); `pan_fix` (FGNG bits 2+8), Large Minimap `1.38×`, 40 ms UI-mask cadence/stale guard (`ON/OFF/DEBUG`), `CLEAN MOTION` + `lock60-fg` preset fix, upstream `PASS 9` Guard (`58cd1a0`) & `heap_pool.h` Pro slice (`6dac77d`). |
+| **`v1.3.1`** *(next)* | **Screen-FX & Rear-Car Fixes + Side-by-Side `XRS` / `.pack` Evaluation** | Deep fix for remaining non-Focus screen effects (Adrenaline, bleeding/damage, low stamina) & rear-car shadow/taillight glitches at high FG ratio (Model K ~40→60), plus evaluating **LPZ `XRS` (GPL-3.0 GLSL)** side-by-side with **MOTION** in the payload so both can be A/B tested live. |
 | **`v1.4`** *(Ticket `HX-140`, 5–7d)* | **Lossless `.pack` BYOF (Phase 1) + Live Switch + HDR Settle** | Unified `HXLSFG01` offline SPIR-V `.pack` for Steam LS `3.1 / 3.2 / 3.3` (zero on-console `vkd3d-shader`), offline `pack_lsfg.py` BYOF packer, live F4e cross-generator switching (`F4FG_LIVE_SWITCHING`) + `f4sc_scope` pipeline cache (`<0.5 s` warm), upstream `PASS 14` fast-turn checker (`58cd1a0`), and `g_hdr_settled` SDR↔HDR boot-flash protection. |
 | **`v1.5`** *(1–2w)* | **VRR Pacer, Loader Web UI (`:8111`), Model K Traces & Evaluation Gate** | VRR-aware frame pacer (`48–120 Hz` + LFC awareness), embedded Loader Web UI on port `8111` + on-screen QR code (`0 B` early-region cost), expanded Model K traces, and architectural gate for **LSFG 4.0 (`lsfg_api_ver=40`)** and **LPZ v2.0 `XRS` / `XRS Sync`**. |
 | **`v1.6` – `v1.9`** | **Native GTA VI Settings Menu (Beta)** | Iterative beta integration of HelixFX controls inside GTA VI's native Settings UI with chained `GX_SITE` text lookup and strict VI-Patch / XML coexistence. |
@@ -60,25 +61,26 @@ In `v1.1.0`, three HelixFX/ViceFX data structures in the eboot `.bss` tail (`0xE
 
 ---
 
-## `v1.3` — MOTION & UI-Mask Polish + Upstream Stability Prereqs *(Ticket `HX-130`, est. 3–5 days)*
+## `v1.3.0` — Focus Fix, `LOCK 60 FG` Even Stride, MOTION/UI-Mask Polish & Pro Pool *(shipped & hardware-tested on PS5)*
 
-*(Note: `LOCK 60 FG`, strict MOTION `×2`-only gating, and the 3-state `IT_UIMASK` menu row shipped in `v1.2.1`; `v1.3` completes the remaining polish items and lands upstream heap/guard prerequisites needed for `v1.4` live `.pack` switching.)*
+- **Bug 1 Fix (Heavy Filter Effects — Focus `L3+R3`, Damage, Adrenaline):**
+  - **Per-frame FX class ring (`native/m3b3/fx_class.h`, `fsr4/fsr4_f4.inc`, `loop_label_inline.inc`):** `f4_apply_after()` records exact per-frame upscaler outcomes (`PLAIN / MID / HELD / NOBLOCK / RESET / FXCHG`) for `g_es_next_frame`; `flip_hook` routes `HELD`, `NOBLOCK`, class transitions, `RESET`, and `FXCHG ±1` to `skip_gen` (`bgens=0`) with **zero FG restart and zero history wipe** (steady Focus `MID` still runs FG smoothly; `/data/ps5-fg-fx-fg-safe` skips `MID` too).
+  - **Descriptor cache coherence + seqlocked reads (`mvview.inc`, `upscale_live.inc`):** Added `ps5vk_flush_cpu_cache((void*)a, 32)` on every rewritten 32-byte GPU descriptor, fail-closed `g_mv_seq` seqlocked `mv_in_read()` replacing raw `.bss` reads, and ~2 Hz active recheck on the worker.
+- **Bug 2 Fix (`LOCK 60 FG` Uneven Stride / Car-Light Lag — `native/m3b3/l60_pace.h`, `loop_label_inline.inc`, `mvfg.inc`):**
+  - Switched `LOCK 60 FG` generated frames to **`t = 0.5f`** (raising min motion step from `0.25–0.33` → `0.62–0.91` slots and flipping `mvfg.comp`'s `pc.t < 0.5 ? A : B` fallbacks off previous frame `A` at zero GPU cost; `/data/ps5-fg-l60-phase-t` A/B opt-out).
+  - Fixed edge cases E1 (`l60_slot_ticks()` independent of `g_hold2`), E2 (`l60_skip` independent of `diet` + `g_fg_nomotion`-safe), E3 (`late_drop` atomic debt feedback), E4 (`l60_starved` FIFO counter), and E6 (explicit per-block `t_override`).
+- **MOTION & UI-Mask Polish (`mvfg.comp`, `mvfg_spv.h`, `mvfg_spv_f4i.h`, `mvfg.inc`, `menu.inc`, `menu_draw.h`, `settings.inc`):**
+  - **40 ms UI-Mask cadence & stale-mask guard:** Dynamic `mask_newest()` max age (`pc.stale` bits `9..10`) + fallback disabled across `CUT`, `STALE`, and `g_fg_uim_relocate` (`pc.stale & 11u`); standardized labels to **`ON / OFF / DEBUG`** (+ `uimask=debug` preset alias).
+  - **`pan_fix` + upstream `PASS 9` Character Guard fix:** FGNG default bits `2+8` (`pc.stale` bit 11, opt-out `/data/ps5-fg-nopanfix`) + `58cd1a0` near-wall Guard fix.
+  - **Large Minimap protection:** `PASS 7` `1.38×` bottom-left expanded minimap detection (`HUD_MAP_LARGE`) + `on_minimap_ex()`.
+  - **`CLEAN MOTION` preset & `lock60-fg` persistence fix:** Expanded `MP_MAXNAMES` `5 → 6` (`"lock60-fg"`), added built-in **`CLEAN MOTION`** (`MP_BUILTIN = 4`), and normalized preset application to respect MOTION-in-`LOCK 60 FG`-only gating.
+- **Upstream PS5 Pro pool slice (`native/m3b3/heap_pool.h`, `lsfg_test.cpp`):** Cherry-picked `6dac77d` (`m3_heap_pool_slice`, 224 MiB Pro slice, Base PS5 unchanged). *(Remaining `6e95586` `heap.cpp` spare-chunk logic queued right before `v1.4` live `.pack` switching.)*
 
-- **40 ms UI-Mask cadence & stale-mask guard (`mvfg.inc`, `mvfg.comp`, `menu.inc`, `menu_draw.h`):**
-  - Enforce monotonic TSC refresh cadence (~40 ms target / bounded frame-age tag check) and explicitly invalidate borrowed masks (`mask_newest`) on `CUT`, `STALE` (menu entry/exit), and `g_fg_uim_relocate`.
-  - Standardize 3-state UI-Mask labels to **`OFF / ON / DEBUG`** with instant hot-toggle and persistence.
-- **`pan_fix` + upstream `PASS 9` Character Guard fix (`mvfg.comp`, `mvfg.inc`, `settings.inc`):**
-  - Add fast horizontal camera-pan disocclusion/halo mitigation in `PASS 6`/`PASS 10` (ON by default; live A/B opt-out `/data/ps5-fg-nopanfix`).
-  - Cherry-pick upstream `58cd1a0` `PASS 9` near-wall Character Guard fix (`dq < bd * 0.97 && length(gmv(q) - bm) > 4.0 + 0.25 * length(bm)`).
-- **Large Minimap protection (`mvfg.comp`, `mvfg.inc`):**
-  - Extend `PASS 7` HUD vote grid and fallback mask bounds to cover GTA VI's D-pad Down enlarged radar rectangle so Large Minimap never warps during mask warm-up or with UI-Mask OFF.
-- **Clean MOTION preset & `LOCK 60 FG` persistence fix (`menu.inc`, `menu_draw.h`):**
-  - Add `"lock60-fg"` to `MP_KEYS[0]` (`mode`) so user-saved presets round-trip `LOCK 60 FG` cleanly.
-  - Add built-in **`CLEAN MOTION`** preset (`MODE_LOCK60_FG` + `GEN_MOTION` + `UIM_ON` + `pan_fix` + `shadow_fade` + `RCAS LOW/OFF`).
-- **Upstream memory prerequisites (`heap.cpp`, `heap_pool.h`, tests):**
-  - Cherry-pick upstream `6e95586` (fixes mid-session 64 MiB kernel chunk leak) and `6dac77d` (PS5 Pro pool fix), with host tests `heap_spare_test.cpp` and `heap_pro_pool_test.cpp`.
-
-**Verification gates (`v1.3`):** `check_spv_headers.sh`, `menu_test`, `heap_spare_test`, `heap_pro_pool_test`, `settings_test`, `user_patches_test`, `check_hx_region.py > 6,000 KiB free`, `NODLL=1` DOS-header check, and PS5 live pass (fast 180° horizontal pan, D-pad Down Large Minimap, pause/cut UI-mask transition, `OFF/ON/DEBUG` hot toggle, `CLEAN MOTION` preset save/reload at `~59.4–60 fps` with `≥ 220 MiB` free).
+**Hardware verification (`v1.3.0`, Base PS5 `CFI-1014A`, `PID 313`, `1bd5e090`):**
+- **Verified working:** Focus (`L3+R3`) now runs cleanly under Frame Gen; `nullfs` self-mount + VI-Patch coexistence clean; `LOCK 60 FG` smooth (especially at high base FPS such as Model E `720p→1440p` generating ~10 fps to reach 60); `26,512 KiB` mapped / **`6,256 KiB` free**, `NODLL_CHECK: 0`, all host test suites PASS.
+- **Known issues carried into `v1.3.1`:**
+  1. **Non-Focus screen effects (Adrenaline, bleeding/damage, low stamina):** Still exhibit visual artifacts under MOTION Frame Gen (unlike Focus `L3+R3`, which is now clean).
+  2. **Rear-car shadows & rear/bottom car lights under heavy FG ratio:** Still glitch when many frames are generated (noticeable under Model K `720p→1440p` ~40→60; much reduced under Model E ~50→60; absent on LPZ Framegen + Lossless). Tracked for `v1.3.1` MOTION audit + side-by-side **LPZ `XRS` (GPL-3.0)** / **Lossless `.pack`** A/B support.
 
 ---
 

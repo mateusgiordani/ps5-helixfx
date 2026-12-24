@@ -268,6 +268,9 @@ static volatile bool g_fg_drive_log = false;
  * falls on: a pedestrian's, a passing car's, leaves'), the surface's light in A and in B crossfaded by t instead of the
  * nearer sample alone (mvfg.comp, hud_mask bit 30) */
 static volatile bool g_fg_shadow_fade = true;
+/* v1.3: FGNG pan_fix default (bits 2+8: exclude passing objects from shadow-edge + suppress sky zero-vector exit band;
+ * /data/ps5-fg-nopanfix turns it off, live; mvfg.comp pc.stale bit 11) */
+static volatile bool g_fg_pan_fix = true;
 /* /data/ps5-fg-nostillmean: no still-pixel mean and no r5 unwarped blend where the UI is known (bumper-holes r4:
  * tearing and ghosting on the road at speed, at some softness; off by default upstream too; mvfg.comp, hud_mask bit 18) */
 static volatile bool g_fg_no_still_mean = false;
@@ -2132,6 +2135,7 @@ static void mvfg_poll(void)
                 g_fg_shadow_fade = x;
             }
             g_fg_no_still_mean = sw_on("/data/ps5-fg-nostillmean");
+            g_fg_pan_fix = !sw_on("/data/ps5-fg-nopanfix");
             g_fg_blend2 = sw_on("/data/ps5-fg-blend2");
             g_fg_no_fillfix = sw_on("/data/ps5-fg-motion-nofillfix");
             const bool es = !sw_on("/data/ps5-fg-noearlysnap");
@@ -2597,9 +2601,9 @@ static bool es_record(VkCommandBuffer cmd, uint64_t frame)
     return true;
 }
 
-static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target)
+static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target, float t_override = -1.0f)
 {
-    const bool skip_gen = (gens == 0u); /* v1.2.1 (LOCK 60 FG): real-only frame — snapshot MVs/depth + UI mask + P, skip FG */
+    const bool skip_gen = (gens == 0u); /* v1.2.1/v1.3: real-only frame — snapshot MVs/depth + UI mask + P, skip FG */
     const uint64_t count = g_backend->Advance();
     if (g_fg_copy)
     {
@@ -2625,7 +2629,7 @@ static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, u
     fg_push pc = {};
     pc.seq = (uint32_t)seq;
     pc.ntimes = skip_gen ? 1u : gens;
-    pc.t0 = gens == 2 ? 1.0f / 3.0f : f4j_t(); /* F4j: UNLOCK FG's phase (0.5 unless lsfg_test.cpp g_f4j_adapt) */
+    pc.t0 = gens == 2 ? 1.0f / 3.0f : (t_override >= 0.0f ? t_override : f4j_t()); /* E6: explicit per-block t */
     pc.t1 = 2.0f / 3.0f;
     /* bit 1 = the display buffers are 10-bit (HDR): the input images hold packed 2:10:10:10 words;
      * bit 2 = the money, the status bars and the vehicle popup, each held while it is seen on screen (mvfg.comp);
@@ -2664,7 +2668,21 @@ static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, u
     const bool cut = g_fg_cut_on && cuts != g_fg_cuts_seen && new_calls != 0;
     g_fg_cuts_seen = cuts;
     g_fg_cut_blocks += cut;
-    pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u);
+    /* v1.3: pc.stale bits: 0=stale, 1=cut, 2=es_early, 3=uim_relocate, 9..10=40 ms max borrowed-mask age (1..3),
+     * 11=pan_fix (FGNG bits 2+8, ON unless /data/ps5-fg-nopanfix) */
+    uint32_t uim_max_age = 3u;
+    if (g_tsc_hz != 0 && g_real_ivl_ticks != 0)
+    {
+        const uint64_t ms40 = g_tsc_hz / 25ull; /* 40 ms in TSC ticks */
+        uint64_t a = ms40 / g_real_ivl_ticks;
+        if (a < 1u)
+            a = 1u;
+        if (a > 3u)
+            a = 3u;
+        uim_max_age = (uint32_t)a;
+    }
+    pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u) | (g_fg_uim_relocate ? 8u : 0u) | ((uim_max_age & 3u) << 9) |
+               (g_fg_pan_fix ? 2048u : 0u);
     /* phase 2: frame seq+1's UI mask - recorded LAST in the block (mask_tail below). uimask run 3: at the block's start
      * the masks were nearly empty (0-8 grid points where run 2's captures give 100-200): the block joins the game's
      * stream right after frame seq+1's label, with no wait for the game's last draws, so its UI was still being drawn.
@@ -2832,12 +2850,12 @@ static void f4q_diet_end(VkCommandBuffer cmd, uint64_t seq)
 }
 /* the worker, in place of LSFG's Record. F4q diet store: its head, MOTION's block as before (target 0: one output),
  * its tail */
-static bool mvfg_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target)
+static bool mvfg_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target, float t_override = -1.0f)
 {
     if (!g_f4q_diet)
-        return mvfg_record_body(cmd, seq, gens, target);
+        return mvfg_record_body(cmd, seq, gens, target, t_override);
     f4q_diet_begin(seq);
-    const bool r = mvfg_record_body(cmd, seq, gens, 0u);
+    const bool r = mvfg_record_body(cmd, seq, gens, 0u, t_override);
     f4q_diet_end(cmd, seq);
     return r;
 }
@@ -2867,7 +2885,21 @@ static void lsfg_guard_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, 
     const uint64_t cuts = g_mv_cuts;
     const bool cut = g_fg_cut_on && cuts != g_fg_cuts_seen && new_calls != 0;
     g_fg_cuts_seen = cuts;
-    pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u);
+    /* v1.3: pc.stale bits: 0=stale, 1=cut, 2=es_early, 3=uim_relocate, 9..10=40 ms max borrowed-mask age (1..3),
+     * 11=pan_fix (FGNG bits 2+8, ON unless /data/ps5-fg-nopanfix) */
+    uint32_t uim_max_age = 3u;
+    if (g_tsc_hz != 0 && g_real_ivl_ticks != 0)
+    {
+        const uint64_t ms40 = g_tsc_hz / 25ull; /* 40 ms in TSC ticks */
+        uint64_t a = ms40 / g_real_ivl_ticks;
+        if (a < 1u)
+            a = 1u;
+        if (a > 3u)
+            a = 3u;
+        uim_max_age = (uint32_t)a;
+    }
+    pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u) | (g_fg_uim_relocate ? 8u : 0u) | ((uim_max_age & 3u) << 9) |
+               (g_fg_pan_fix ? 2048u : 0u);
     if (es_early(seq))
     {
         pc.stale |= 4u;

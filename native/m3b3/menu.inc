@@ -384,8 +384,9 @@ static void vp_load(void)
 }
 
 /* ---- presets ---- */
-#define MP_BUILTIN 3
+#define MP_BUILTIN 4
 #define MP_USER_MAX 10
+#define MP_MAXNAMES 6 /* v1.3: MODE_LOCK60_FG == 5 requires 6 names (was 5, silently dropping lock60-fg) */
 #define MP_AUTO_VAL -2 /* a player's "key=auto": what AUTO picks on this console */
 #define MP_DIR "/data/ps5-fg-presets"
 #define MP_LIST "/data/ps5-framegen-logs/ps5-fg-preset-list.txt"
@@ -409,33 +410,35 @@ struct mp_key
 {
     const char *key;
     int id;
-    const char *names[5];
+    const char *names[MP_MAXNAMES];
 };
 static const mp_key MP_KEYS[] = {
-    {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off"}},
-    {"generator", IT_GEN, {"motion", "lsfg", "fsr3", nullptr, nullptr}},
-    {"sharpness", IT_RCAS, {"off", "low", "med", "high", nullptr}},
-    {"color", IT_COLOR, {"off", "subtle", "vivid", "cinema", nullptr}},
-    {"blur", IT_BLUR, {"on", "off", nullptr, nullptr, nullptr}},
-    {"hud", IT_HUD, {"detect", "always", "soft", nullptr, nullptr}},
-    {"uimask", IT_UIMASK, {"on", "off", "show", nullptr, nullptr}},
-    {"scenes", IT_SCENE, {"real", "blend", nullptr, nullptr, nullptr}},
-    {"guard", IT_GUARD, {"on", "off", nullptr, nullptr, nullptr}},
-    {"flow", IT_FLOW, {"auto", "50", "75", "100", nullptr}},
-    {"antilag", IT_ANTILAG, {"off", "on", nullptr, nullptr, nullptr}},
+    {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off", "lock60-fg"}},
+    {"generator", IT_GEN, {"motion", "lsfg", "fsr3", nullptr, nullptr, nullptr}},
+    {"sharpness", IT_RCAS, {"off", "low", "med", "high", nullptr, nullptr}},
+    {"color", IT_COLOR, {"off", "subtle", "vivid", "cinema", nullptr, nullptr}},
+    {"blur", IT_BLUR, {"on", "off", nullptr, nullptr, nullptr, nullptr}},
+    {"hud", IT_HUD, {"detect", "always", "soft", nullptr, nullptr, nullptr}},
+    {"uimask", IT_UIMASK, {"on", "off", "show", nullptr, nullptr, nullptr}},
+    {"scenes", IT_SCENE, {"real", "blend", nullptr, nullptr, nullptr, nullptr}},
+    {"guard", IT_GUARD, {"on", "off", nullptr, nullptr, nullptr, nullptr}},
+    {"flow", IT_FLOW, {"auto", "50", "75", "100", nullptr, nullptr}},
+    {"antilag", IT_ANTILAG, {"off", "on", nullptr, nullptr, nullptr, nullptr}},
 };
 #define MP_NKEYS ((int)(sizeof(MP_KEYS) / sizeof(MP_KEYS[0])))
 
 /* the built-in presets, worked out for this console, screen and output (memory only) */
 static void mp_builtin(int k, mp_preset &p)
 {
-    static const char *const NAMES[MP_BUILTIN] = {"AUTO", "QUALITY", "PERFORMANCE"};
+    static const char *const NAMES[MP_BUILTIN] = {"AUTO", "QUALITY", "PERFORMANCE", "CLEAN MOTION"};
     const bool pro = g_menu_model == 2, hdr = menu_hdr_now();
+    const bool pro120 = pro && menu_screen_120();
     snprintf(p.name, sizeof(p.name), "%s", NAMES[k]);
     p.file[0] = 0;
     memset(p.v, -1, sizeof(p.v));
-    p.v[IT_MODE] = pro && menu_screen_120() ? MODE_40_120 : MODE_30_60; /* 60 -> 120 dips in busy places */
-    p.v[IT_GEN] = GEN_MOTION;
+    /* v1.2.1/v1.3: keep MOTION strictly scoped to LOCK 60 FG; 40->120 on Pro 120 Hz uses FSR3 */
+    p.v[IT_MODE] = pro120 ? MODE_40_120 : MODE_LOCK60_FG;
+    p.v[IT_GEN] = pro120 && G6_FSR3 ? GEN_FSR3 : GEN_MOTION;
     p.v[IT_RCAS] = pro ? 1 : 0; /* LOW on a Pro; a base PS5 keeps its GPU time */
     p.v[IT_COLOR] = 0;
     p.v[IT_BLUR] = BLUR_ON;
@@ -449,7 +452,9 @@ static void mp_builtin(int k, mp_preset &p)
     if (k == 1) /* QUALITY: the best picture - sharper, and the cinema grade on a Pro (free with the sharpening) */
         p.v[IT_RCAS] = pro ? 2 : 1, p.v[IT_COLOR] = pro ? 3 : 0;
     else if (k == 2) /* PERFORMANCE: the most GPU headroom - FSR3 is the lightest generator, no sharpening pass */
-        p.v[IT_GEN] = G6_FSR3 ? GEN_FSR3 : GEN_MOTION, p.v[IT_RCAS] = 0;
+        p.v[IT_MODE] = pro120 ? MODE_40_120 : MODE_30_60, p.v[IT_GEN] = G6_FSR3 ? GEN_FSR3 : GEN_MOTION, p.v[IT_RCAS] = 0;
+    else if (k == 3) /* CLEAN MOTION (v1.3): LOCK 60 FG + MOTION x2 + UI masks + Guard */
+        p.v[IT_MODE] = MODE_LOCK60_FG, p.v[IT_GEN] = GEN_MOTION, p.v[IT_RCAS] = pro ? 1 : 0, p.v[IT_COLOR] = 0;
 }
 static void mp_builtins(void)
 {
@@ -527,7 +532,9 @@ static const char *mp_make_help(int shown, bool stock)
     else if (shown == 2)
         snprintf(l1, sizeof(l1), g_menu_model == 2 ? "The most GPU headroom: FSR3, no sharpening:"
                                                    : "Most headroom: FSR3 (more: Game patches > resolution):");
-    else if (shown > 2)
+    else if (shown == 3)
+        snprintf(l1, sizeof(l1), "Clean 60 Hz MOTION: LOCK 60 FG, UI masks, pan fix:");
+    else if (shown >= MP_BUILTIN)
         snprintf(l1, sizeof(l1), "Yours, from /data/ps5-fg-presets/%s:", g_mp[shown].file);
     else if (stock)
         snprintf(l1, sizeof(l1), "The shipped defaults: nothing set yet. AUTO is the");
@@ -1195,13 +1202,15 @@ static bool mp_parse(const char *file, mp_preset &p)
                 ki = k;
         if (ki >= 0)
         {
-            for (int j = 0; j < 5 && vi < 0; j++)
+            for (int j = 0; j < MP_MAXNAMES && vi < 0; j++)
                 if (MP_KEYS[ki].names[j] && strcmp(lv, MP_KEYS[ki].names[j]) == 0)
                     vi = j;
             if (vi < 0 && strcmp(lv, "auto") == 0)
                 vi = MP_AUTO_VAL;
             if (vi < 0 && MP_KEYS[ki].id == IT_GEN && strcmp(lv, "hybrid") == 0)
                 vi = GEN_FSR3; /* the hybrid is gone (2026-12-03): its presets run FSR3 */
+            if (vi < 0 && MP_KEYS[ki].id == IT_UIMASK && strcmp(lv, "debug") == 0)
+                vi = UIM_SHOW; /* v1.3: accept uimask=debug alias alongside show */
         }
         const int id = ki >= 0 ? MP_KEYS[ki].id : -1;
         if (id >= 0 && vi >= MD_IT[id].nvals) /* FSR3 / HYBRID in a build without FSR3 */
@@ -1271,7 +1280,7 @@ static void mp_save(void)
     for (int k = 0; k < MP_NKEYS && o < (int)sizeof(text); k++)
     {
         const int id = MP_KEYS[k].id, v = g_ival[id];
-        if (v < 0 || v >= MD_IT[id].nvals || v >= 5 || !MP_KEYS[k].names[v]) /* OTHER / MIXED: left out */
+        if (v < 0 || v >= MD_IT[id].nvals || v >= MP_MAXNAMES || !MP_KEYS[k].names[v]) /* OTHER / MIXED: left out */
             continue;
         o += snprintf(text + o, sizeof(text) - (size_t)o, "%s=%s\n", MP_KEYS[k].key, MP_KEYS[k].names[v]);
         p.v[id] = (int8_t)v;
@@ -2136,6 +2145,20 @@ static void menu_input(uint32_t b, uint64_t now)
     if (id == IT_MODE)
     {
         if (next == MODE_LOCK60_FG)
+        {
+            g_ival[IT_GEN] = GEN_MOTION;
+            g_ival[IT_FGMULT] = 1; /* X2 */
+            if (g_ival[IT_F4FG] < 1)
+                g_ival[IT_F4FG] = md_f4fg_press(0, g_f4fg_last_on);
+        }
+        else if (g_ival[IT_GEN] == GEN_MOTION)
+        {
+            g_ival[IT_GEN] = GEN_FSR3;
+        }
+    }
+    else if (id == IT_PRESET)
+    {
+        if (g_ival[IT_MODE] == MODE_LOCK60_FG)
         {
             g_ival[IT_GEN] = GEN_MOTION;
             g_ival[IT_FGMULT] = 1; /* X2 */

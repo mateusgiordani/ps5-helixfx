@@ -519,8 +519,10 @@ bool masks_for(uint frame) { return tags.tag[UIM_TAG + slot_of(frame)] == frame;
 const uint UIM_NONE = 0xffffffffu, UIM_FALLBACK = 0x80000000u;
 uint mask_newest(uint f)
 {
+    /* v1.3: 40 ms UI-mask cadence/stale guard — pc.stale bits 9..10 hold max age in frames (1..3; 0 = default 3) */
+    const uint mlim = (pc.stale >> 9) & 3u;
     const uint g0 = tags.tag[UIM_TAG], g1 = tags.tag[UIM_TAG + 1u], g2 = tags.tag[UIM_TAG + 2u];
-    uint best = UIM_NONE, age = 4u;
+    uint best = UIM_NONE, age = (mlim == 0u ? 3u : mlim) + 1u;
     if (slot_of(g0) == 0u && f - g0 < age)
         age = f - g0, best = g0;
     if (slot_of(g1) == 1u && f - g1 < age)
@@ -766,11 +768,14 @@ bool moving_px(ivec2 q)
     const vec3 d = abs(hud_rgb(frameA, q) - hud_rgb(frameB, q));
     return mx3(d) >= 6.0;
 }
-/* on the minimap panel's rounded rectangle, grown by `grow` pixels */
-bool on_minimap(vec2 q, float grow)
+/* on the minimap panel's rounded rectangle, grown by `grow` pixels (v1.3: large=true covers D-pad Down 1.38x map) */
+bool on_minimap_ex(vec2 q, float grow, bool large)
 {
-    return distance(q, clamp(q, vec2(94.0, 1797.0), vec2(638.0, 2075.0))) <= 30.5 + grow;
+    const vec2 lo = large ? vec2(94.0, 1668.0) : vec2(94.0, 1797.0);
+    const vec2 hi = large ? vec2(868.0, 2075.0) : vec2(638.0, 2075.0);
+    return distance(q, clamp(q, lo, hi)) <= 30.5 + grow;
 }
+bool on_minimap(vec2 q, float grow) { return on_minimap_ex(q, grow, false); }
 /* The compass bar itself is see-through (the sky 15 units darker), but its centre marker is opaque: a black ring
  * (radius 16-19 around 1920,70, 2-3 pixels thick) filled with flat grey (72-74). Up = in A or B, each of four radii
  * (left, right, down, up) crossing something black (lowest of six points at radius 15-20 below 12) and the fill's
@@ -801,7 +806,7 @@ bool compass_in(sampler2D s)
  * every pixel near the boxes testing all the points itself stuttered the game; sharing the work through workgroup
  * shared memory instead left the boxes always on, then randomly on / the compass box never, in the game (shared memory
  * there did not behave as the offline checks of these tests on the screenshots said it should). */
-const uint HUD_MAP = 1u, HUD_COMPASS = 2u;
+const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_MAP_LARGE = 4u;
 /* build 2 (11.60 session): the rest of the HUD, one box each, measured on 4K captures (PS5 Pro, 11.60): the money (top
  * right), the status bars (top left) and the vehicle-name popup (above the minimap). Up = enough of a 16 x 2 grid in
  * the box is the same in A and B (the HUD stays put while the world moves; offline on the captures: 8..32 of 32 with
@@ -1134,8 +1139,31 @@ void main()
      * something only the panel does there. */
     const bool map = !hdr() ? inside >= 12u
                             : (n >= 13u && (around >= 6u || steps >= 13u) ? true : (n <= 5u ? false : was_up));
+    /* v1.3: Large Minimap detection (1.38x bottom-left anchored panel: x in [64..898], y in [1638..2105]).
+     * Check 16 interior points in the expanded upper/right band plus 8 exterior points just outside it. */
+    bool map_large = false;
+    if (map && !hdr())
+    {
+        uint lg_in = 0u, lg_out = 0u;
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i)
+            {
+                const ivec2 q = j < 2 ? ivec2(150 + 220 * i, 1685 + 50 * j)
+                                      : ivec2(705 + 50 * i, 1815 + 110 * (j - 2));
+                lg_in += (fetch(frameA, q).a >= UI_A && fetch(frameB, q).a >= UI_A) ? 1u : 0u;
+            }
+        for (int i = 0; i < 4; ++i)
+        {
+            const ivec2 qt = ivec2(150 + 220 * i, 1615);
+            const ivec2 qr = ivec2(925, 1685 + 115 * i);
+            lg_out += (fetch(frameA, qt).a >= UI_A && fetch(frameB, qt).a >= UI_A) ? 1u : 0u;
+            lg_out += (fetch(frameA, qr).a >= UI_A && fetch(frameB, qr).a >= UI_A) ? 1u : 0u;
+        }
+        const bool was_large = last && (old & HUD_MAP_LARGE) != 0u;
+        map_large = (lg_in >= 12u && lg_out <= 2u) ? true : (lg_in <= 4u ? false : was_large);
+    }
     const bool compass = compass_in(frameA) || compass_in(frameB);
-    uint bits = (map ? HUD_MAP : 0u) | (compass ? HUD_COMPASS : 0u);
+    uint bits = (map ? HUD_MAP : 0u) | (compass ? HUD_COMPASS : 0u) | (map_large ? HUD_MAP_LARGE : 0u);
     tags.tag[3] = (pc.seq << HUD_SHIFT) | bits;
 }
 #else
@@ -1149,7 +1177,8 @@ void main()
      * standing for A's too; exactBoth = both their own (UI motion only); the UI pixels from A only where A's own mask
      * says so (holdA), else from B */
     const bool ownA = masks_for(pc.seq - 1u), ownB = masks_for(pc.seq);
-    const bool fbk = (pc.hud_mask & UIM_FALLBACK) != 0u;
+    /* v1.3: never borrow an older UI mask across CUT, STALE, or UI-layer relocate (pc.stale bits 0, 1, 3) */
+    const bool fbk = (pc.hud_mask & UIM_FALLBACK) != 0u && (pc.stale & 11u) == 0u;
     const uint fB = ownB ? pc.seq : (fbk ? mask_newest(pc.seq) : UIM_NONE);
     const uint fA = ownA ? pc.seq - 1u : (fbk ? fB : UIM_NONE);
     const bool tintable = fA != UIM_NONE && fB != UIM_NONE; /* bit 10's tint, with the masks on or not (as before) */
@@ -1167,6 +1196,8 @@ void main()
      * does not change from one block to the next, so the previous answer is as good. */
     const bool fresh = (hm & 1u) != 0u && ((pc.seq - (hud >> HUD_SHIFT)) & HUD_SEQ) <= 1u;
     const bool map_up = always || (fresh && (hud & HUD_MAP) != 0u);
+    const bool map_large = fresh && (hud & HUD_MAP_LARGE) != 0u;
+    const bool pan_fix = (pc.stale & 2048u) != 0u; /* v1.3: FGNG pan_fix bits 2+8 */
     const bool compass_up = always || (fresh && (hud & HUD_COMPASS) != 0u);
     /* an element is up with enough still edges in its box, in both directions (pass 7's votes) */
     const bool money_up = element_up(0u, fresh), bars_up = element_up(1u, fresh), popup_up = element_up(2u, fresh),
@@ -1268,7 +1299,7 @@ void main()
                             v = gn;
                             exitBand = true;
                             aOwn = true;
-                            if (exitFix && dot(me, me) > 64.0)
+                            if (exitFix && dot(me, me) > 64.0 && !(pan_fix && depth_at(pc.seq, ivec2(q / pc.s)) <= 1e-6))
                             {
                                 /* u: inward (B's sample of this content is off the screen the other way). The seam's
                                  * content (at q) is at be in B and at sa in A; each frame's own vectors 48 px further in
@@ -1493,10 +1524,10 @@ void main()
      * colours, so it gets no weight even when the other sample is a hole or hidden; when both land there, the nearer
      * real frame below. Two pixels grown for the bilinear footprint. */
     bool panelA = false, panelB = false;
-    if (map_up && (on_minimap(qA, 2.0) || on_minimap(qB, 2.0)))
+    if (map_up && (on_minimap_ex(qA, 2.0, map_large) || on_minimap_ex(qB, 2.0, map_large)))
     {
-        panelA = on_minimap(qA, 2.0);
-        panelB = on_minimap(qB, 2.0);
+        panelA = on_minimap_ex(qA, 2.0, map_large);
+        panelB = on_minimap_ex(qB, 2.0, map_large);
         visA = visA && !panelA;
         visB = visB && !panelB;
     }
@@ -1526,7 +1557,8 @@ void main()
      * stick out about 35), whatever carries the mark in the nearer real frame is shown from it. mapRej: out to
      * 110 px a marked warped sample is thrown out, so that no piece of the panel or an icon is carried into the
      * scene beside it. The map itself then moves with the real frames, like the rest of the HUD. */
-    const bool mapHold = marks && map_up && on_minimap(c, 40.0), mapRej = marks && map_up && on_minimap(c, 110.0);
+    const bool mapHold = marks && map_up && on_minimap_ex(c, 40.0, map_large),
+               mapRej = marks && map_up && on_minimap_ex(c, 110.0, map_large);
     bool rejA = false, rejB = false; /* a sample thrown out for being UI (any of the rules below) */
     if ((hm & 4u) != 0u && length(m) > 2.0)
     {
@@ -1749,7 +1781,7 @@ void main()
      * bottom band the hold stopped on that straight line. Now it skips the minimap panel itself and 40 px around it
      * (its rounded outline, under the panel's own rim) and the top 300 rows; the UI masks / alpha mark hold the UI
      * after it anyway. /data/ps5-fg-nominimapring (bit 27) puts nearhud's corner back. */
-    const bool hudNearH = (pc.hud_mask & 134217728u) != 0u ? nearhudBox : (p.y < 300 || on_minimap(c, 40.0));
+    const bool hudNearH = (pc.hud_mask & 134217728u) != 0u ? nearhudBox : (p.y < 300 || on_minimap_ex(c, 40.0, map_large));
     if ((r17on || r18on || (holdOn && visA && visB)) && !hudBoth && !rejA && !rejB && !hudNearH && length(m) > 2.0)
     {
         const vec4 pa = fetch(frameA, p), pb = fetch(frameB, p);
@@ -1968,7 +2000,7 @@ void main()
         const vec3 Y = vec3(0.299, 0.587, 0.114);
         const float lU = dot((a0 * (1.0 - pc.t) + b0 * pc.t).rgb, Y);
         const float eA = abs(dot(cA.rgb, Y) - lU), eB = abs(dot(cB.rgb, Y) - lU);
-        if (all(bvec4((pc.hud_mask & 65536u) != 0u, !hudBoth, du < 24.0, dw > 20.0)) &&
+        if (all(bvec4((pc.hud_mask & 65536u) != 0u, !hudBoth && !(pan_fix && passing), du < 24.0, dw > 20.0)) &&
             all(bvec2(max(eA, eB) > 20.0, min(eA, eB) < 0.4 * max(eA, eB))))
             { o = eA < eB ? cA : cB; rule = 5u; }
         /* r5: 0.5 / 24 (was 0.25 / 48): a vehicle's shadow stays put on the screen while the road runs under it, and
@@ -2020,7 +2052,7 @@ void main()
          * the scene from the nearer real frame - the road in it moved at the game's rate beside the generated road (a
          * tester's video at speed, 2026-12-06: "the UI peels away the faster I drive"). The icons on the rim get the
          * strip rule below, as with the check. */
-        const bool minimap = on_minimap(c, 0.0);
+        const bool minimap = on_minimap_ex(c, 0.0, map_large);
         const bool compass = p.x >= 1320 && p.x < 2520 && p.y >= 30 && p.y < 170;
         if (minimap && map_up)
             { o = nr; rule = 10u; }
@@ -2085,7 +2117,7 @@ void main()
          * frame; a pixel whose two warped samples disagree got a blip in one of them -> the nearer real frame too;
          * the rest is the world, interpolated. Offline on the 11.60 calibration sets (frame k from k-1 and k+1): the
          * blips whole in all three, the world around the panel as before. */
-        else if (map_up && on_minimap(c, 34.0))
+        else if (map_up && on_minimap_ex(c, 34.0, map_large))
         {
             const vec4 n0 = nr;
             const vec4 other = pc.t < 0.5 ? bilinear(frameB, c - m, fsz) : bilinear(frameA, c + m, fsz);
@@ -2168,7 +2200,7 @@ void main()
      * world under "UI" that is the shadow's own soft edge: the game's alpha between 0 and 170 there) - the rules below
      * hold such a pixel from the nearer real frame. With r18 off (noshadowhold), as before. */
     if (marks && (pc.hud_mask & 8192u) == 0u && length(m) > 2.0 && !(strip || mapHold) && !tHeld && nr.a > 0.5 &&
-        abs(nr.a - 85.0) > 0.5 && abs(nr.a - 170.0) > 0.5 && !(map_up && on_minimap(c, 34.0)))
+        abs(nr.a - 85.0) > 0.5 && abs(nr.a - 170.0) > 0.5 && !(map_up && on_minimap_ex(c, 34.0, map_large)))
     {
         const vec2 qo = pc.t < 0.5 ? c - m : c + m;
         if (all(greaterThanEqual(qo, vec2(0.0))) && all(lessThan(qo, lim)))
@@ -2195,7 +2227,7 @@ void main()
     }
     else if ((strip || mapHold) && nr.a >= UI_A)
         { o = nr; rule = 16u; }
-    else if (marks && all(bvec4(length(m) > 2.0, a0.a >= UI_A, b0.a >= UI_A, du < 64.0)) && !(map_up && on_minimap(c, 34.0)))
+    else if (marks && all(bvec4(length(m) > 2.0, a0.a >= UI_A, b0.a >= UI_A, du < 64.0)) && !(map_up && on_minimap_ex(c, 34.0, map_large)))
     {
         /* Not where the mark is only an overexposed sky or wall and something crosses it between the two frames: both
          * warped samples then show that thing, agree, and neither is UI - the world's answer stands. Held, the pixel
@@ -2209,7 +2241,7 @@ void main()
         if (!world_crosses || ui_edge_px(p, osz))
             { o = nr; rule = 17u; }
     }
-    else if (marks && (pc.hud_mask & 8192u) == 0u && length(m) > 2.0 && !(map_up && on_minimap(c, 34.0)) &&
+    else if (marks && (pc.hud_mask & 8192u) == 0u && length(m) > 2.0 && !(map_up && on_minimap_ex(c, 34.0, map_large)) &&
              tch(a0.a) && tch(b0.a))
     {
         /* 2026-12-02: where the UI-over rule above had nothing to read (the world behind this pixel is off the screen
@@ -2422,7 +2454,9 @@ void main()
                 {
                     const float an = float(j & 7) * 0.7854 + float(j >> 3) * 0.39;
                     const ivec2 q = bq + ivec2(round(vec2(cos(an), sin(an)) * (j < 8 ? 40.0 : 110.0) * (float(pc.rw) / 2304.0)));
-                    far_ = gdepth(q) < bd * 0.75;
+                    const float dq = gdepth(q);
+                    /* upstream 58cd1a0: keep player near a close wall sliding past during fast turns */
+                    far_ = dq < bd * 0.75 || (dq < bd * 0.97 && length(gmv(q) - bm) > 4.0 + 0.25 * length(bm));
                 }
                 ok = far_;
             }
@@ -2823,7 +2857,9 @@ void main()
                 {
                     const float an = float(j & 7) * 0.7854 + float(j >> 3) * 0.39;
                     const ivec2 q = bq + ivec2(round(vec2(cos(an), sin(an)) * (j < 8 ? 40.0 : 110.0) * (float(pc.rw) / 2304.0)));
-                    far_ = gdepth(q) < bd * 0.75;
+                    const float dq = gdepth(q);
+                    /* upstream 58cd1a0: keep player near a close wall sliding past during fast turns */
+                    far_ = dq < bd * 0.75 || (dq < bd * 0.97 && length(gmv(q) - bm) > 4.0 + 0.25 * length(bm));
                 }
                 ok = far_;
             }

@@ -7,6 +7,9 @@
 #include "lossless_dll.h"
 
 #include "alloc_shared.h"
+#include "fx_class.h"
+#include "heap_pool.h"
+#include "l60_pace.h"
 
 /* 13.00: the driver's entry point to take a pre-mapped device-memory pool (patch_driver_pool.py). */
 extern "C" void ps5vk_ps5_set_pool(void *base, uint64_t bytes);
@@ -346,9 +349,16 @@ static volatile bool g_f4j_adapt = false;
 static volatile uint64_t g_f4j_ema = 0;     /* ticks */
 static volatile float g_f4j_t = 0.5f;
 static volatile uint64_t g_f4j_hist[5] = {}; /* real intervals of 2 / 3 / 4 / 5 / 6+ vblanks */
-/* v1.2.1 (LOCK 60 FG): adaptive fractional-t phase for target-60 Hz MOTION (per-block exact t in [0.20, 0.80]) */
+/* v1.2.1 / v1.3 (LOCK 60 FG): adaptive 60 Hz MOTION pacing (Stage A t=0.5f default, /data/ps5-fg-l60-phase-t A/B) */
 static volatile bool g_lock60_fg = false;
+static volatile bool g_l60_phase_t_legacy = false;
 static volatile float g_l60_cur_t = 0.5f;
+static volatile uint32_t g_l60_slot_debt = 0;
+static volatile uint64_t g_l60_drops = 0, g_l60_starved = 0;
+/* v1.3 (F1): per-frame upscaler FX class ring for zero-restart filter-effect FG gating */
+static volatile uint64_t g_f4q_fxcls[FXC_RING] = {};
+static volatile bool g_f4q_fx_safe = false;
+static volatile uint64_t g_f4q_fx_skips[7] = {};
 static inline float f4j_t(void)
 {
     if (__atomic_load_n(&g_lock60_fg, __ATOMIC_ACQUIRE))
@@ -1718,7 +1728,16 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
          * become the heap's, before the driver gets the pool: the driver's 32 MiB shader-compiler stacks come from
          * there instead of the calling thread's stack (heap.cpp, lsfg_heap_probe). Elsewhere nothing changes. */
         uint64_t pool_bytes = sh->pool_bytes;
-        if (!lsfg_heap_probe() && pool_bytes >= 8 * HEAP_FROM_POOL)
+        /* upstream 6dac77d (issue #12, PS5 Pro): hand the last 224 MiB of a Pro pool (>=768 MiB) to the module heap
+         * before lsfg_heap_probe so the probe takes zero direct memory from the kernel; base PS5 (no pool) unchanged */
+        const uint64_t pro_slice = m3_heap_pool_slice(pool_bytes);
+        if (pro_slice != 0)
+        {
+            pool_bytes -= pro_slice;
+            lsfg_heap_add_chunk((void *)(uintptr_t)(sh->pool_base + pool_bytes), (size_t)pro_slice);
+            g_heap_from_pool = pro_slice;
+        }
+        else if (!lsfg_heap_probe() && pool_bytes >= 8 * HEAP_FROM_POOL)
         {
             pool_bytes -= HEAP_FROM_POOL;
             lsfg_heap_add_chunk((void *)(uintptr_t)(sh->pool_base + pool_bytes), (size_t)HEAP_FROM_POOL);
@@ -2423,9 +2442,9 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
         int h_tries = -1, h_chunks = -1, h_records = -1;
         int32_t h_alloc_rc = 0, h_map_rc = 0;
         lsfg_heap_stats(&h_tries, &h_chunks, &h_alloc_rc, &h_map_rc, &h_records);
-        flog(WORKER_LOG, "heap: kernel chunk tries %d, chunks held %d, last alloc rc 0x%08x map rc 0x%08x, blocks %d%s\n",
+        flog(WORKER_LOG, "heap: kernel chunk tries %d, chunks held %d, last alloc rc 0x%08x map rc 0x%08x, blocks %d%s (%u MiB from pool)\n",
              h_tries, h_chunks, (unsigned)h_alloc_rc, (unsigned)h_map_rc, h_records,
-             g_heap_from_pool ? " (one chunk is the pool's last 64 MiB: the kernel had none for the heap)" : "");
+             g_heap_from_pool ? " (pool tail handed to module heap)" : "", (unsigned)(g_heap_from_pool >> 20));
         pthread_attr_t attr;
         pthread_t th = {};
         int rc_set = -99, rc_create = -99;

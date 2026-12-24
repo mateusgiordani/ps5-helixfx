@@ -848,6 +848,20 @@ static void hxk_f4_patch_ubo(uint8_t *u, uint32_t phase, float jx, float jy, boo
 static void hxk_f4_request_reset(void);
 #endif
 #endif
+/* v1.3 (F1): record this apply's FX class into the per-frame ring for g_es_next_frame */
+static inline void f4q_fx_record(uint8_t cls, bool reset, bool fxchg)
+{
+#if G6_MVFG
+    const uint64_t fr = __atomic_load_n(&g_es_next_frame, __ATOMIC_ACQUIRE);
+    if (fr != 0u)
+        __atomic_store_n(&g_f4q_fxcls[fr & FXC_MASK], fx_cls_pack(fr, cls, reset, fxchg), __ATOMIC_RELEASE);
+#else
+    (void)cls;
+    (void)reset;
+    (void)fxchg;
+#endif
+}
+
 /* after the game's upscaler recorded its commands. inputs_ok: mv_apply_hook read this call's descriptors;
  * cut: the game's own history reset, a field-of-view jump or a resize */
 static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
@@ -899,6 +913,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
         /* f4_apply_before did not see the render thread's command buffer (FSR4 came on between the two, or the
          * context is not readable): no block is taken, nothing is judged */
         g_f4c.nocb++;
+        f4q_fx_record(FXC_NOBLOCK, false, g_mv_fxchg_last);
         return;
     }
     agc_cb_head *const c = (agc_cb_head *)(uintptr_t)g_f4_cb;
@@ -990,10 +1005,13 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
     if (s == nullptr)
     {
         g_f4c.notready++;
+        f4q_fx_record(FXC_NOBLOCK, false, g_mv_fxchg_last);
         return;
     }
     /* from here the block is ours: whatever happens, the next call looks at the next one */
     bool done = false;
+    bool fx_held_this = false;
+    bool fx_reset_this = false;
     /* 6.7: the game's third pass keeps the USER_DATA_0/1 its group's first dispatch set, from before the range; our
      * block's kernels write them. What the game's words leave there at the block's place is looked up, and put back
      * behind the block (fsr4_f4_pm4.h); not found, the block is held - the game's TAA picture, as (a) shows it */
@@ -1031,6 +1049,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
          * resets the history by itself after a longer hold (see 2d below; one or two frames are bridged) */
         __atomic_store_n(&g_f4q_sh.held, g_f4q_sh.held + 1u, __ATOMIC_RELEASE);
         g_f4q_sh_heldrun = true;
+        fx_held_this = true;
     }
     else if ((uint64_t)(c->down - c->up) < (uint64_t)s->words + rst_n + 64u)
         g_f4c.noroom++; /* never past the end: no call into the game's out-of-space handler from here */
@@ -1213,6 +1232,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             __atomic_store_n(&g_f4q_sh.mid_bad, g_f4q_sh.mid_bad + 1u, __ATOMIC_RELEASE);
             __atomic_store_n(&g_f4q_sh.held, g_f4q_sh.held + 1u, __ATOMIC_RELEASE);
             g_f4q_sh_heldrun = true;
+            fx_held_this = true;
         }
         else
         {
@@ -1263,6 +1283,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             if (s->rcas && gw != 0u)
                 __atomic_store_n(&g_f4c.color_blocks, g_f4c.color_blocks + 1u, __ATOMIC_RELEASE);
             done = true;
+            fx_reset_this = reset;
             /* F4f: the TAA's own words were walked above (F4q: on every apply, before the block was taken) */
             const bool skip = __atomic_load_n(&g_f4_skiptaa, __ATOMIC_ACQUIRE) != 0;
             if (skip)
@@ -1326,6 +1347,8 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             }
         }
     }
+    f4q_fx_record(done ? (mid_split != 0u ? FXC_MID : FXC_PLAIN) : (fx_held_this ? FXC_HELD : FXC_NOBLOCK),
+                  fx_reset_this, g_mv_fxchg_last);
     if (!done)
     {
 #if G6_HELIXSR_BYOF
@@ -5230,11 +5253,13 @@ static void f4_poll(void)
         const bool fi = sw_on("/data/ps5-fg-f4q-focus-insert");
         const bool ff = !sw_on("/data/ps5-fg-f4q-focus-fg-off");
         const bool fm = !sw_on("/data/ps5-fg-f4q-focus-mid-off"); /* 6.6, 6.8 */
+        const bool fs = sw_on("/data/ps5-fg-fx-fg-safe");         /* v1.3: skip FG on MID frames too */
         static int said = -1;
-        const int now = (fi ? 1 : 0) + (ff ? 2 : 0) + (fm ? 4 : 0);
+        const int now = (fi ? 1 : 0) + (ff ? 2 : 0) + (fm ? 4 : 0) + (fs ? 8 : 0);
         __atomic_store_n(&g_f4q_focus_insert, fi, __ATOMIC_RELEASE);
         __atomic_store_n(&g_f4q_focus_fg, ff, __ATOMIC_RELEASE);
         __atomic_store_n(&g_f4q_focus_mid, fm, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_f4q_fx_safe, fs, __ATOMIC_RELEASE);
         if (now != said)
         {
             said = now;

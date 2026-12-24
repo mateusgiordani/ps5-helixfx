@@ -355,8 +355,8 @@ static const md_item MD_IT[IT_COUNT] = {
     {"☰", "Tuning", 0, {}, "The HUD, Anti-Lag, the menu button, scene changes,\ncharacter guard, LSFG settings, your own presets."},
     {"⚙", "Game patches", 0, {}, "Overlay, blur, intro, weather, view, auto-launch and\nyour own XML patches: no PS Patch System needed."},
     {"▣", "HUD", 3, {"DETECT", "ALWAYS", "SOFT", "OTHER"}, ""}, /* help: MD_HUD_HELP */
-    {"▦", "UI masks", 3, {"ON", "OFF", "SHOW"},
-     "ON: the game’s own UI layer keeps all HUD and subtitles\nsharp. OFF: the HUD setting above. SHOW tints it."},
+    {"▦", "UI masks", 3, {"ON", "OFF", "DEBUG"},
+     "ON: the game’s own UI layer keeps all HUD and subtitles\nsharp. OFF: the HUD setting above. DEBUG tints it."},
     {"✂", "Scene changes", 2, {"REAL", "BLEND", "MIXED"},
      "Menus, pauses and camera cuts: REAL shows the real\nframe, BLEND generates frames across them anyway."},
     {"◉", "Character guard", 2, {"ON", "OFF"},
