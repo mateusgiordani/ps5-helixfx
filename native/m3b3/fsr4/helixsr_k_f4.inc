@@ -32,6 +32,8 @@ static HxkByofPair g_hxk_pairs[HXK_BYOF_PAIRS] = {
     {"HXK_1440_2160", "1440p -> 2160p (BYOF)", 2560, 1440, 3840, 2160, false, false, 0, 34},
 };
 
+#define HXK_RG16_FLAG "/data/ps5-fg-hxk-rg16f"
+static bool hxk_rg16, hxk_requested_rg16;
 static unsigned hxk_present_mask = 0;
 
 struct HxkBinding
@@ -257,7 +259,7 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
                 path, max_extent_2d, hdr.layout.w84);
             continue;
         }
-        const uint64_t min_vram = hxk::f4_bytes(hdr.layout);
+        const uint64_t min_vram = hxk::f4_bytes(hdr.layout, hxk_rg16);
         P.present = true;
         P.wave32 = w32;
         P.vram_bytes = (uint32_t)min_vram;
@@ -355,7 +357,7 @@ static bool hxk_f4_load_header(int pair_idx)
         return refuse("unexpected Model K dimensions");
     if (bool(h.flags & HXK_WAVE32) != P.wave32)
         return refuse("wave profile changed");
-    const uint64_t min_vram = hxk::f4_bytes(h.layout);
+    const uint64_t min_vram = hxk::f4_bytes(h.layout, hxk_rg16);
     if (!g_f4.pool || g_f4.pool_bytes < min_vram)
     {
         F4L("HelixSR K BYOF: VRAM reservation too small (need >= %.2f MiB, pool %.1f MiB)\n",
@@ -508,7 +510,7 @@ static bool hxk_f4_resources(void)
         return false;
     const HxkHeader &h = hxk_live.model.h;
     const HxkLayout &l = h.layout;
-    const uint64_t min_need = hxk::f4_bytes(l);
+    const uint64_t min_need = hxk::f4_bytes(l, hxk_rg16);
     if (!g_f4.pool || g_f4.pool_bytes < min_need)
     {
         F4L("HelixSR K BYOF OOM guard: need >= %.2f MiB, pool %.1f MiB\n",
@@ -611,7 +613,9 @@ static bool hxk_f4_resources(void)
     {
         const uint32_t w = i < 2 ? 1u : i < 4 ? l.ow : i < 6 ? l.w84 : l.w86;
         const uint32_t hh = i < 2 ? 1u : i < 4 ? l.oh : i < 6 ? l.h84 : l.h86;
-        const VkFormat fmt = (i < 2 || i == 4 || i == 5) ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT;
+        const VkFormat fmt = i < 2 ? VK_FORMAT_R16G16_SFLOAT :
+            i == 4 || i == 5 ? (hxk_rg16 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16_SFLOAT) :
+            VK_FORMAT_R16G16B16A16_SFLOAT;
         if (!f4_image(w, hh, fmt, true, true, &hxk_live.images[i], &hxk_live.img_a[i], &hxk_live.views[i],
                       img_names[i], VK_NULL_HANDLE, true))
             return false;

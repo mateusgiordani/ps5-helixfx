@@ -1876,7 +1876,8 @@ static void es_build(uint64_t frame)
         said_hit = true;
         flog("/data/ps5-framegen-logs/ps5-worker.txt",
              "early snapshot: running in the game's stream before PSSR (first frame %llu; built %llu, missed %llu)\n",
-             (unsigned long long)g_es_last_hit, (unsigned long long)g_es_built, (unsigned long long)g_es_misses);
+             (unsigned long long)__atomic_load_n(&g_es_last_hit, __ATOMIC_ACQUIRE),
+             (unsigned long long)g_es_built, (unsigned long long)g_es_misses);
     }
     if ((frame % 1200u) == 0u)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "early snapshot: at frame %llu: in the game's stream %llu, missed %llu (no room %llu, unreadable %llu), built %llu, build fails %llu\n",
@@ -2926,6 +2927,12 @@ struct wf_state
  * before the stretch with this one) */
 static uint32_t g_wfr_prev_gens = 0;
 static wf_state g_eb = {}; /* the next frame's first half, done early (worker thread only) */
+#if G6_FSR4_FG
+static uint64_t fg_stop_seq()
+{
+    return g_eb.valid ? g_eb.seq : __atomic_load_n(&g_worker_done, __ATOMIC_ACQUIRE);
+}
+#endif
 
 /* 1: st holds the frame's block, wf_finish next. 0: the frame went out whole (the GPU's own flip, a real-only frame
  * shown straight). -1, early only: not a frame for an early block (it would go out whole) - nothing was touched */
@@ -3109,7 +3116,7 @@ static int wf_begin(const label_slot &f, uint64_t seq, bool first, bool early, w
         else
             bgens = 0u;
         /* Only route skips to mvfg_record when MOTION is actually built and active (never bypass g_fg_nomotion!) */
-        const bool motion_skip = !g_fg_nomotion && g_fg_ready && (l60_skip || (fx_skip && f4s_gen == F4S_GEN_MOTION));
+        const bool motion_skip = !g_fg_nomotion && g_fg_ready && (l60_skip || fx_skip) && f4s_gen == F4S_GEN_MOTION;
         f4s_rec_begin(s.buf, f4s_gen);
 #else
         if (fx_skip)
@@ -3131,16 +3138,18 @@ static int wf_begin(const label_slot &f, uint64_t seq, bool first, bool early, w
             post_slot = post_rcas_once(cmd, seq, ring_idx, gen_fsr3,
                                        !gen_fsr3 && g_fg_on && g_fg_ready && !g_fg_copy && !motion_skip, prev_ran);
         }
-        const bool has_gens = motion_skip ? mvfg_record(cmd, seq, 0u, target, 0.5f)
+        const bool has_gens = motion_skip && !(g_fsr3_on && g_fsr3_ready) ? mvfg_record(cmd, seq, 0u, target, 0.5f)
                               : (g_fsr3_on && g_fsr3_ready)
-                                  ? (fsr3_record(cmd, seq, gens, target) && (g_fg_copy || lh_ok))
+                                  ? (fsr3_record(cmd, seq, gens, target, l60_skip) && (g_fg_copy || lh_ok))
 #if G6_FSR4_F4 && G6_FSR4_FG
 #if G6_FSR4_LSFG
                               : f4s_gen == F4S_GEN_LSFG || f4s_gen == F4S_GEN_LSFG_LIVE
-                                  ? f4t_lsfg_block(cmd, seq, f4s_gen) /* F4t: LSFG, shown or dry (the measure) */
+                                  ? (fx_skip && f4s_gen == F4S_GEN_LSFG_LIVE
+                                         ? f4o_plain_block(cmd, seq, 0u)
+                                         : f4t_lsfg_block(cmd, seq, f4s_gen, l60_skip && f4s_gen == F4S_GEN_LSFG_LIVE)) /* F4t: LSFG, shown or dry; l60_skip keeps shared history hot */
 #endif
                               : f4s_gen != F4S_GEN_MOTION
-                                  ? f4s_fsr3_block(cmd, seq, bgens, f4s_gen) /* F4s: FSR3, shown or dry (the measure) */
+                                  ? f4s_fsr3_block(cmd, seq, bgens, f4s_gen, l60_skip) /* F4s: FSR3, shown or dry (the measure) */
                               /* F4W S3: no MOTION this session (an LSFG pick) - the copy-only block: P kept current, the
                                * real frame only (never LSFG's classic chain: the diet store has none) */
                               : g_fg_nomotion ? f4o_plain_block(cmd, seq, gens)

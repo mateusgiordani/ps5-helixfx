@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 enum { HXK_WAVE32=1, HXK_MVLO=2, HXK_NT=4, HXK_RG16F=8 };
+// HXK_RG16F describes the source bundle ABI. Runtime history storage is selected independently.
 #pragma pack(push,1)
 struct HxkLayout {
     char magic[4];

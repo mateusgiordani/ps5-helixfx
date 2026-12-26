@@ -746,7 +746,7 @@ static void f4t_slots_give(void)
 /* F4S_GEN_LSFG (the measure's window: written, never shown) or F4S_GEN_LSFG_LIVE (the Generator row's, shown when a
  * frame was made): the diet store's head and tail around LSFG's shared passes and its generation (t 1/2, output
  * [0][0]). LSFG's history starts again after a gap (f4t_reset_due): two blocks without a generated frame */
-static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen)
+static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip_gen = false)
 {
     f4q_diet_begin(seq); /* the game's frame under g_f4q_gview, word 56 */
     const bool hdr = g_fg_hdr;
@@ -776,7 +776,7 @@ static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen)
     const uint64_t cuts = g_mv_cuts;
     const bool cut = g_fg_cut_on && cuts != g_f4t.cuts_seen && new_calls != 0;
     g_f4t.cuts_seen = cuts;
-    const bool active = n >= 3u;
+    const bool active = !skip_gen && n >= 3u;
     f4s_mark(cmd, F4S_MARK_RES, active); /* F4s: shared = RES - 0, generation = COPY - RES */
     const bool made = active && g_backend->RecordDietGeneration(cmd, n);
     if (target == 1u)

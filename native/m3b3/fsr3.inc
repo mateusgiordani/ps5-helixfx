@@ -1581,7 +1581,7 @@ static int fsr3_post_res_pass(int res_pass, uint32_t r, uint32_t gens, uint32_t 
     return FSR3_P_FI_RESOLVE_SW;
 }
 
-static bool fsr3_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target)
+static bool fsr3_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32_t target, bool prime_only = false)
 {
     /* an HDR switch changes how every frame is encoded: the history's frames are the other encoding */
     static bool s_hdr = false;
@@ -1657,8 +1657,8 @@ static bool fsr3_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32
         /* (review of #158) one primed block, as before: every dmPrev read in fi_resolve.comp checks the slot's frame tag
          * and falls back to B's depth when it is old, and a second primed block costs a generated frame per restart */
         /* F4q diet: and P holds frame seq - 1 only when the block of seq - 1 ran and copied it there (as MOTION) */
-        const bool first = (g_fsr3_last_seq != seq - 1ull) || (count < 1ull) || (g_f4q_diet && !g_f4q_prev_ok);
-        g_fsr3_last_seq = seq;
+        const bool first = l60_fsr3_prime(seq, &g_fsr3_last_seq, prime_only,
+                                         count < 1ull || (g_f4q_diet && !g_f4q_prev_ok));
         g_fsr3_blocks++;
 
         const uint64_t calls = g_mv_calls;
@@ -2056,8 +2056,7 @@ static bool fsr3_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32
         return false; /* F4s: phase 2 only (fsr4_f4s.inc runs FSR3 only once it is FI-ready) */
 
     /* ==================== PHASE 1 FALLBACK: RGB-ONLY BIDIRECTIONAL OPTICAL FLOW ==================== */
-    const bool first = (g_fsr3_last_seq != seq - 1ull) || (count < 1ull);
-    g_fsr3_last_seq = seq;
+    const bool first = l60_fsr3_prime(seq, &g_fsr3_last_seq, prime_only, count < 1ull);
     g_fsr3_blocks++;
 
     fsr3_push pc = {};

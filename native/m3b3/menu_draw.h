@@ -101,8 +101,8 @@ enum
     IT_F4EXP,    /* upscaling, F4 builds only (F4e; not on a page since v0.9): FSR4's exposure - SMOOTH (i6, default) /
                   * STEP with a history reset, as up to F4d / SMOOTH F7C / HOLD (/data/ps5-fg-fsr4-exp-step, -exp-f7c,
                   * -exp-hold) */
-    IT_F4TAA,    /* upscaling, F4 builds only (F4f, experimental): the game's TAA runs under FSR4 (default) / its
-                  * dispatches are skipped on frames with FSR4's block (/data/ps5-fg-fsr4-skip-taa; fsr4_f4.inc) */
+    IT_F4TAA,    /* upscaling, F4 builds only (F4f, experimental): the game's TAA runs under FSR4 (opt-in) / its
+                  * dispatches are skipped on frames with FSR4's block unless opted out (/data/ps5-fg-fsr4-run-taa; fsr4_f4.inc) */
     IT_F4LUP,    /* game patches, F4 builds only (F4g): the launch render (BALANCED / FAST / PERF 1116P) goes into the
                   * game's own 1440p post chain, so the game's TAA has an upscale step FSR4 can replace
                   * (/data/ps5-fg-launch-upscale, next launch; native/one/patches.inc) */
@@ -163,8 +163,14 @@ enum
 {
     GEN_MOTION,
     GEN_LSFG,
-    GEN_FSR3
+    GEN_FSR3,
+    GEN_XRS,   /* v1.3.1: MOTION-X side-by-side rules on the MOTION backend (0 extra VRAM, live A/B) */
+    GEN_COUNT
 };
+static inline bool md_is_motion_family(int g)
+{
+    return g == GEN_MOTION || g == GEN_XRS;
+}
 #define MD_GEN_RUN_PICK (-2) /* F4W S2: md_state.gen_run not given - the row's pick runs (no one-generator rule) */
 /* F4s step 4: FSR3's state this session, for the F4 builds' Generator row (fsr4/fsr4_f4s.inc f4s_menu_state) */
 enum
@@ -339,7 +345,7 @@ struct md_item
     bool info = false;             /* an action row that only tells something: no chevron */
     bool greyed = false;           /* shown, not changeable now (help says why) */
 };
-static const char *const MD_GEN_NAMES[3] = {"MOTION", "LSFG", "FSR3"};
+static const char *const MD_GEN_NAMES[GEN_COUNT] = {"MOTION", "LSFG", "FSR3", "MOTION-X"};
 static const md_item MD_IT[IT_COUNT] = {
     {"★", "Preset", 0, {}, ""}, /* values and help from md_state: the built-in presets and the players' own */
 #if G6_FSR4_F4 /* F4d: no generated frames in FSR4 builds - the same modes and switches, named for the real frames */
@@ -347,7 +353,7 @@ static const md_item MD_IT[IT_COUNT] = {
 #else
     {"⚡", "Mode", 6, {"40→120", "60→120", "30→60", "UNLOCKED", "OFF", "LOCK 60 FG", "OTHER"}, ""}, /* help: MD_MODE_HELP */
 #endif
-    {"✦", "Generator", G6_FSR3 ? 3 : 2, {"MOTION", "LSFG", "FSR3"}, ""},  /* help: MD_GEN_HELP */
+    {"✦", "Generator", G6_FSR3 ? GEN_COUNT : 2, {"MOTION", "LSFG", "FSR3", "MOTION-X"}, ""},  /* help: MD_GEN_HELP */
     {"◈", "Sharpness", 4, {"OFF", "LOW", "MED", "HIGH"},
      "FidelityFX RCAS sharpening on real & generated frames.\nSkips HUD elements. Applies at once (SDR + HDR)."},
     {"☀", "Color & contrast", 4, {"OFF", "SUBTLE", "VIVID", "CINEMA"},
@@ -491,7 +497,7 @@ static const char *const MD_COLOR_F4_OFF_HELP =
 /* F6g (owner 12-12): the row reads OFF / ON - its value keeps the layout (1 ON, 2 ON X3, 3 ON X4: the switches, the
  * help below; the Multiplier row raises it for FSR3, menu.inc) and every ON value shows what runs now: [f4fg_mult];
  * 5: MOTION / FSR3 refuse the render (above 1080P beside FSR4, mvfg.inc fg_render_size): no generated frames */
-static const char *const MD_F4FG_ON_NAMES[6] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "ON: NEEDS 1080P"};
+static const char *const MD_F4FG_ON_NAMES[8] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED", "NOT ENOUGH MEMORY"};
 /* a press: OFF from any ON; from OFF, ON at the layout it had (last_on 1..3), else 1 */
 static inline int md_f4fg_press(int cur, int last_on)
 {
@@ -526,12 +532,12 @@ static const char *const MD_F4FG_HELP[2][2] = {
     {"Arming Frame gen live (render <= 1080P required).\nAllocates ~178 MiB lazy pool with no reboot.",
      "Frame gen ON live (Mode 30→60 or UNLOCK FG).\nSwitch OFF live anytime to reclaim ~178 MiB."}};
 #endif
-/* the row at ON: NEEDS 1080P (MD_F4FG_ON_NAMES[5]) - [0] the Render row can switch, [1] it is greyed (Upscaler OFF),
+/* the row at SET RENDER 1080P (MD_F4FG_ON_NAMES[5]) - [0] the Render row can switch, [1] it is greyed (Upscaler OFF),
  * [2] no Render row this launch */
 static const char *const MD_F4FG_SIZE_HELP[3] = {
-    "No generated frames: the render is above 1080P.\nUpscaling: set Render resolution to 1080P or 720P.",
-    "No generated frames: the render is above 1080P.\nUpscaling: pick GAME TAA or FSR4, then Render 1080P.",
-    "No generated frames: the render is above 1080P.\nLaunch resolution: PERF 1080P or PERF 720P, next launch."};
+    "Set Render to 1080P or 720P for frame generation.\nOutput can stay at 4K.",
+    "Enable upscaling, then set Render to 1080P.\nOutput can stay at 4K.",
+    "Launch at PERF 1080P or PERF 720P for frame gen.\nOutput can stay at 4K."};
 /* F4j: slot 1 (MODE_60_120) is UNLOCK FG 120HZ - no cap, 1 generated after each real frame, its phase following the
  * real frame rate (loop_label_inline.inc f4j_sample, mvfg.inc pc.t0) */
 static const char *const MD_MODE_FG_NAMES[7] = {"40 LOCK 120HZ", "UNLOCK FG 120HZ", "30→60", "UNLOCK 60HZ", "OFF (30)",
@@ -542,7 +548,7 @@ static const char *const MD_MODE_FG_HELP[7] = {
     "30 real fps, 1 generated after each: 60 on screen.\nThe pair for FSR4. Applies at once.",
     "No generated frames at a 60 Hz output. With Frame gen:\nMode UNLOCK FG 120HZ. No 30 fps cap, at once.",
     "No generated frames. The game’s own 30 fps.\nThe frame rate: at the next launch.",
-    "Adaptive 60 Hz with MOTION FG: 30-60 real fps locked to\n60 Hz via fractional phase. MOTION runs in this mode.",
+    "Target 60 Hz at 30 to 60 real fps. Choose MOTION,\nMOTION-X, FSR3 or LSFG under Generator.",
     "Your /data switches make a mix no mode stands for.\nLeft / right picks a mode."};
 /* F5 (THIET-KE-F5-X3-FSR3.md S6): the Frame gen row at ON X3 (/data/ps5-fg-f4-x3, next launch) - [the x3 layout runs
  * this session] - and, while it runs, the Mode row's first slot: upstream's 40→120 (40 real + 2 generated), by FSR3.
@@ -566,10 +572,11 @@ static const char *const MD_F5_X4_HELP[4] = {
     "Output 4K is x2 only. ON X4 holds Output at 1440P\nfrom the next launch: then x2, x3 or x4 (UNLOCK 120HZ)."};
 static const char *const MD_F5_X4_UNLOCK_HELP =
     "x2, x3 or x4 by the frame rate (Generator FSR3): 60,\n40 or 30 real fps + 1, 2 or 3; 30 + 1 if x4 is late.";
-static const char *const MD_GEN_HELP[3] = {
+static const char *const MD_GEN_HELP[GEN_COUNT] = {
     "The game’s own motion vectors: the sharpest picture.\nThe character guard (Tuning) keeps the player clean.",
     "Lossless Scaling’s frame generation: the cleanest HUD\nand menus. Its flow scale (Tuning) sets its cost.",
-    "AMD FidelityFX FSR 3.1 frame generation: sharp, and\nnative in HDR."};
+    "AMD FidelityFX FSR 3.1 frame generation: sharp, and\nnative in HDR.",
+    "MOTION-X: FGNG hold 9 + car depth & taillight guard.\nLive A/B beside MOTION in LOCK 60 FG (0 extra VRAM)."};
 #if G6_FSR4_F4
 /* F4s step 4: the Generator row in FSR4 builds - MOTION / FSR3 beside FSR4 (no LSFG there yet), live. [F4S_MS_*] for
  * FSR3 picked; MOTION's own; LSFG set by hand; Frame gen not running (greyed) */
@@ -581,9 +588,11 @@ static const char *const MD_GEN_F4_FSR3_HELP[F4S_MS_COUNT] = {
     "FSR3 could not start this session (the FSR4 log says\nwhy). MOTION runs; it tries at the next launch.",
     "FSR3 is off this session (/data/ps5-fg-f4s-off, or\nits last build did not finish). MOTION runs."};
 static const char *const MD_GEN_F4_MOTION_HELP =
-    "MOTION: the game’s motion vectors. FSR3: AMD FSR 3.1\noptical flow + interpolation, lighter. Live.";
+    "MOTION: the game’s motion vectors. MOTION-X: car &\nshadow guard (live A/B). FSR3: lighter.";
+static const char *const MD_GEN_F4_XRS_HELP =
+    "MOTION-X: FGNG hold 9 + car depth & taillight guard.\nLive beside MOTION (0 extra VRAM). FSR3: lighter.";
 static const char *const MD_GEN_F4_LSFG_HELP =
-    "LSFG is not in the FSR4 build: MOTION runs.\nLeft / right picks MOTION or FSR3.";
+    "LSFG is not in the FSR4 build: MOTION runs.\nLeft / right picks MOTION, MOTION-X or FSR3.";
 #if G6_FSR4_LSFG
 /* F4t: LSFG offered in the Generator row (F8: always, unless /data/ps5-fg-f4t-off) - [F4S_MS_*, MD_F4T_MS_*] while it is picked */
 static const char *const MD_GEN_F4T_HELP[MD_F4T_MS_COUNT] = {
@@ -610,18 +619,23 @@ static const char *const MD_GEN_F4_OFF_HELP =
     "Frame gen does not run this session (Frame gen row).\nThe generator is picked while it runs.";
 /* F4W S2 (THIET-KE-F4W-ONE-GEN.md 4.1): one generator a session - the row shows the pick, which applies at the next
  * launch. [pick][run]: the pick differs from the generator this session runs (GEN_*; the diagonal is never shown) */
-static const char *const MD_GEN_NEXT_HELP[3][3] = {
+static const char *const MD_GEN_NEXT_HELP[GEN_COUNT][GEN_COUNT] = {
     {nullptr, "MOTION at the next launch: restart the game to apply.\nLSFG runs until then.",
-     "MOTION at the next launch: restart the game to apply.\nFSR3 runs until then."},
+     "MOTION at the next launch: restart the game to apply.\nFSR3 runs until then.", nullptr},
     {"LSFG at the next launch: restart the game to apply.\nMOTION runs until then.", nullptr,
-     "LSFG at the next launch: restart the game to apply.\nFSR3 runs until then."},
+     "LSFG at the next launch: restart the game to apply.\nFSR3 runs until then.",
+     "LSFG at the next launch: restart the game to apply.\nMOTION-X runs until then."},
     {"FSR3 at the next launch: restart the game to apply.\nMOTION runs until then.",
-     "FSR3 at the next launch: restart the game to apply.\nLSFG runs until then.", nullptr}};
+     "FSR3 at the next launch: restart the game to apply.\nLSFG runs until then.", nullptr,
+     "FSR3 at the next launch: restart the game to apply.\nMOTION-X runs until then."},
+    {nullptr, "MOTION-X at the next launch: restart to apply.\nLSFG runs until then.",
+     "MOTION-X at the next launch: restart to apply.\nFSR3 runs until then.", nullptr}};
 /* ... and no frame gen this session (Frame gen ON at the next launch, nothing built now): [pick] */
-static const char *const MD_GEN_NONE_HELP[3] = {
+static const char *const MD_GEN_NONE_HELP[GEN_COUNT] = {
     "MOTION at the next launch: restart the game to apply.\nNo frame gen this session (the FSR4 log says why).",
     "LSFG at the next launch: restart the game to apply.\nNo frame gen this session (the FSR4 log says why).",
-    "FSR3 at the next launch: restart the game to apply.\nNo frame gen this session (the FSR4 log says why)."};
+    "FSR3 at the next launch: restart the game to apply.\nNo frame gen this session (the FSR4 log says why).",
+    "MOTION-X at the next launch: restart to apply.\nNo frame gen this session (the FSR4 log says why)."};
 /* F6f: the Multiplier row while the Generator row is on MOTION (x2 only) */
 static const char *const MD_FGMULT_X2_HELP =
     "MOTION is x2 only: 1 generated after each real frame.\nPick Generator FSR3 for DYNAMIC / X3 / X4.";
@@ -670,7 +684,7 @@ static const char *const MD_OUT_YIELD_HELP[5] = {
     "4K here stops Frame gen until the next launch: its\nmemory goes to FSR4’s 4K. 1440P keeps Frame gen.",
     "Stopping Frame gen for 4K (a few seconds), then the\ngame resets to 3840x2160. Frame gen: next launch.",
     "4K waits for free memory (64 MiB for the game’s\nreset). It opens by itself; 1440P cancels.",
-    "4K in 3 steps: Render 1080P, Output 4K, then\nRender back to 1440P. About 15 s.",
+    "Switching Render to 1080P before Output 4K.\nFrame gen keeps Render at 1080P.",
     "The render step for 4K did not come. Output stays\n1440P; pick 4K again to retry."};
 /* ... and the Frame gen row once Output 4K took its memory */
 static const char *const MD_F4FG_YIELD_HELP =
@@ -728,18 +742,21 @@ static inline int md_gen_mult(const md_state &s)
  * would start its build. n: the row's values (3 with FSR3, 2 without); cur outside them: an end */
 static inline int md_f4_gen_next(int cur, int d, int n, bool lsfg_offered)
 {
-    if (!lsfg_offered)
+    if (!lsfg_offered && n <= 3)
     {
         int next = cur < 0 || cur >= n ? (d > 0 ? 0 : n - 1) : (cur + n + d) % n;
         if (next == GEN_LSFG)
             next = (next + n + d) % n;
         return next;
     }
-    int order[3], k = 0;
+    int order[GEN_COUNT], k = 0;
     order[k++] = GEN_MOTION;
+    if (n > GEN_XRS)
+        order[k++] = GEN_XRS;
     if (n > GEN_FSR3)
         order[k++] = GEN_FSR3;
-    order[k++] = GEN_LSFG;
+    if (lsfg_offered)
+        order[k++] = GEN_LSFG;
     int i = -1;
     for (int j = 0; j < k; j++)
         if (order[j] == cur)
@@ -820,10 +837,11 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
         }
         else if (id == IT_F4FG)
         {
-            /* F6g: ON, ON X3 and ON X4 all read as what runs now (OFF stays OFF); 5: ON: NEEDS 1080P */
+            /* F6g: ON, ON X3 and ON X4 all read as what runs now (OFF stays OFF); 5: SET RENDER 1080P */
             for (int j = 1; j < it.nvals && j < MD_MAX_VALS; j++)
-                it.vals[j] = MD_F4FG_ON_NAMES[s.f4fg_mult >= 0 && s.f4fg_mult <= 5 ? s.f4fg_mult : 0];
+                it.vals[j] = MD_F4FG_ON_NAMES[s.f4fg_mult >= 0 && s.f4fg_mult <= 7 ? s.f4fg_mult : 0];
             it.help = s.f4fg_yield            ? MD_F4FG_YIELD_HELP
+                      : v >= 1 && s.f4fg_mult >= 6 ? "Frame generation could not start.\nChange size or free memory to retry."
                       : v >= 1 && s.f4fg_mult == 5 ? MD_F4FG_SIZE_HELP[s.render_top < 0 ? 2 : s.render_off ? 1 : 0]
                       : v == 3    ? MD_F5_X4_HELP[s.f5_x4                ? 1 /* F5d: ON X4 runs */
                                                    : s.f5_x4_short        ? 2 /* ...did not fit this launch */
@@ -864,20 +882,23 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             /* F4W S2: one generator a session - the pick applies at the next launch. Greyed only while nothing runs and
              * the Frame gen row is OFF (with it ON, the pick is the next launch's generator) */
             const bool rule = s.gen_run != MD_GEN_RUN_PICK;
-            const int pk = v >= GEN_MOTION && v <= GEN_FSR3 ? v : GEN_MOTION;
-            const int run = !rule ? (s.f4fg_now ? pk : -1) : s.gen_run >= GEN_MOTION && s.gen_run <= GEN_FSR3 ? s.gen_run
-                            : s.gen_run < 0                                                                ? -1
-                                                                                                           : pk;
+            const int pk = v >= GEN_MOTION && v < GEN_COUNT ? v : GEN_MOTION;
+            const int run = !rule ? (s.f4fg_now ? pk : -1)
+                            : s.gen_run >= GEN_MOTION && s.gen_run < GEN_COUNT ? s.gen_run
+                            : s.gen_run < 0                                    ? -1
+                                                                               : pk;
+            const bool same_live = run == pk || (md_is_motion_family(run) && md_is_motion_family(pk));
             it.greyed = !s.f4fg_now && (!rule || s.v[IT_F4FG] < 1);
             it.help = it.greyed       ? MD_GEN_F4_OFF_HELP
                       : run < 0       ? MD_GEN_NONE_HELP[pk]
-                      : run != pk     ? MD_GEN_NEXT_HELP[pk][run]
+                      : !same_live    ? MD_GEN_NEXT_HELP[pk][run]
                       : v == GEN_FSR3 ? MD_GEN_F4_FSR3_HELP[s.f4s_gen >= 0 && s.f4s_gen < F4S_MS_COUNT ? s.f4s_gen : 0]
 #if G6_FSR4_LSFG
                       : v == GEN_LSFG && s.f4t_gen >= 0 /* F4t: offered (/data/ps5-fg-f4t-on) */
                           ? (s.gen_lean ? MD_GEN_F4T_LEAN_HELP : MD_GEN_F4T_HELP)[s.f4t_gen < MD_F4T_MS_COUNT ? s.f4t_gen : 0]
 #endif
                       : v == GEN_LSFG ? MD_GEN_F4_LSFG_HELP
+                      : v == GEN_XRS  ? MD_GEN_F4_XRS_HELP
                                       : MD_GEN_F4_MOTION_HELP;
         }
         /* F6f (owner 12-12): DYNAMIC / X3 / X4 are FSR3's, so every value reads X2, greyed, while the Generator row is
@@ -892,7 +913,7 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
         }
 #else
         else if (id == IT_GEN)
-            it.help = MD_GEN_HELP[v >= 0 && v <= GEN_FSR3 ? v : 0];
+            it.help = MD_GEN_HELP[v >= 0 && v < GEN_COUNT ? v : 0];
 #endif
         else if (id == IT_HUD)
             it.help = MD_HUD_HELP[v >= 0 && v <= HUD_OTHER ? v : 0];
@@ -996,7 +1017,7 @@ static void md_build_pages(const md_state &s)
     if (gen != GEN_LSFG || s.hdr) /* MOTION, FSR3 and LSFG in HDR read the exact UI masks */
         tuning[n++] = IT_UIMASK;
     tuning[n++] = IT_SCENE;
-    if (gen == GEN_LSFG || (gen == GEN_MOTION && !s.hdr))
+    if (gen == GEN_LSFG || (md_is_motion_family(gen) && !s.hdr))
         tuning[n++] = IT_GUARD;
     if (gen == GEN_LSFG)
         tuning[n++] = IT_FLOW;
@@ -1049,7 +1070,7 @@ static void md_build_pages(const md_state &s)
     /* F4k: the comparison capture's action rows. The F4c / F4e test rows (FSR4 jitter, FSR4 exposure) left the page at
      * the merge of v0.9 to make room for Texture detail and Keep after restart: their defaults stay, and their switches
      * (/data/ps5-fg-fsr4-jit-*, -exp-step) work. F5e (owner, 2026-12-11): Game TAA under FSR4 (F4f, RUN / SKIP,
-     * /data/ps5-fg-fsr4-skip-taa) is back on the page so its state shows; it takes the place of F4r's render-switch
+     * /data/ps5-fg-fsr4-run-taa (RUN opt-out)) is back on the page so its state shows; it takes the place of F4r's render-switch
      * test row (IT_F4R_KIT, a three-minute developer capture: the page holds MD_MAX_ITEMS rows) */
     /* as many as fit: a Pro in TAA mode has one row more */
     static const int f4rows[3] = {IT_F4TAA, IT_F4K_CMP, IT_F4K_FG};
@@ -3385,6 +3406,7 @@ struct md_stats_view
     /* F4z: the OnionHEN-look bar (md_render_bar) - the numbers F4's status thread writes to /data/ps5-fg-status.txt
      * (menu.inc menu_bar_f4), so this bar and OnionHEN Mod's say the same */
     bool f4 = false;                        /* the fields below are fresh (written in the last 3 s) */
+    bool low_lock = false;
     unsigned frame_x100 = 0, real_x100 = 0; /* fps x 100 as total= / real= (base= / out= without them); 0: unknown */
     bool fg_on = false;
     int ups = -1;                           /* 0 off, 1 TAA, 2 FSR4-SOLIZ (the small network), 3 FSR4 (full); -1 unknown */
@@ -3656,7 +3678,9 @@ static int md_render_bar(uint16_t *cv, const md_stats_view &v)
     }
     {
         char u[64];
-        if (mb_ups(u, sizeof(u), v))
+        if (v.low_lock)
+            snprintf(put(MBF_UPS, WHITE), 64, "BELOW 30 FPS: 60 HZ NOT LOCKED");
+        else if (mb_ups(u, sizeof(u), v))
             memcpy(put(MBF_UPS, WHITE), u, sizeof(u));
     }
     if (v.power_w > 0)

@@ -271,6 +271,9 @@ static volatile bool g_fg_shadow_fade = true;
 /* v1.3: FGNG pan_fix default (bits 2+8: exclude passing objects from shadow-edge + suppress sky zero-vector exit band;
  * /data/ps5-fg-nopanfix turns it off, live; mvfg.comp pc.stale bit 11) */
 static volatile bool g_fg_pan_fix = true;
+/* v1.3.1: MOTION-X side-by-side rules (FGNG hold 9 + depth car guard + emissive lamp protection; live toggle via
+ * Generator -> MOTION-X or /data/ps5-fg-xrs; mvfg.comp pc.stale bit 12) */
+static volatile bool g_fg_xrules = false;
 /* /data/ps5-fg-nostillmean: no still-pixel mean and no r5 unwarped blend where the UI is known (bumper-holes r4:
  * tearing and ghosting on the road at speed, at some softness; off by default upstream too; mvfg.comp, hud_mask bit 18) */
 static volatile bool g_fg_no_still_mean = false;
@@ -2136,6 +2139,15 @@ static void mvfg_poll(void)
             }
             g_fg_no_still_mean = sw_on("/data/ps5-fg-nostillmean");
             g_fg_pan_fix = !sw_on("/data/ps5-fg-nopanfix");
+            {
+                /* v1.3.1: MOTION-X side-by-side rules only run inside LOCK 60 FG unless forced off via noxrs */
+                const bool xr = sw_on("/data/ps5-fg-lock60-fg") && sw_on("/data/ps5-fg-xrs") && !sw_on("/data/ps5-fg-noxrs");
+                if (xr != g_fg_xrules)
+                    flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: MOTION-X side-by-side rules %s\n",
+                         xr ? "ON (/data/ps5-fg-xrs: FGNG hold 9 + car depth guard + lamp guard)"
+                            : "off (standard MOTION)");
+                g_fg_xrules = xr;
+            }
             g_fg_blend2 = sw_on("/data/ps5-fg-blend2");
             g_fg_no_fillfix = sw_on("/data/ps5-fg-motion-nofillfix");
             const bool es = !sw_on("/data/ps5-fg-noearlysnap");
@@ -2253,6 +2265,12 @@ static bool fg_snap(VkCommandBuffer cmd, const uint32_t words[3][8], uint64_t se
     g_fg_slot_h[sl] = h;
     g_fg_slot_seq[sl] = seq + 1u;
     fg_set_size(pc, w, h);
+    /* v1.3.1: ordered pre-clear of this slot's MVC_TAG before PASS 0 accumulates (bit 13 = 8192u) */
+    {
+        fg_push pc0 = pc;
+        pc0.stale = 8192u;
+        fg_dispatch(cmd, 0, g_fg_set_snap, pc0, 8u, 8u);
+    }
     fg_dispatch(cmd, 0, g_fg_set_snap, pc, w, h);
     fg_bad_count(0, "mvfg");
     return true;
@@ -2417,13 +2435,52 @@ static uint64_t g_es_orig_size = 0, g_es_orig_write = 0;
 static es_slot *volatile g_es_pending = nullptr;
 static volatile uint32_t *g_es_marker = nullptr;
 
+static volatile bool g_es_live_block = false; /* v1.3.1: blocks ES admission during live FG OFF teardown */
+static int g_es_inflight;
+struct es_guard
+{
+    es_guard() { __atomic_add_fetch(&g_es_inflight, 1, __ATOMIC_SEQ_CST); }
+    ~es_guard() { __atomic_sub_fetch(&g_es_inflight, 1, __ATOMIC_SEQ_CST); }
+    bool blocked() const { return __atomic_load_n(&g_es_live_block, __ATOMIC_SEQ_CST); }
+};
+static void es_live_stop(void)
+{
+    __atomic_store_n(&g_es_live_block, true, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < ES_RING; i++)
+    {
+        int ready = ES_READY;
+        (void)__atomic_compare_exchange_n(&g_es_slots[i].state, &ready, ES_NONE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+    /* The worker polls for quiescence. Never spin here on a game hook. */
+}
+static bool es_live_idle()
+{
+    if (__atomic_load_n(&g_es_inflight, __ATOMIC_SEQ_CST)) return false;
+    __atomic_store_n(&g_es_pending, nullptr, __ATOMIC_RELEASE);
+    return true;
+}
+static bool es_live_gpu_done(void)
+{
+    const uint64_t hit = __atomic_load_n(&g_es_last_hit, __ATOMIC_ACQUIRE);
+    if (!hit || !g_es_marker) return !hit;
+    ps5vk_flush_cpu_cache((const void *)g_es_marker, 4);
+    return (int32_t)(*g_es_marker - (uint32_t)hit) >= 0;
+}
+static void es_live_resume(void)
+{
+    __atomic_store_n(&g_es_last_hit, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_es_live_block, false, __ATOMIC_SEQ_CST);
+}
+
 /* the game's render thread, inside its PSSR wrapper: memory only. All six integer registers are forwarded as they
  * came (as mv_apply_hook does), and the library is called before anything of ours runs. */
 static uint64_t es_size_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     const uint64_t rc = ((es_fn6)g_es_orig_size)(a, b, c, d, e, f);
     uint32_t *const out = (uint32_t *)(uintptr_t)b;
-    g_es_pending = nullptr;
+    es_guard guard;
+    if (guard.blocked()) return rc;
+    __atomic_store_n(&g_es_pending, nullptr, __ATOMIC_RELEASE);
     if ((uint32_t)rc == 0 && out != nullptr && g_es_on)
     {
         const uint64_t fr = g_es_next_frame;
@@ -2433,7 +2490,7 @@ static uint64_t es_size_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
             __atomic_compare_exchange_n(&s.state, &ready, ES_TAKEN, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         {
             *out += s.words;
-            g_es_pending = &s;
+            __atomic_store_n(&g_es_pending, &s, __ATOMIC_RELEASE);
         }
         else
             g_es_misses++;
@@ -2442,9 +2499,9 @@ static uint64_t es_size_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
 }
 static uint64_t es_write_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
-    es_slot *const s = g_es_pending;
+    es_guard guard;
+    es_slot *const s = guard.blocked() ? nullptr : __atomic_exchange_n(&g_es_pending, nullptr, __ATOMIC_ACQ_REL);
     es_span *const span = (es_span *)(uintptr_t)b;
-    g_es_pending = nullptr;
     if (s == nullptr || span == nullptr || span->ptr == nullptr || span->words <= s->words)
         return ((es_fn6)g_es_orig_write)(a, b, c, d, e, f);
     /* our block first in the span, the library's words after it: the library writes its part, then ours is copied */
@@ -2455,7 +2512,7 @@ static uint64_t es_write_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
     {
         memcpy(ours, s->buf, (size_t)s->words * sizeof(uint32_t));
         g_es_hits++;
-        g_es_last_hit = s->frame;
+        __atomic_store_n(&g_es_last_hit, s->frame, __ATOMIC_RELEASE);
     }
     return rc;
 }
@@ -2477,7 +2534,8 @@ static bool g_es_fb = false;
 static volatile uint64_t g_es_fb_noroom = 0, g_es_fb_unread = 0;
 static void es_fallback_insert(void)
 {
-    if (!g_es_fb || !g_es_on)
+    es_guard guard;
+    if (guard.blocked() || !g_es_fb || !g_es_on)
         return;
     const uint64_t fr = g_es_next_frame;
     es_slot &s = g_es_slots[fr % ES_RING];
@@ -2527,7 +2585,7 @@ static void es_fallback_insert(void)
     *up = *up + need * 4u;
     *(volatile uint8_t *)(uintptr_t)(ctx + 0x12124ull) = 1;
     g_es_hits++;
-    g_es_last_hit = s.frame;
+    __atomic_store_n(&g_es_last_hit, s.frame, __ATOMIC_RELEASE);
 }
 /* the worker thread, once: both GOT slots must already point into a system library (PSSR has run) */
 static void es_install(void)
@@ -2536,12 +2594,17 @@ static void es_install(void)
     {
         const uint64_t act = *(volatile uint64_t *)(uintptr_t)MV_ACTIVE_ADDR;
         const bool fb = mv_plausible(act) && *(volatile uint64_t *)(uintptr_t)act == MV_VT_FALLBACK;
-        if (fb && (sw_on("/data/ps5-fg-earlysnap-taa") || sw_on("/data/ps5-fg-patch-ps5-preset-taa")))
+        const bool es_taa = sw_on("/data/ps5-fg-earlysnap-taa");
+        const bool es_preset = sw_on("/data/ps5-fg-patch-ps5-preset-taa");
+        /* Keep Base/F4 fallback early-snapshot opt-in (earlysnap-taa / TAA preset) until full epoch CB validation;
+         * PASS 0 MVC_TAG corruption detection handles late post-TAA overwrites safely by default. */
+        if (fb && !sw_on("/data/ps5-fg-earlysnap-late") && (es_taa || es_preset))
         {
             g_es_fb = true;
             g_es_hooked = true;
-            flog(L, "early snapshot: with the game's own upscaler (TAA mode or /data/ps5-fg-earlysnap-taa): the block goes into the render "
-                    "thread's command buffer after the upscaler's apply\n");
+            flog(L, "early snapshot: with the game's own upscaler (%s): the block goes into the render "
+                    "thread's command buffer after the upscaler's apply\n",
+                 es_taa ? "/data/ps5-fg-earlysnap-taa" : "TAA mode");
             return;
         }
     }
@@ -2573,7 +2636,7 @@ static void es_install(void)
 /* is frame seq+1's snapshot expected early? (one arrived for one of the last frames) */
 static bool es_early(uint64_t seq)
 {
-    const uint64_t hit = g_es_last_hit;
+    const uint64_t hit = __atomic_load_n(&g_es_last_hit, __ATOMIC_ACQUIRE);
     return g_es_on && g_es_hooked && hit != 0 && hit + 4 >= seq + 1;
 }
 /* pass 0 for `frame` alone, for the early block */
@@ -2597,6 +2660,11 @@ static bool es_record(VkCommandBuffer cmd, uint64_t frame)
     g_fg_slot_h[sl] = h;
     g_fg_slot_seq[sl] = frame;
     fg_set_size(pc, w, h);
+    {
+        fg_push pc0 = pc;
+        pc0.stale = 8192u;
+        fg_dispatch(cmd, 0, g_fg_set_snap, pc0, 8u, 8u);
+    }
     fg_dispatch(cmd, 0, g_fg_set_snap, pc, w, h);
     return true;
 }
@@ -2682,7 +2750,7 @@ static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, u
         uim_max_age = (uint32_t)a;
     }
     pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u) | (g_fg_uim_relocate ? 8u : 0u) | ((uim_max_age & 3u) << 9) |
-               (g_fg_pan_fix ? 2048u : 0u);
+               (g_fg_pan_fix ? 2048u : 0u) | (g_fg_xrules ? 4096u : 0u);
     /* phase 2: frame seq+1's UI mask - recorded LAST in the block (mask_tail below). uimask run 3: at the block's start
      * the masks were nearly empty (0-8 grid points where run 2's captures give 100-200): the block joins the game's
      * stream right after frame seq+1's label, with no wait for the game's last draws, so its UI was still being drawn.
@@ -2899,7 +2967,7 @@ static void lsfg_guard_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, 
         uim_max_age = (uint32_t)a;
     }
     pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u) | (g_fg_uim_relocate ? 8u : 0u) | ((uim_max_age & 3u) << 9) |
-               (g_fg_pan_fix ? 2048u : 0u);
+               (g_fg_pan_fix ? 2048u : 0u) | (g_fg_xrules ? 4096u : 0u);
     if (es_early(seq))
     {
         pc.stale |= 4u;

@@ -126,6 +126,8 @@ static const struct {
     {ST_G_PICTURE, "color-subtle", "Color & contrast: subtle"},
     {ST_G_PICTURE, "color-vivid", "Color & contrast: vivid"},
     {ST_G_PICTURE, "color-cinema", "Color & contrast: cinema"},
+    {ST_G_PICTURE, "fsr4-run-taa", "Run Game TAA alongside neural upscaling"},
+    {ST_G_DIAG, "hxk-rg16f", "Model K history compatibility format (RG16F)"},
     {ST_G_PICTURE, "fsr4-rcas-dark-off", "FSR4 Sharpness without the low-light back-off of 12-14 (more grain at night)"},
     /* m3b3/upscale_live.inc (every launch starts native: the module clears these four, unless upscale-keep), one/patches.inc */
     {ST_G_SIZE, "upscaler-taa", "Upscaling > Upscaler: GAME TAA (none: OFF, the game's upscaler as shipped)"},
@@ -209,6 +211,9 @@ static const struct {
     {ST_G_DIAG, "pool", "the device-memory pool, as on a Pro (when the console reading is wrong)"},
     {ST_G_DIAG, "noearlysnap", "the early motion snapshot off (live)"},
     {ST_G_DIAG, "earlysnap-taa", "the early snapshot with the game's own upscaler (read once at start)"},
+    {ST_G_DIAG, "earlysnap-late", "v1.3.1: force late motion snapshot even with TAA preset / earlysnap-taa (read once at start)"},
+    {ST_G_DIAG, "xrs", "v1.3.1: MOTION-X side-by-side rules (FGNG hold 9 + car depth guard + lamp guard, live)"},
+    {ST_G_DIAG, "noxrs", "v1.3.1: force MOTION-X side-by-side rules off (live)"},
     {ST_G_DIAG, "patch-fx-lifetime-off", "L3+R3 effect: its images' lifetimes left as shipped (TAA mode, base PS5)"},
     {ST_G_DIAG, "nofxown", "L3+R3 effect at a lower render: no memory of its own (V0.9 TEST 6 fix off)"},
     {ST_G_DIAG, "nohazefix", "heat-haze input not zeroed after a live render change (#194 off, live)"},

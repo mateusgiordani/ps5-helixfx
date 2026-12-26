@@ -105,7 +105,11 @@ static int f4o_menu_run(void)
 {
     if (!__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
         return -1;
-    return g_f4o_live ? g_ival[IT_GEN] : f4o_row_of_one(g_f4o_gen);
+    const int base = g_f4o_live ? g_ival[IT_GEN] : f4o_row_of_one(g_f4o_gen);
+    /* v1.3.1: report MOTION-X only when the MOTION backend is actually running with xrules active */
+    if (base == GEN_MOTION && g_ival[IT_GEN] == GEN_XRS && g_fg_xrules)
+        return GEN_XRS;
+    return base;
 }
 /* F4W S3: no MOTION this session (an LSFG pick), for the Generator row's LSFG helps (menu.inc md_state.gen_lean) */
 static bool f4o_menu_lean(void)
@@ -114,7 +118,7 @@ static bool f4o_menu_lean(void)
 }
 static const char *f4o_row_name(int row)
 {
-    return row == GEN_MOTION ? "MOTION" : row == GEN_LSFG ? "LSFG" : row == GEN_FSR3 ? "FSR3" : "OTHER";
+    return row == GEN_MOTION ? "MOTION" : row == GEN_XRS ? "MOTION-X" : row == GEN_LSFG ? "LSFG" : row == GEN_FSR3 ? "FSR3" : "OTHER";
 }
 /* f4_poll, before f4t_poll / f4s_poll. F4W S2: one generator a session - each change of the row (a press, a preset) is
  * the next launch's; logged with what this session runs (also a row that disagrees with it at the first poll) */
@@ -130,6 +134,9 @@ static void f4o_row_poll(void)
         char line[200];
         if (r == run)
             snprintf(line, sizeof(line), "F4o: the Generator row is back on %s, the generator this session was built for\n",
+                     f4o_row_name(r));
+        else if (md_is_motion_family(r) && md_is_motion_family(run))
+            snprintf(line, sizeof(line), "F4o: the Generator row is now %s (live on the MOTION backend)\n",
                      f4o_row_name(r));
         else
             snprintf(line, sizeof(line), "F4o: the Generator row now reads %s, this session runs %s: at the next launch\n",
@@ -1736,7 +1743,7 @@ static uint32_t f4s_rec_end(uint32_t *buf, uint32_t n, uint64_t seq, bool shown)
  * third generation built (g_f5_x4_ready); asked for three without it, two as on the x3 store. The worker asks for three
  * from S6 on: UNLOCK 120HZ on the x4 layout (f5_gens_cap, f5d_poll), the block's count from f5_block_gens - the same
  * test as here, so the present thread shows exactly the outputs written */
-static bool f4s_fsr3_block(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, int gen)
+static bool f4s_fsr3_block(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, int gen, bool prime_only)
 {
     f4q_diet_begin(seq);
     uint32_t n = gens >= 2u && gen == F4S_GEN_FSR3_LIVE && __atomic_load_n(&g_f5_x3_ready, __ATOMIC_ACQUIRE) ? 2u : 1u;
@@ -1757,7 +1764,7 @@ static bool f4s_fsr3_block(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, int
                 "outputs [0][0], [0][1] and [0][2])\n",
                 (unsigned long long)seq);
     }
-    const bool made = fsr3_record(cmd, seq, n, 0u);
+    const bool made = fsr3_record(cmd, seq, n, 0u, prime_only);
     f4q_diet_end(cmd, seq);
     return gen == F4S_GEN_FSR3_LIVE && made;
 }

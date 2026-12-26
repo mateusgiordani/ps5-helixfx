@@ -21,7 +21,7 @@ int main(int argc,char** argv) {
     assert(file && fread(&header,1,sizeof header,file)==sizeof header);
     fclose(file);
     const bool large=header.oh==2160;
-    const uint64_t budget=(large?554ull:280ull)<<20;
+    const uint64_t budget=(large?426ull:224ull)<<20;
     const uint64_t keep=80ull<<20;
     assert(hxk::large_pool_ok(budget,budget,budget+keep,keep,false,true));
     assert(!hxk::large_pool_ok(budget,budget-1,budget+keep,keep,false,true));
@@ -30,11 +30,13 @@ int main(int argc,char** argv) {
     assert(!hxk::large_pool_ok(budget,budget,budget+keep,keep,false,false));
     if(large) assert(!hxk::load(m,argv[1],b,320ull<<20,8192));
     assert(!hxk::load(m,argv[1],b,budget,4096));
-    assert(!hxk::load(m,argv[1],b,260ull<<20,8192));
+    assert(!hxk::load(m,argv[1],b,200ull<<20,8192));
     assert(!b.count && !b.uploads);
     assert(hxk::load(m,argv[1],b,budget,8192));
     assert(m.ready && b.count==33 && b.uploads && f4_stream_peak==3619700);
-    assert(hxk::minimum(m.h.layout)==(large?562194184:276448520));
+    assert(hxk::f4_bytes(m.h.layout,true)-hxk::f4_bytes(m.h.layout)==16ull*header.ow*header.oh);
+    assert(((hxk::f4_bytes(m.h.layout,true)+(16ull<<20)+0x1fffffull)&~0x1fffffull)==((large?554ull:280ull)<<20));
+    assert(hxk::minimum(m.h.layout,true)==(large?562194184:276448520));
     assert(((hxk::f4_bytes(m.h.layout)+(16ull<<20)+0x1fffffull)&~0x1fffffull)==budget);
     hxk::Frame f{};
     assert(!hxk::frame(m,f,0,1,0,0));

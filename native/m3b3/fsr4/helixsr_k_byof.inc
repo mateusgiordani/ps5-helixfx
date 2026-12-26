@@ -50,12 +50,12 @@ inline bool spans(Model& m, const uint8_t* p) {
 }
 // Lower bound only. Backend must charge actual device requirements, alignments,
 // ring, pipelines and concurrent allocations independently of this preflight.
-inline uint64_t minimum(const HxkLayout& l) {
+inline uint64_t minimum(const HxkLayout& l, bool rg16=false) {
     return l.win[3]+2*8294400ull+8+16ull*l.ow*l.oh+
-           8ull*l.w84*l.h84+8ull*l.w86*l.h86;
+           (rg16 ? 8ull : 4ull)*l.w84*l.h84+8ull*l.w86*l.h86;
 }
 // F4 also allocates a constant UBO. The generic replay backend does not.
-inline uint64_t f4_bytes(const HxkLayout& l) { return minimum(l)+2048u; }
+inline uint64_t f4_bytes(const HxkLayout& l, bool rg16=false) { return minimum(l,rg16)+2048u; }
 inline bool large_pool_ok(uint64_t need,uint64_t big,uint64_t sum,uint64_t keep,bool fg,bool selected) {
     return selected && !fg && need<=big && keep<=sum && need<=sum-keep;
 }

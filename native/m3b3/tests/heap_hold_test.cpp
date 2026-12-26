@@ -115,9 +115,9 @@ int main()
     CHECK(d == a, "unheld: 1 MiB did not take the freed 1 MiB block");
     void *e = lsfg_malloc(4 * M);
 #if defined(G6_HEAP_KEEP_STACK) && G6_HEAP_KEEP_STACK
-    // the model builds: the 4 MiB get a chunk of 16 MiB, and the stack its own block again
-    CHECK(e && e != first && g_kernel_allocs == 4 && g_kernel_bytes == 64 * M + M + 2 * M + 16 * M,
-          "stack kept: 4 MiB in a new 16 MiB chunk (%d, %zu)", g_kernel_allocs, g_kernel_bytes);
+    // the model builds: the 4 MiB get a chunk of 4 MiB, and the stack its own block again
+    CHECK(e && e != first && g_kernel_allocs == 4 && g_kernel_bytes == 64 * M + M + 2 * M + 4 * M,
+          "stack kept: 4 MiB in a new 4 MiB chunk (%d, %zu)", g_kernel_allocs, g_kernel_bytes);
     void *s3 = lsfg_malloc(stack);
     CHECK(s3 == first && g_kernel_allocs == 4, "stack kept: the stack's block for the stack (%d)", g_kernel_allocs);
 #else

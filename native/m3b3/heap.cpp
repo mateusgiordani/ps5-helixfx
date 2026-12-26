@@ -27,6 +27,7 @@ int32_t sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int
 int32_t sceKernelMapDirectMemory(void **, size_t, int, int, int64_t, size_t);
 int32_t sceKernelMunmap(void *, size_t);
 int32_t sceKernelReleaseDirectMemory(int64_t, size_t);
+int32_t sceKernelAvailableDirectMemorySize(int64_t,int64_t,size_t,int64_t*,size_t*) __attribute__((weak));
 }
 
 /* system allocator, set once by lsfg_heap_init from the shared struct */
@@ -55,7 +56,9 @@ extern "C" void lsfg_heap_init(void *(*m)(size_t), void (*f)(void *), void *(*c)
  * compiles wanted ~2.4 GiB of the 768 MiB cap: after ~24 the chunks were full (later compiles fell
  * back to a pthread-allocated stack), and the frame worker's 8 MiB stack then got NULL from both here
  * and the tight system heap -> "worker: stack 0 ... create -99", return 18, loop never armed. */
-struct chunk { uint8_t *base; size_t size; size_t used; int64_t phys; bool owned; };
+struct chunk { uint8_t *base; size_t size, used; int64_t phys; bool owned, spare, held; };
+static int g_pending_chunks;
+static bool g_reclaiming;
 static chunk g_chunks[LSFG_MAX_CHUNKS];
 static int g_nchunks = 0;
 
@@ -63,7 +66,7 @@ static int g_nchunks = 0;
  * (what it can be reused for) and whether it is free for reuse. A block must ALWAYS be recorded here:
  * free() of an unrecorded pointer goes to the system allocator, which must never see a direct block. */
 #define LSFG_MAX_LARGE 512
-struct large_rec { void *ptr; size_t size; size_t cap; bool freed; };
+struct large_rec { void *ptr; size_t size; size_t cap; bool freed, stack; };
 static large_rec g_large[LSFG_MAX_LARGE];
 static int g_nlarge = 0;
 
@@ -92,9 +95,21 @@ static char *put_u(char *o, unsigned long long v)
 }
 static void heap_write(const char *b, size_t n)
 {
-    const int first = g_heap_notes++ == 0;
+    int ticket = __atomic_load_n(&g_heap_notes, __ATOMIC_RELAXED);
+    do {
+        if (ticket >= 160) return;
+    } while (!__atomic_compare_exchange_n(&g_heap_notes, &ticket, ticket+1, false,
+                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    const bool first = ticket == 0;
     const int fd = open("/data/ps5-framegen-logs/ps5-heap.txt", O_WRONLY | O_CREAT | (first ? O_TRUNC : O_APPEND), 0666);
     if (fd >= 0) {
+        if (first) {
+            char header[128];
+            char *o = put_s(header, "HelixFX 1.3.2 session pid=");
+            o = put_u(o, getpid());
+            o = put_s(o, " offsets relative to heap_write\n");
+            (void)!write(fd, header, o-header);
+        }
         (void)!write(fd, b, n);
         close(fd);
     }
@@ -137,7 +152,7 @@ static void *record_new(void *p, size_t size)
     g_large[g_nlarge].ptr = p;
     g_large[g_nlarge].size = size;
     g_large[g_nlarge].cap = size;
-    g_large[g_nlarge].freed = false;
+    g_large[g_nlarge].freed = g_large[g_nlarge].stack = false;
     g_nlarge++;
     return p;
 }
@@ -186,6 +201,108 @@ static void *direct_take_locked(int i, size_t size, const char *what, const void
     return g_large[i].ptr;
 }
 
+// Bounded stack protection adapted from upstream 6e95586.
+static size_t g_spare_bytes;
+static int g_spare_chunks;
+static size_t da_own_need(size_t size, size_t align)
+{
+    const size_t pad = align > LSFG_PAGE ? align : 0;
+    if (size > SIZE_MAX - pad - (LSFG_HOLD_STEP - 1)) return 0;
+    return (size + pad + LSFG_HOLD_STEP - 1) / LSFG_HOLD_STEP * LSFG_HOLD_STEP;
+}
+static size_t da_spare_locked(size_t own)
+{
+    const size_t need = own < (4u << 20) ? (4u << 20) : own;
+    return g_spare_chunks < 4 && need <= LSFG_HOLD_KEEP - g_spare_bytes ? need : 0;
+}
+extern "C" size_t lsfg_heap_spared(int *chunks)
+{
+    heap_lock();
+    if (chunks) *chunks = g_spare_chunks;
+    size_t bytes = g_spare_bytes;
+    heap_unlock();
+    return bytes;
+}
+extern "C" int lsfg_heap_stack_ready(void)
+{
+    heap_lock();
+    int ready = 0;
+    for (int i=0; i<g_nlarge; ++i)
+        if ((g_large[i].freed && g_large[i].cap >= LSFG_HOLD_KEEP) ||
+            (g_large[i].stack && g_large[i].size == LSFG_HOLD_KEEP)) ready = 1;
+    for (int i=0; i<g_nchunks; ++i)
+        if (g_chunks[i].size - g_chunks[i].used >= LSFG_HOLD_KEEP) ready = 1;
+    heap_unlock();
+    return ready;
+}
+static char *put_x(char *, unsigned long long);
+static char *heap_free_note(char *o)
+{
+    size_t big = 0, sum = 0;
+    int64_t from = 0, end = sceKernelGetDirectMemorySize();
+    if (!sceKernelAvailableDirectMemorySize) return put_s(o, "unknown");
+    for (int i = 0; i < 64 && from < end; ++i) {
+        int64_t at = 0; size_t n = 0;
+        if (sceKernelAvailableDirectMemorySize(from,end,LSFG_PAGE,&at,&n) || at < from || !n ||
+            at >= end || n > (size_t)(end-at)) break;
+        if (n > big) big = n;
+        sum += n;
+        from = at + n;
+    }
+    return put_u(put_s(put_u(o,big),"/"),sum);
+}
+// A failed release retains the physical extent for reclaim, never for suballocation.
+static void heap_credit_locked(const chunk &ch)
+{
+    if (ch.spare) { g_spare_bytes -= ch.size; --g_spare_chunks; }
+    if (ch.held) g_hold_taken -= ch.size;
+}
+
+/* Reserve the record and budget before dropping the lock. No array pointers
+ * or indices survive the kernel calls. Returns with the lock reacquired. */
+static chunk *heap_grow_locked(size_t need, bool spare, bool held, const void *by)
+{
+    chunk pending = {nullptr, need, 0, -1, true, spare, held};
+    ++g_pending_chunks;
+    if (spare) { g_spare_bytes += need; ++g_spare_chunks; }
+    if (held) g_hold_taken += need;
+    ++g_kernel_tries;
+    heap_unlock();
+
+    char note[320], *o = note;
+    const bool log = __atomic_load_n(&g_heap_notes, __ATOMIC_RELAXED) < 160;
+    if (log) {
+        o = put_x(put_s(o,"heap: caller offset="),(uintptr_t)by-(uintptr_t)&heap_write);
+        o = put_u(put_s(o," chunk="),need);
+        o = heap_free_note(put_s(o," largest/sum before="));
+    }
+    const int32_t alloc = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), need,
+                                                        LSFG_PAGE, LSFG_DIRECT_TYPE, &pending.phys);
+    void *addr = nullptr;
+    const int32_t map = alloc ? 0 : sceKernelMapDirectMemory(&addr, need, LSFG_DIRECT_PROT, 0,
+                                                             pending.phys, LSFG_PAGE);
+    if (map) addr = nullptr;
+    const bool retained = !alloc && !addr && sceKernelReleaseDirectMemory(pending.phys, need);
+    if (log) {
+        o = heap_free_note(put_s(o," after="));
+        o = put_s(o, addr ? " OK\n" : retained ? " rollback failed, retained physical extent\n" : " FAILED\n");
+        heap_write(note,o-note);
+    }
+
+    heap_lock();
+    --g_pending_chunks;
+    g_kernel_alloc_rc = alloc;
+    g_kernel_map_rc = map;
+    if (!addr && !retained) {
+        heap_credit_locked(pending);
+        return nullptr;
+    }
+    pending.base = (uint8_t *)addr;
+    if (!addr) pending.used = need;
+    g_chunks[g_nchunks++] = pending;
+    return addr ? &g_chunks[g_nchunks-1] : nullptr;
+}
+
 static void *direct_alloc_locked(size_t size, size_t align, const char *what, const void *by)
 {
     if (size == 0)
@@ -193,7 +310,9 @@ static void *direct_alloc_locked(size_t size, size_t align, const char *what, co
     if (align < sizeof(void *))
         align = sizeof(void *);
     if ((align & (align - 1)) != 0)
-        align = LSFG_PAGE;
+        return nullptr;
+    const size_t own = da_own_need(size, align);
+    if (!own) return nullptr;
     const bool held = __atomic_load_n(&g_hold, __ATOMIC_ACQUIRE) != 0;
     /* 1. a freed block that fits (best fit, so an 8 MiB request leaves a 32 MiB block alone) */
     int best = -1;
@@ -225,12 +344,14 @@ static void *direct_alloc_locked(size_t size, size_t align, const char *what, co
     if (best >= 0)
         return direct_take_locked(best, size, what, by);
     /* 2. new space - only while it can be recorded */
-    if (g_nlarge >= LSFG_MAX_LARGE)
+    if (g_nlarge + g_pending_chunks >= LSFG_MAX_LARGE)
         return kept >= 0 ? direct_take_locked(kept, size, what, by) : nullptr;
     for (int i = 0; i < g_nchunks; i++) {
         /* align the ADDRESS, not the offset: the mapped base is only 16 KiB-aligned, so a 2 MiB
          * request needs base+off aligned (the old code aligned off alone and broke the contract) */
+        if (!g_chunks[i].base) continue;
         size_t off = g_chunks[i].used;
+        if (off > SIZE_MAX - (align - 1)) continue;
         const size_t mis = ((uintptr_t)g_chunks[i].base + off) & (align - 1);
         if (mis)
             off += align - mis;
@@ -240,9 +361,9 @@ static void *direct_alloc_locked(size_t size, size_t align, const char *what, co
             return record_new(p, size);
         }
     }
-    if (g_nchunks >= LSFG_MAX_CHUNKS)
+    if (g_nchunks + g_pending_chunks >= LSFG_MAX_CHUNKS)
         return kept >= 0 ? direct_take_locked(kept, size, what, by) : nullptr;
-    size_t minimum = kept >= 0 ? 16u * 1024u * 1024u : LSFG_CHUNK;
+    size_t minimum = LSFG_CHUNK;
 #if (defined(G6_F4_EXTERNAL) && G6_F4_EXTERNAL) || (defined(G6_HEAP_KEEP_STACK) && G6_HEAP_KEEP_STACK)
     // The comparison run exhausted the startup chunks and retained 61 MiB of
     // one more. Limit the first two expansions after the start (the start is
@@ -252,41 +373,35 @@ static void *direct_alloc_locked(size_t size, size_t align, const char *what, co
         align <= LSFG_PAGE)
         minimum = 16u * 1024u * 1024u;
 #endif
-    size_t need = (size > minimum) ? size : minimum;
+    size_t need = size + (align > LSFG_PAGE ? align : 0);
+    if (need < minimum) need = minimum;
+    if (kept >= 0 && !(need = da_spare_locked(own)))
+        return direct_take_locked(kept, size, what, by);
     if (held) {
         /* the hold: a chunk of the request's own size (whole MiB, with room for its alignment), within the budget */
-        need = size + (align > LSFG_PAGE ? align : 0);
-        need = (need + LSFG_HOLD_STEP - 1) / LSFG_HOLD_STEP * LSFG_HOLD_STEP;
-        if (g_hold_taken + need > g_hold_budget) {
+        need = own;
+        if (g_hold_taken > g_hold_budget || need > g_hold_budget - g_hold_taken) {
             g_hold_refused++;
             if (size > g_hold_refused_max)
                 g_hold_refused_max = size;
             return nullptr;
         }
     }
-    need = (need + LSFG_PAGE - 1) & ~(LSFG_PAGE - 1);
-    int64_t phys = -1;
-    g_kernel_tries++;
-    g_kernel_alloc_rc = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), need, LSFG_PAGE,
-                                                      LSFG_DIRECT_TYPE, &phys);
-    if (g_kernel_alloc_rc != 0)
-        return kept >= 0 ? direct_take_locked(kept, size, what, by) : nullptr;
-    void *addr = nullptr;
-    g_kernel_map_rc = sceKernelMapDirectMemory(&addr, need, LSFG_DIRECT_PROT, 0, phys, LSFG_PAGE);
-    if (g_kernel_map_rc != 0 || !addr)
-        return kept >= 0 ? direct_take_locked(kept, size, what, by) : nullptr;
-    if (held)
-        g_hold_taken += need;
-    chunk *ch = &g_chunks[g_nchunks++];
-    ch->base = (uint8_t *)addr;
-    ch->size = need;
-    ch->used = 0;
-    ch->phys = phys;
-    ch->owned = true;
+    need = (need + LSFG_PAGE - 1) & ~(size_t)(LSFG_PAGE - 1);
+    chunk *ch = heap_grow_locked(need, kept >= 0, held, by);
+    if (!ch) {
+        if (kept >= 0 && !__atomic_load_n(&g_hold, __ATOMIC_ACQUIRE))
+            for (int i = 0; i < g_nlarge; ++i)
+                if (g_large[i].freed && g_large[i].cap >= LSFG_HOLD_KEEP &&
+                    !((uintptr_t)g_large[i].ptr & (align - 1)))
+                    return direct_take_locked(i, size, what, by);
+        return nullptr;
+    }
     size_t off = 0;
     const size_t mis = (uintptr_t)ch->base & (align - 1);
     if (mis)
         off = align - mis;
+    if (off > need || size > need - off) return nullptr;
     void *p = ch->base + off;
     ch->used = off + size;
     return record_new(p, size);
@@ -363,7 +478,7 @@ static void heap_stack_note(void)
     const void *const by = g_stack_taken_by;
     const int chunks = g_stack_taken_chunks, scope = g_stack_taken_scope;
     heap_unlock();
-    if (!due || g_heap_notes >= 160)
+    if (!due || __atomic_load_n(&g_heap_notes, __ATOMIC_RELAXED) >= 160)
         return;
     char b[320];
     char *o = b;
@@ -398,7 +513,7 @@ static void *direct_alloc(size_t size, size_t align, const char *what, const voi
 static volatile unsigned long long g_sys_calls = 0, g_sys_bytes = 0;
 static void heap_small(const char *what, size_t size)
 {
-    if (g_heap_notes >= 160)
+    if (__atomic_load_n(&g_heap_notes, __ATOMIC_RELAXED) >= 160)
         return;
     char b[200];
     char *o = b;
@@ -419,7 +534,7 @@ static void heap_small(const char *what, size_t size)
 static void heap_note(const char *what, size_t size, int sys_tried, const void *sys)
 {
     static int stacks = 0;
-    if (g_heap_notes >= 160 || (size == 32u * 1024u * 1024u && ++stacks > 3))
+    if (__atomic_load_n(&g_heap_notes, __ATOMIC_RELAXED) >= 160 || (size == 32u * 1024u * 1024u && ++stacks > 3))
         return;
     char b[320];
     char *o = b;
@@ -544,39 +659,18 @@ extern "C" void lsfg_heap_stats(int *tries, int *chunks, int32_t *alloc_rc, int3
 extern "C" bool lsfg_heap_probe(void)
 {
     heap_lock();
-    bool ok = g_nchunks > 0;
-    if (!ok && g_nchunks < LSFG_MAX_CHUNKS) {
-        int64_t phys = -1;
-        g_kernel_tries++;
-        g_kernel_alloc_rc = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), LSFG_CHUNK, LSFG_PAGE,
-                                                          LSFG_DIRECT_TYPE, &phys);
-        void *addr = nullptr;
-        if (g_kernel_alloc_rc == 0)
-            g_kernel_map_rc = sceKernelMapDirectMemory(&addr, LSFG_CHUNK, LSFG_DIRECT_PROT, 0, phys, LSFG_PAGE);
-        if (g_kernel_alloc_rc == 0 && g_kernel_map_rc == 0 && addr) {
-            chunk *ch = &g_chunks[g_nchunks++];
-            ch->base = (uint8_t *)addr;
-            ch->size = LSFG_CHUNK;
-            ch->used = 0;
-            ch->phys = phys;
-            ch->owned = true;
-            ok = true;
-        }
-    }
+    bool ok = false;
+    for (int i=0; i<g_nchunks; ++i) ok |= g_chunks[i].base != nullptr;
+    if (!ok && g_nchunks + g_pending_chunks < LSFG_MAX_CHUNKS)
+        ok = heap_grow_locked(LSFG_CHUNK, false, false, __builtin_return_address(0)) != nullptr;
     heap_unlock();
     return ok;
 }
 extern "C" void lsfg_heap_add_chunk(void *base, size_t size)
 {
     heap_lock();
-    if (base && size && g_nchunks < LSFG_MAX_CHUNKS) {
-        chunk *ch = &g_chunks[g_nchunks++];
-        ch->base = (uint8_t *)base;
-        ch->size = size;
-        ch->used = 0;
-        ch->phys = -1;
-        ch->owned = false;
-    }
+    if (base && size && g_nchunks + g_pending_chunks < LSFG_MAX_CHUNKS)
+        g_chunks[g_nchunks++] = {(uint8_t *)base, size, 0, -1, false, false, false};
     heap_unlock();
 }
 
@@ -613,6 +707,7 @@ static bool direct_free(void *p)
     heap_lock();
     const int i = find_direct_locked(p);
     if (i >= 0 && !g_large[i].freed) { /* a second free of the same block stays a no-op */
+        if (g_large[i].size == LSFG_HOLD_KEEP) g_large[i].stack = true;
         g_large[i].freed = true;
         g_live -= g_large[i].size;
     }
@@ -756,52 +851,75 @@ extern "C" void lsfg_heap_arena(void *base, size_t size)
  * compilation or live FG build/teardown; returns bytes reclaimed. */
 extern "C" size_t lsfg_heap_reclaim(void)
 {
-    struct rel_item { void *base; size_t size; int64_t phys; };
-    rel_item rel[LSFG_MAX_CHUNKS];
-    int nrel = 0;
+    size_t freed_bytes = 0;
     heap_lock();
+    if (g_reclaiming) { heap_unlock(); return 0; }
+    g_reclaiming = true;
+    bool unmap_failed = false, release_failed = false;
     for (int i = g_nchunks - 1; i >= 0; i--) {
         chunk *ch = &g_chunks[i];
-        if (!ch->owned || ch->phys < 0 || !ch->base || !ch->size)
-            continue;
-        uint8_t *const lo = ch->base;
-        uint8_t *const hi = ch->base + ch->size;
-        /* Never unmap a chunk holding the small-block compiler arena */
-        if (g_arena_base && g_arena_base >= lo && g_arena_base < hi)
-            continue;
-        bool has_live = false;
-        for (int j = 0; j < g_nlarge; j++) {
-            const uint8_t *const p = (const uint8_t *)g_large[j].ptr;
-            if (p >= lo && p < hi && !g_large[j].freed) {
-                has_live = true;
-                break;
+        if (!ch->owned || ch->phys < 0 || !ch->size) continue;
+        if (ch->base) {
+            uint8_t *const lo = ch->base;
+            uint8_t *const hi = ch->base + ch->size;
+            /* Never unmap a chunk holding the small-block compiler arena */
+            if (g_arena_base && g_arena_base >= lo && g_arena_base < hi)
+                continue;
+            bool has_live = false;
+            for (int j = 0; j < g_nlarge; j++) {
+                const uint8_t *const p = (const uint8_t *)g_large[j].ptr;
+                if (p >= lo && p < hi && !g_large[j].freed) {
+                    has_live = true;
+                    break;
+                }
+            }
+            if (has_live)
+                continue;
+            /* Detach the empty mapping and its free list before unlocking.
+             * Other growers only append while this reclaimer owns the index. */
+            int dst = 0;
+            for (int j = 0; j < g_nlarge; j++) {
+                const uint8_t *const p = (const uint8_t *)g_large[j].ptr;
+                if (p >= lo && p < hi)
+                    continue;
+                if (dst != j)
+                    g_large[dst] = g_large[j];
+                dst++;
+            }
+            g_nlarge = dst;
+            ch->base = nullptr;
+            ch->used = ch->size;
+            const size_t size = ch->size;
+            heap_unlock();
+            const int rc = sceKernelMunmap(lo, size);
+            heap_lock();
+            if (rc) {
+                ch->base = lo;
+                ch->used = 0;
+                unmap_failed = true;
+                continue;
             }
         }
-        if (has_live)
+        const chunk pending = *ch;
+        heap_unlock();
+        const int rc = sceKernelReleaseDirectMemory(pending.phys, pending.size);
+        heap_lock();
+        if (rc) {
+            release_failed = true;
             continue;
-        /* Remove all freed large_rec entries inside this chunk */
-        int dst = 0;
-        for (int j = 0; j < g_nlarge; j++) {
-            const uint8_t *const p = (const uint8_t *)g_large[j].ptr;
-            if (p >= lo && p < hi)
-                continue;
-            if (dst != j)
-                g_large[dst] = g_large[j];
-            dst++;
         }
-        g_nlarge = dst;
-        rel[nrel++] = {ch->base, ch->size, ch->phys};
+        heap_credit_locked(pending);
+        freed_bytes += ch->size;
         for (int k = i; k + 1 < g_nchunks; k++)
             g_chunks[k] = g_chunks[k + 1];
         g_nchunks--;
     }
+    g_reclaiming = false;
     heap_unlock();
-    size_t freed_bytes = 0;
-    for (int i = 0; i < nrel; i++) {
-        (void)sceKernelMunmap(rel[i].base, rel[i].size);
-        (void)sceKernelReleaseDirectMemory(rel[i].phys, rel[i].size);
-        freed_bytes += rel[i].size;
-    }
+    static const char unmap_msg[] = "heap: unmap failed, mapping retained\n";
+    static const char release_msg[] = "heap: release failed, retry on reclaim\n";
+    if (unmap_failed) heap_write(unmap_msg,sizeof(unmap_msg)-1);
+    if (release_failed) heap_write(release_msg,sizeof(release_msg)-1);
     return freed_bytes;
 }
 /* +1 before pipelines are built, -1 after: small blocks come from the arena in between (any thread) */

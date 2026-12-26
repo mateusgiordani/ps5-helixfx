@@ -153,7 +153,7 @@ layout(std430, set = 0, binding = 3) buffer Tags { uint tag[TAGS]; } tags;
  * the ones longer than the render is wide (the sky's marker among them) are only counted, in tags.tag[11] (shared with
  * FSR3's motion prep: one generator runs at a time). The tag map is in mvfg.inc, next to g_fg_tags. */
 const vec2 NO_MOTION = vec2(-10000.0);
-shared uint s_bad, s_long;
+shared uint s_bad, s_long, s_mvc;
 bool bad_float(float x) { return (floatBitsToUint(x) & 0x7f800000u) == 0x7f800000u; } // NaN or Inf
 void main()
 {
@@ -163,6 +163,13 @@ void main()
      * the frame's end the game may have reused the motion image (with the base console's graphics configuration on a
      * Pro it does: what was read here was noise, 2026-12-02). Only the tag's flags are left to do: a menu (STALE),
      * or a camera cut on a frame whose early snapshot did run. */
+    if ((pc.stale & 8192u) != 0u)
+    {
+        /* v1.3.1: ordered pre-clear of this snapshot's MVC_TAG before PASS 0 runs (zero stale counts across skips, never aliases frame A) */
+        if (o.x == 0u && o.y == 0u)
+            tags.tag[MVC_TAG + slot_of(pc.seq + 1u)] = 0u;
+        return;
+    }
     if ((pc.stale & 4u) != 0u)
     {
         if (o.x == 0u && o.y == 0u)
@@ -179,20 +186,38 @@ void main()
     {
         s_bad = 0u;
         s_long = 0u;
+        s_mvc = 0u;
     }
     barrier();
+    const uint slot = slot_of(pc.seq + 1u);
     if (o.x < pc.rw && o.y < pc.rh)
     {
         vec2 mv = texelFetch(motion_tex, ivec2(o), 0).xy;
+        float d = texelFetch(depth_tex, ivec2(o), 0).x;
+        /* v1.3.1 (E2): overwritten motion_tex / depth_tex detector (matches fsr3/fi_mv_prep.comp).
+         * Normal sky uses (-10000,-10000) and NaN in outdoor frames -> never count those as corruption. */
+        const bool is_sky_mv = abs(mv.x + 10000.0) < 1.0 && abs(mv.y + 10000.0) < 1.0;
+        bool mvc = false;
         if (bad_float(mv.x) || bad_float(mv.y))
         {
             mv = NO_MOTION;
             atomicAdd(s_bad, 1u);
         }
+        else if (!is_sky_mv && dot(mv, mv) > 16000000.0)
+        {
+            mv = vec2(0.0);
+            atomicAdd(s_long, 1u);
+            mvc = true;
+        }
         else if (dot(mv, mv) > float(pc.rw) * float(pc.rw))
             atomicAdd(s_long, 1u);
-        const float d = texelFetch(depth_tex, ivec2(o), 0).x;
-        const uint slot = slot_of(pc.seq + 1u);
+        if (bad_float(d) || d < 0.0 || d > 1.0)
+        {
+            d = 0.0;
+            mvc = true;
+        }
+        if (mvc && (o.x & 3u) == 0u && (o.y & 3u) == 0u)
+            atomicAdd(s_mvc, 1u);
         snap.px[slot * RN + o.y * RW + o.x] = uvec2(packHalf2x16(mv), floatBitsToUint(d));
         if (o.x == 0u && o.y == 0u)
             tags.tag[slot] = (pc.seq + 1u) | ((pc.stale & 1u) != 0u ? STALE : ((pc.stale & 2u) != 0u ? CUT : 0u));
@@ -202,6 +227,8 @@ void main()
         atomicAdd(tags.tag[9], s_bad);
     if (gl_LocalInvocationIndex == 0u && s_long != 0u)
         atomicAdd(tags.tag[11], s_long);
+    if (gl_LocalInvocationIndex == 0u && s_mvc != 0u)
+        atomicAdd(tags.tag[MVC_TAG + slot], s_mvc);
 }
 #elif PASS == 1 // ---------------- prep: dilate frame j's motion by nearest depth; clear keys + level 0 ----------------
 layout(std430, set = 0, binding = 0) readonly buffer Snap { uvec2 px[]; } snap;
@@ -232,9 +259,12 @@ void main()
     imageStore(dil, o, vec4(bm, max(bd, 0.0), 1.0));
     const uint i = uint(o.y) * RW + uint(o.x);
     keys.k[i] = 0u;
-    keys.k[RN + i] = 0u;
     imageStore(lvl0a, o, vec4(0.0));
-    imageStore(lvl0b, o, vec4(0.0));
+    if (pc.ntimes != 1u)
+    {
+        keys.k[RN + i] = 0u;
+        imageStore(lvl0b, o, vec4(0.0));
+    }
 }
 #elif PASS == 2 || PASS == 3 // ---------------- scatter: B's texels to their place at time t ----------------
 layout(set = 0, binding = 0, rgba16f) uniform readonly image2D dil;
@@ -436,7 +466,9 @@ void main()
     if (keys.k[pc.half_ * RN + uint(o.y) * RW + uint(o.x)] != 0u)
         return; /* not a hole */
     const uint prev = pc.seq - 1u;
-    if ((tags.tag[slot_of(prev)] & ~CUT) != prev || tags.tag[slot_of(pc.seq)] != pc.seq)
+    const uint mvc_lim = max(16u, (pc.rw * pc.rh) / 14400u);
+    if ((tags.tag[slot_of(prev)] & ~CUT) != prev || tags.tag[slot_of(pc.seq)] != pc.seq ||
+        tags.tag[MVC_TAG + slot_of(pc.seq)] >= mvc_lim || tags.tag[MVC_TAG + slot_of(prev)] >= mvc_lim)
         return; /* no depth for A, or a frame the resolve does not warp */
     const uint base = slot_of(prev) * RN;
     const vec4 v = imageLoad(lvl0, o);
@@ -1198,6 +1230,7 @@ void main()
     const bool map_up = always || (fresh && (hud & HUD_MAP) != 0u);
     const bool map_large = fresh && (hud & HUD_MAP_LARGE) != 0u;
     const bool pan_fix = (pc.stale & 2048u) != 0u; /* v1.3: FGNG pan_fix bits 2+8 */
+    const bool xrules = (pc.stale & 4096u) != 0u;  /* v1.3.1: MOTION-X side-by-side rules (FGNG hold 9 + car depth + lamp guard) */
     const bool compass_up = always || (fresh && (hud & HUD_COMPASS) != 0u);
     /* an element is up with enough still edges in its box, in both directions (pass 7's votes) */
     const bool money_up = element_up(0u, fresh), bars_up = element_up(1u, fresh), popup_up = element_up(2u, fresh),
@@ -1233,11 +1266,36 @@ void main()
         imageStore(outImg, p, texelFetch(frameB, p, 0));
         return;
     }
+    /* v1.3.1 (E2): resolution-scaled overwritten motion_tex/depth_tex guard (0.111% of samples across 720p/1080p/1440p).
+     * Runs strictly after missing-frame B fallback and protects both B (seq) and A (seq-1, when matched). */
+    const uint mvc_lim = max(16u, (pc.rw * pc.rh) / 14400u);
+    if (tags.tag[MVC_TAG + slot_of(pc.seq)] >= mvc_lim ||
+        (tags.tag[slot_of(pc.seq - 1u)] == pc.seq - 1u && tags.tag[MVC_TAG + slot_of(pc.seq - 1u)] >= mvc_lim))
+    {
+        imageStore(outImg, p, pc.t < 0.5 ? texelFetch(frameA, p, 0) : texelFetch(frameB, p, 0));
+        return;
+    }
     const vec2 fsz = vec2(textureSize(frameA, 0));
     const ivec2 r = clamp(ivec2(vec2(p) / pc.s), ivec2(0), ivec2(pc.rw - 1u, pc.rh - 1u));
     vec4 v = imageLoad(lvl0, r);
     bool hole = keys.k[pc.half_ * RN + uint(r.y) * RW + uint(r.x)] == 0u;
     const vec2 c = vec2(p) + 0.5;
+    /* v1.3.1: hoisted 5-tap player-car probe (62 % height) */
+    const uint crow = slot_of(pc.seq) * RN + uint(float(pc.rh) * 0.62) * RW;
+    uint carI = crow + uint(float(pc.rw) * 0.44);
+    float carD = -1.0;
+    for (int j = 0; j < 5; ++j)
+    {
+        const uint i = crow + uint(float(pc.rw) * (0.44 + 0.03 * float(j)));
+        const float d = uintBitsToFloat(snap.px[i].y);
+        if (d > carD)
+        {
+            carD = d;
+            carI = i;
+        }
+    }
+    const vec2 carMc = unpackHalf2x16(snap.px[carI].x) * pc.s;
+    const bool carOk = carD > 0.002 && carD < 0.99 && dot(carMc, carMc) < 4096.0;
     /* fill_fix, ported from FSR3 (#182 by Arctco, fsr3/fi_resolve.comp fill_fix(); on by default since hadobedo's
      * base-ps5-test31 / V0.10 TEST 3). MOTION's vectors here: v (the scatter's field at time t, holes filled), and each
      * frame's own vectors in its snapshot slot - A's (frame j-1) and B's (frame j), render px, x pc.s for 4K.
@@ -1373,8 +1431,11 @@ void main()
         {
             const float dA0 = depth_at(prv, r), dB0 = depth_at(pc.seq, r);
             const float zA0 = metres(dA0), zB0 = metres(dB0);
-            if (mx3(ad3(fetch(frameA, p), fetch(frameB, p))) < (hdr() ? 6.0 : 10.0) &&
-                abs(zA0 - zB0) < 0.08 * min(zA0, zB0) + 0.10)
+            const bool colStill = mx3(ad3(fetch(frameA, p), fetch(frameB, p))) < (hdr() ? 6.0 : 10.0);
+            const bool inCarBox = all(bvec4(p.x >= 960, p.x < 2880, p.y >= 860, p.y < 1960));
+            const bool carShell = all(bvec4(dA0 >= 0.8 * carD, dA0 <= 1.25 * carD, dB0 >= 0.8 * carD, dB0 <= 1.25 * carD));
+            const bool carDepth = all(bvec4(xrules, carOk, inCarBox, carShell));
+            if ((colStill || carDepth) && abs(zA0 - zB0) < 0.08 * min(zA0, zB0) + 0.10)
             {
                 v = vec4(mix(mA0, mB0, pc.t) / pc.s, max(dA0, dB0), 1.0);
                 hole = false;
@@ -1745,21 +1806,7 @@ void main()
     const uint dcue = tags.tag[DRIVE_TAG];
     const bool holdWanted = (pc.hud_mask & 131072u) == 0u &&
                             ((pc.hud_mask & 8388608u) != 0u || (dcue >> 8) != (pc.seq & 0xffffffu) || (dcue & 63u) != 0u);
-    /* r18 rounds 5/6: the player's car - the nearest of the five points the Guard uses (62 % of the height): its depth
-     * and its own vector (round 5: the held shadow follows it; round 6: only near it) */
-    const uint crow = slot_of(pc.seq) * RN + uint(float(pc.rh) * 0.62) * RW;
-    uint carI = crow + uint(float(pc.rw) * 0.44);
-    float carD = -1.0;
-    for (int j = 0; j < 5; ++j)
-    {
-        const uint i = crow + uint(float(pc.rw) * (0.44 + 0.03 * float(j)));
-        const float d = uintBitsToFloat(snap.px[i].y);
-        if (d > carD)
-        {
-            carD = d;
-            carI = i;
-        }
-    }
+    /* carD / carI / carOk hoisted above fillFix (v1.3.1) */
 #if MVFG_R17_TEMPORAL
     /* r18 (bumper-holes, 2026-12-05): the same test where only ONE sample is visible - its lone sample against the
      * pixel itself in both real frames. The case: the chase camera's car and its shadow stay put on the screen while
@@ -1782,6 +1829,9 @@ void main()
      * (its rounded outline, under the panel's own rim) and the top 300 rows; the UI masks / alpha mark hold the UI
      * after it anyway. /data/ps5-fg-nominimapring (bit 27) puts nearhud's corner back. */
     const bool hudNearH = (pc.hud_mask & 134217728u) != 0u ? nearhudBox : (p.y < 300 || on_minimap_ex(c, 40.0, map_large));
+    // Round 6 can run without round 2 (small or invisible original motion).
+    bool haveMean = false;
+    vec4 bA = vec4(0.0), bB = vec4(0.0);
     if ((r17on || r18on || (holdOn && visA && visB)) && !hudBoth && !rejA && !rejB && !hudNearH && length(m) > 2.0)
     {
         const vec4 pa = fetch(frameA, p), pb = fetch(frameB, p);
@@ -1799,7 +1849,8 @@ void main()
         /* r18 round 5 (bumper-holes r5): r18's own tests without r17's allowance for fast pans (relax, up to 30) - a
          * shadow is as dark at any speed, and at speed the allowance let the soft outer part of the shadow through as
          * lit road (a light halo along its outline). r17 keeps it. */
-        tReject = (r17on || r18on) && err > (r17on ? tol : min(71.0, max(25.0, 0.75 * still))) && err > still && still < 24.0;
+        const bool loneX = all(bvec4(xrules, r18on, err > 2.0 * still, still < 48.0)) && err > 25.0;
+        tReject = ((r17on || r18on) && err > (r17on ? tol : min(71.0, max(25.0, 0.75 * still))) && err > still && still < 24.0) || loneX;
         /* r18 round 2 (bumper-holes r2, console A/B of r1: a speckled rim along the shadow's outer edge). Over textured
          * road (gravel) the road's grain runs under the shadow, so the pixel itself is not still (over 24) although the
          * shadow is: the outer, lighter part of the shadow came out as lit road with dark blobs. The same test once more
@@ -1815,7 +1866,8 @@ void main()
         {
             /* (8-bit buffers only: the hardware's filtered reads; with 10-bit ones each would be four unpacked texels,
              * about 4000 words more in a pass at the size the console's compiler takes) */
-            vec4 bA = vec4(0.0), bB = vec4(0.0), bqA = vec4(0.0), bqB = vec4(0.0);
+            haveMean = true;
+            vec4 bqA = vec4(0.0), bqB = vec4(0.0);
             for (int k = 0; k < 4; ++k)
             {
                 const vec2 d = vec2((k & 1) != 0 ? 8.0 : -8.0, (k & 2) != 0 ? 8.0 : -8.0);
@@ -1827,7 +1879,8 @@ void main()
             const vec4 bL = visA ? bqA : bqB;
             const float sb = 63.75 * mx3(ad3(bA, bB)); /* (0..1 reads: x 255 / 4) */
             const float eb = visA && visB ? mx3(ad3(bqA, bqB)) : min(mx3(ad3(bL, bA)), mx3(ad3(bL, bB)));
-            tReject = 63.75 * eb > min(71.0, max(16.0, 0.75 * sb)) && sb < 24.0; /* round 5: no allowance; means: 16 */
+            const bool loneMeanX = all(bvec4(xrules, r18on, 63.75 * eb > 2.0 * sb, sb < 48.0)) && 63.75 * eb > 16.0;
+            tReject = (63.75 * eb > min(71.0, max(16.0, 0.75 * sb)) && sb < 24.0) || loneMeanX; /* round 5 + FGNG hold bit 8 */
         }
     }
     /* r18 round 6 (bumper-holes r6, owner on r5: "only like flickering"): the tests above use the samples at this
@@ -1840,14 +1893,19 @@ void main()
     {
         const uint ri = slot_of(pc.seq) * RN + uint(r.y) * RW + uint(r.x);
         const vec2 m5 = unpackHalf2x16(snap.px[ri].x) * pc.s;
-        if (uintBitsToFloat(snap.px[ri].y) >= 0.5 * carD && dot(m5, m5) > 4.0 && dot(m5, m5) < 1e6)
+        const vec2 p6a = c + 0.5 * m5, p6b = c - 0.5 * m5;
+        const bool in6 = !xrules || (all(greaterThanEqual(min(p6a, p6b), vec2(9.0))) && all(lessThan(max(p6a, p6b), fsz - 9.0)));
+        if (uintBitsToFloat(snap.px[ri].y) >= 0.5 * carD && dot(m5, m5) > 4.0 && dot(m5, m5) < 1e6 && in6)
         {
-            vec4 bA = vec4(0.0), bB = vec4(0.0), bqA = vec4(0.0), bqB = vec4(0.0);
+            vec4 bqA = vec4(0.0), bqB = vec4(0.0);
             for (int k = 0; k < 4; ++k)
             {
                 const vec2 d = vec2((k & 1) != 0 ? 8.0 : -8.0, (k & 2) != 0 ? 8.0 : -8.0);
-                bA += textureLod(frameA, (c + d) / fsz, 0.0);
-                bB += textureLod(frameB, (c + d) / fsz, 0.0);
+                if (!haveMean)
+                {
+                    bA += textureLod(frameA, (c + d) / fsz, 0.0);
+                    bB += textureLod(frameB, (c + d) / fsz, 0.0);
+                }
                 bqA += textureLod(frameA, (c + 0.5 * m5 + d) / fsz, 0.0);
                 bqB += textureLod(frameB, (c - 0.5 * m5 + d) / fsz, 0.0);
             }
@@ -1875,15 +1933,15 @@ void main()
      * five points across the screen at 62 % of its height). Drifting, the car moves up to ~17 px a frame on the screen
      * and the held shadow lagged by a third of it. */
     if (tHeld && !hudBoth)
-        { o = mix(a0, b0, pc.t); rule = 2u; } /* round 6 below: the crossfade (here unshifted: 10-bit buffers, or no sane vector) */
+        { o = (xrules && hdr()) ? nr : mix(a0, b0, pc.t); rule = 2u; } /* v1.3.1: MOTION-X HDR uses nr to avoid unshifted 50/50 double image; standard MOTION stays control */
     if (tHeld && !hudBoth && !hdr()) /* (8-bit buffers: the hardware's filtered read, as round 2) */
     {
-        const vec2 mc = unpackHalf2x16(snap.px[carI].x) * pc.s;
+        const vec2 mc = carMc;
         /* round 6 (bumper-holes r6, owner on r5: "only like flickering"): the held value is A and B where the car puts
          * them, crossfaded by t, not the nearer frame alone. The shown sequence was A, A, B, B in the held shadow (the
          * road's grain under it jumping once in the middle, with whatever was warped beside it); now A, 2/3 A + 1/3 B,
          * 1/3 A + 2/3 B, B. */
-        if (dot(mc, mc) < 4096.0) /* (a sane vector: not the sky's marker) */
+        if ((!xrules || carOk) && dot(mc, mc) < 4096.0) /* (MOTION-X requires carOk; standard MOTION stays control) */
             { o = 255.0 * mix(textureLod(frameA, (c + pc.t * mc) / fsz, 0.0), textureLod(frameB, (c - (1.0 - pc.t) * mc) / fsz, 0.0), pc.t); rule = 3u; }
     }
     const vec3 dd = ad3(a0, b0);
@@ -2028,7 +2086,11 @@ void main()
              * sets, the first generated frame's choices): too-dark pixels around the car -34 %, the error under the
              * bumper 4.44 -> 4.05, its pixels off by more than 40 1.30 -> 0.90 %; the older driving sets 5.69 -> 5.65.
              * Part of r18's switch (noshadowhold). */
-            if (holdOn) /* round 4: whatever the pixel itself does (the 48 of round 3 still left specks) */
+            const float hiL = max(mx3(cA.rgb), mx3(cB.rgb)), loL = min(mx3(cA.rgb), mx3(cB.rgb));
+            const bool redLamp = max(cA.r - cA.g, cB.r - cB.g) > (hdr() ? 45.0 : 65.0) && max(cA.r, cB.r) > (hdr() ? 140.0 : 170.0);
+            const bool peakLamp = hiL > (hdr() ? 225.0 : 235.0) && loL < 180.0;
+            const bool isLamp = xrules && (redLamp || peakLamp);
+            if (holdOn && !isLamp) /* round 4 + v1.3.1 MOTION-X localized emissive lamp protection */
                 { o = mx3(ad3(cA, nr)) <= mx3(ad3(cB, nr)) ? cA : cB; rule = 8u; }
         }
     }

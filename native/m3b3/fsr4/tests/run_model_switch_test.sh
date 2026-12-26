@@ -12,6 +12,9 @@ tick && /f4_key K;/ {on=0}
 tick && /^    int want = -1;/ {on=1}
 tick && /^}/ {exit}
 on' > "$t/select.inc"
+sed -n '/^struct f4_retry/,/^static f4_retry f4_wait/p; /^static bool f4_later_label(/,/^}/p; /^static bool f4_retired(/,/^}/p' "$here/../fsr4_f4.inc" > "$t/retire.inc"
+sed -n '/^static bool f4_taa_warming(/,/^}/p; /^static void f4q_reset_hold(/,/^}/p; /^static uint64_t f4_selected_bytes(/,/^}/p' "$here/../fsr4_f4.inc" > "$t/policy.inc"
+sed -n '/^static volatile bool g_es_live_block/,/^static void es_live_resume/{ /^static void es_live_resume/!p; }' "$here/../../mvfg.inc" > "$t/es.inc"
 grep -q F4P_DRAINING "$t/select.inc"
 tr -d '\r' < "$here/../fsr4_f4.inc" | awk '
 /^static bool f4_load_note\(int family,.*\)$/ {on=1}

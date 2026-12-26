@@ -414,7 +414,7 @@ struct mp_key
 };
 static const mp_key MP_KEYS[] = {
     {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off", "lock60-fg"}},
-    {"generator", IT_GEN, {"motion", "lsfg", "fsr3", nullptr, nullptr, nullptr}},
+    {"generator", IT_GEN, {"motion", "lsfg", "fsr3", "motion-x", nullptr, nullptr}},
     {"sharpness", IT_RCAS, {"off", "low", "med", "high", nullptr, nullptr}},
     {"color", IT_COLOR, {"off", "subtle", "vivid", "cinema", nullptr, nullptr}},
     {"blur", IT_BLUR, {"on", "off", nullptr, nullptr, nullptr, nullptr}},
@@ -1018,12 +1018,16 @@ static void mgg_write_pending(void)
 #if G6_FSR4_F4
 /* F6g: what the Frame gen row shows while ON - the status line's gens (fsr4_f4.inc) + 1; 0 with none generated now.
  * It changes on its own (DYNAMIC, the Mode's hold): the worker's menu poll redraws the rows when it does.
- * 5: MOTION / FSR3 refuse this render (above FG_RW x FG_RH, mvfg.inc fg_render_size): ON: NEEDS 1080P. LSFG is not
+ * 5: MOTION / FSR3 refuse this render (above FG_RW x FG_RH, mvfg.inc fg_render_size): SET RENDER 1080P. LSFG is not
  * held by the render size, so never with the Generator row at LSFG */
+static volatile bool g_f4fg_live_fail = false;
+static volatile bool g_f4fg_retrying = false;
+static volatile bool g_f4fg_low_memory = false;
 static int menu_f4fg_mult(void)
 {
     if (!__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
-        return 0;
+        return __atomic_load_n(&g_f4fg_live_fail, __ATOMIC_ACQUIRE) ? 7 :
+            __atomic_load_n(&g_f4fg_retrying, __ATOMIC_ACQUIRE) ? 6 : 0;
     const uint32_t c = f5_gens_cap(), cap = c > 1u ? c : 1u, g = __atomic_load_n(&g_gens, __ATOMIC_RELAXED);
     const uint32_t gn = g > cap ? cap : g;
     if (gn >= 1u && g_fg_size_blocked && g_ival[IT_GEN] != GEN_LSFG)
@@ -1442,13 +1446,16 @@ static void menu_read_values(void)
 {
     g_ival[IT_MODE] = menu_mode_from_switches();
 #if G6_FSR3
-    g_ival[IT_GEN] = flag_on("fsr3") ? GEN_FSR3 : flag_on("lsfg") ? GEN_LSFG : GEN_MOTION;
+    g_ival[IT_GEN] = flag_on("fsr3") ? GEN_FSR3
+                     : flag_on("lsfg") ? GEN_LSFG
+                     : (flag_on("xrs") && !flag_on("noxrs")) ? GEN_XRS
+                     : GEN_MOTION;
 #else
     g_ival[IT_GEN] = flag_on("lsfg") ? GEN_LSFG : GEN_MOTION; /* MOTION unless /data/ps5-fg-lsfg (mvfg.inc) */
 #endif
 #if G6_FSR4_F4 && G6_FSR3
-    /* v1.2.1: MOTION only runs in LOCK 60 FG mode; outside it, default to FSR3 instead of MOTION */
-    if (g_ival[IT_MODE] != MODE_LOCK60_FG && g_ival[IT_GEN] == GEN_MOTION)
+    /* v1.2.1/v1.3.1: MOTION & MOTION-X only run in LOCK 60 FG mode; outside it, default to FSR3 */
+    if (g_ival[IT_MODE] != MODE_LOCK60_FG && md_is_motion_family(g_ival[IT_GEN]))
         g_ival[IT_GEN] = GEN_FSR3;
 #endif
     g_ival[IT_RCAS] = flag_on("rcas-high") ? 3 : flag_on("rcas-med") ? 2 : flag_on("rcas-low") ? 1 : 0;
@@ -1532,7 +1539,7 @@ static void menu_read_values(void)
     g_ival[IT_F4JIT] = flag_on("fsr4-jit-game") ? 1 : flag_on("fsr4-jit-x") ? 2 : flag_on("fsr4-jit-y") ? 3 : 0;
     /* F4e: smooth unless a switch is there; i6: the first of step / f7c / hold, as f4_poll reads them */
     g_ival[IT_F4EXP] = flag_on("fsr4-exp-step") ? 1 : flag_on("fsr4-exp-f7c") ? 2 : flag_on("fsr4-exp-hold") ? 3 : 0;
-    g_ival[IT_F4TAA] = flag_on("fsr4-skip-taa") ? 1 : 0; /* F4f: the game's TAA runs unless the switch is there */
+    g_ival[IT_F4TAA] = flag_on("fsr4-run-taa") ? 0 : 1;
 #endif
     g_out_pick = flag_on("output-4k") ? OUT_4K : OUT_1440;
     g_render_size = flag_on("render-720") ? 2 : flag_on("render-1080") ? 1 : 0; /* MD_RENDER_VALS */
@@ -1578,6 +1585,8 @@ static void menu_write_switches(void)
             if (g_ival[IT_MODE] == MODE_UNLOCKED || g_ival[IT_MODE] == MODE_OFF)
             {
                 g_ival[IT_MODE] = g_hz_offered ? MODE_60_120 : MODE_30_60;
+                if (md_is_motion_family(g_ival[IT_GEN]))
+                    g_ival[IT_GEN] = GEN_FSR3;
                 g_menu_change++;
             }
         }
@@ -1600,10 +1609,11 @@ static void menu_write_switches(void)
     const int gen = g_ival[IT_GEN];
 #if G6_FSR3
     flag_set("fsr3", gen == GEN_FSR3);
+    flag_set("xrs", gen == GEN_XRS);
     flag_set("hybrid", false); /* the hybrid is gone (2026-12-03): an old switch is cleared */
 #endif
     flag_set("lsfg", gen == GEN_LSFG);
-    flag_set("mvfg", gen == GEN_MOTION); /* the old opt-in flag, kept in step for older builds */
+    flag_set("mvfg", md_is_motion_family(gen)); /* MOTION and MOTION-X share the mvfg backend */
     flag_set("rcas-low", g_ival[IT_RCAS] == 1);
     flag_set("rcas-med", g_ival[IT_RCAS] == 2);
     flag_set("rcas-high", g_ival[IT_RCAS] == 3);
@@ -1753,7 +1763,8 @@ static void menu_write_switches(void)
         flag_set("fsr4-exp-step", g_ival[IT_F4EXP] == 1); /* F4e test: read twice a second (f4_poll) */
         flag_set("fsr4-exp-f7c", g_ival[IT_F4EXP] == 2);  /* i6 */
         flag_set("fsr4-exp-hold", g_ival[IT_F4EXP] == 3); /* i6 */
-        flag_set("fsr4-skip-taa", g_ival[IT_F4TAA] == 1); /* F4f test: read twice a second (f4_poll) */
+        flag_set("fsr4-run-taa", g_ival[IT_F4TAA] == 0);
+        flag_set("fsr4-skip-taa", false);
 #endif
     }
     menu_render_write(); /* live: upscale_live.inc asks for the game's reset */
@@ -2126,6 +2137,8 @@ static void menu_input(uint32_t b, uint64_t now)
         next = md_f4_gen_next_for_mode(cur, d, n, f4t_offered(), allow_motion);
 #endif
         g_ival[IT_F4FG] = md_f4fg_for_gen(g_ival[IT_F4FG], next, g_f4fg_last_on); /* all4: FSR3 / LSFG need it ON */
+        if (md_is_motion_family(next) && g_ival[IT_FGMULT] > 1)
+            g_ival[IT_FGMULT] = 1; /* clear stale X3/X4 pin when selecting MOTION / MOTION-X */
     }
 #endif
 #if G6_FSR4_F4
@@ -2141,17 +2154,17 @@ static void menu_input(uint32_t b, uint64_t now)
     else
         g_ival[id] = next;
 #if G6_FSR4_F4
-    /* v1.2.1: MOTION runs exclusively in LOCK 60 FG (x2); leaving LOCK 60 FG or picking x3/x4 auto-switches to FSR3. */
+    /* v1.2.1/v1.3.1: MOTION & MOTION-X run exclusively in LOCK 60 FG (x2); leaving LOCK 60 FG or picking x3/x4 auto-switches to FSR3. */
     if (id == IT_MODE)
     {
         if (next == MODE_LOCK60_FG)
         {
-            g_ival[IT_GEN] = GEN_MOTION;
+            // Preserve the selected generator, including LSFG and FSR3.
             g_ival[IT_FGMULT] = 1; /* X2 */
             if (g_ival[IT_F4FG] < 1)
                 g_ival[IT_F4FG] = md_f4fg_press(0, g_f4fg_last_on);
         }
-        else if (g_ival[IT_GEN] == GEN_MOTION)
+        else if (md_is_motion_family(g_ival[IT_GEN]))
         {
             g_ival[IT_GEN] = GEN_FSR3;
         }
@@ -2160,17 +2173,17 @@ static void menu_input(uint32_t b, uint64_t now)
     {
         if (g_ival[IT_MODE] == MODE_LOCK60_FG)
         {
-            g_ival[IT_GEN] = GEN_MOTION;
-            g_ival[IT_FGMULT] = 1; /* X2 */
+            if (md_is_motion_family(g_ival[IT_GEN]))
+                g_ival[IT_FGMULT] = 1; /* X2 */
             if (g_ival[IT_F4FG] < 1)
                 g_ival[IT_F4FG] = md_f4fg_press(0, g_f4fg_last_on);
         }
-        else if (g_ival[IT_GEN] == GEN_MOTION)
+        else if (md_is_motion_family(g_ival[IT_GEN]))
         {
             g_ival[IT_GEN] = GEN_FSR3;
         }
     }
-    else if (id == IT_FGMULT && (next == 2 || next == 3) && g_ival[IT_GEN] == GEN_MOTION)
+    else if (id == IT_FGMULT && (next == 2 || next == 3) && md_is_motion_family(g_ival[IT_GEN]))
     {
         g_ival[IT_GEN] = GEN_FSR3;
         if (g_ival[IT_MODE] == MODE_LOCK60_FG)
@@ -2190,7 +2203,13 @@ static void menu_input(uint32_t b, uint64_t now)
     if (id == IT_RENDER && g_render_top_shown >= 0) /* the size picked, from the row as it was shown */
         g_render_size = g_render_top_shown + next < 3 ? g_render_top_shown + next : 2;
     else if (id == IT_OUTPUT)
+    {
         g_out_pick = next == OUT_4K ? OUT_4K : OUT_1440;
+#if G6_FSR4_F4 && G6_FSR4_FG
+        if (g_out_pick == OUT_4K && g_ival[IT_F4FG] && g_render_size == 0)
+            g_render_size = 1;
+#endif
+    }
     g_menu_values++;
     g_menu_pick_t = now; /* the menu stays open through the gap this pick may cause (menu_gap_kept) */
     menu_refresh();
@@ -2604,9 +2623,17 @@ static bool menu_bar_f4_get(menu_bar_f4 &v)
 }
 static void menu_bar_fill(md_stats_view &v)
 {
+    static uint64_t low_since, sample;
     menu_bar_f4 b;
     if (menu_bar_f4_get(b))
     {
+        if (g_ival[IT_MODE] != MODE_LOCK60_FG || !b.real_x100 || b.real_x100 >= 2950 ||
+            (sample && TSC_NS(sample, b.t) > 3000000000ull))
+            low_since = 0;
+        else if (!low_since)
+            low_since = b.t;
+        sample = b.t;
+        v.low_lock = low_since && TSC_NS(low_since, sample) >= 5000000000ull;
         v.f4 = true;
         v.real_x100 = b.real_x100, v.frame_x100 = b.total_x100, v.fg_on = b.fg;
         v.ups = b.ups, v.ul = b.ul;

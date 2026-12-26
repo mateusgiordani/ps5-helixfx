@@ -1282,7 +1282,7 @@ static void test_f6f_mult(void)
 #if G6_FSR4_F4
             cases++;
             const md_item &g = r[0], &m = r[1];
-            CHECK(g.nvals == 3 && g.greyed == !fg, "fg %d, gen %d: Generator three values, greyed without Frame gen", fg, gen);
+            CHECK(g.nvals == GEN_COUNT && g.greyed == !fg, "fg %d, gen %d: Generator values, greyed without Frame gen", fg, gen);
             CHECK(g.help == (!fg ? MD_GEN_F4_OFF_HELP : gen == GEN_FSR3 ? MD_GEN_F4_FSR3_HELP[F4S_MS_WAIT] : MD_GEN_F4_MOTION_HELP),
                   "fg %d, gen %d: Generator help", fg, gen);
             if (m.nvals > 0)
@@ -1310,9 +1310,10 @@ static void test_f6f_mult(void)
  * now (ON X2 / X3 / X4, or ON with no generated frames now); a press turns it OFF, or ON at the layout it had */
 static void test_f6g_frame_gen(void)
 {
-    static const char *const WANT[6] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "ON: NEEDS 1080P"};
-    const float wm = md_text_w(MF_PILL, "UNLOCK FG 120HZ", 2.f);
-    for (int k = 0; k < 6; k++)
+    static const char *const WANT[8] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED", "NOT ENOUGH MEMORY"};
+    // The selected pill includes 106 px for the knob and padding.
+    const float wm = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Frame gen", 0.f);
+    for (int k = 0; k < 8; k++)
         CHECK(MD_F4FG_ON_NAMES[k] && strcmp(MD_F4FG_ON_NAMES[k], WANT[k]) == 0 &&
                   md_text_w(MF_PILL, MD_F4FG_ON_NAMES[k], 2.f) < wm,
               "Frame gen's live name %d: \"%s\"", k, MD_F4FG_ON_NAMES[k]);
@@ -1344,7 +1345,7 @@ static void test_f6g_frame_gen(void)
     CHECK(rows_seen == 0, "no Frame gen row outside FSR4 builds (%d)", rows_seen);
 #endif
     /* fgsize (FW 10.01 report, 12-17): MOTION / FSR3 refuse a render above 1080P (menu.inc menu_f4fg_mult 5) - every ON
-     * value reads ON: NEEDS 1080P and its help says what to change: [0] the Render row, [1] the Upscaler first (Render
+     * value reads SET RENDER 1080P and its help says what to change: [0] the Render row, [1] the Upscaler first (Render
      * greyed), [2] the Launch resolution (no Render row). OFF (picked for the next launch) keeps its own help */
     int size_seen = 0;
     for (int rs = 0; rs < 3; rs++)
@@ -2956,6 +2957,40 @@ static void test_f4t_menu(void)
           "offered: from OTHER, an end");
     CHECK(md_f4_gen_next(GEN_MOTION, 1, 2, true) == GEN_LSFG && md_f4_gen_next(GEN_LSFG, 1, 2, true) == GEN_MOTION,
           "offered, no FSR3: MOTION <-> LSFG");
+    /* v1.3.1: GEN_XRS (MOTION-X) side-by-side stepping inside LOCK 60 FG and gated out outside it */
+    CHECK(md_f4_gen_next(GEN_MOTION, 1, GEN_COUNT, false) == GEN_XRS &&
+              md_f4_gen_next(GEN_XRS, 1, GEN_COUNT, false) == GEN_FSR3 &&
+              md_f4_gen_next(GEN_FSR3, 1, GEN_COUNT, false) == GEN_MOTION,
+          "v1.3.1: MOTION -> MOTION-X -> FSR3 -> MOTION");
+    CHECK(md_f4_gen_next(GEN_MOTION, 1, GEN_COUNT, true) == GEN_XRS &&
+              md_f4_gen_next(GEN_XRS, 1, GEN_COUNT, true) == GEN_FSR3 &&
+              md_f4_gen_next(GEN_FSR3, 1, GEN_COUNT, true) == GEN_LSFG &&
+              md_f4_gen_next(GEN_LSFG, 1, GEN_COUNT, true) == GEN_MOTION,
+          "v1.3.1 offered: MOTION -> MOTION-X -> FSR3 -> LSFG -> MOTION");
+    CHECK(md_f4_gen_next_for_mode(GEN_XRS, 1, GEN_COUNT, false, false) == GEN_FSR3 &&
+              md_f4_gen_next_for_mode(GEN_FSR3, 1, GEN_COUNT, true, false) == GEN_LSFG &&
+              md_f4_gen_next_for_mode(GEN_LSFG, 1, GEN_COUNT, true, false) == GEN_FSR3,
+          "v1.3.1: MOTION & MOTION-X gated out outside LOCK 60 FG");
+    check_help(MD_GEN_HELP[GEN_XRS], "Generator MOTION-X (non-F4)");
+#if G6_FSR4_F4
+    check_help(MD_GEN_F4_XRS_HELP, "Generator MOTION-X (F4)");
+    check_help(MD_GEN_F4_MOTION_HELP, "Generator MOTION (F4)");
+    check_help(MD_GEN_F4_LSFG_HELP, "Generator LSFG (F4)");
+    check_help(MD_GEN_NONE_HELP[GEN_XRS], "no frame gen, pick MOTION-X");
+    check_help(MD_GEN_NEXT_HELP[GEN_XRS][GEN_FSR3], "pick MOTION-X, run FSR3");
+    check_help(MD_GEN_NEXT_HELP[GEN_XRS][GEN_LSFG], "pick MOTION-X, run LSFG");
+    check_help(MD_GEN_NEXT_HELP[GEN_FSR3][GEN_XRS], "pick FSR3, run MOTION-X");
+    check_help(MD_GEN_NEXT_HELP[GEN_LSFG][GEN_XRS], "pick LSFG, run MOTION-X");
+    {
+        md_item rx[3];
+        gen_rows(true, GEN_XRS, F4S_MS_LIVE, rx, -1, GEN_MOTION);
+        CHECK(!rx[0].greyed && rx[0].help == MD_GEN_F4_XRS_HELP, "v1.3.1: MOTION-X live on MOTION session");
+        gen_rows(true, GEN_MOTION, F4S_MS_LIVE, rx, -1, GEN_XRS);
+        CHECK(!rx[0].greyed && rx[0].help == MD_GEN_F4_MOTION_HELP, "v1.3.1: MOTION live on MOTION-X session");
+        gen_rows(true, GEN_XRS, F4S_MS_LIVE, rx, -1, GEN_FSR3);
+        CHECK(!rx[0].greyed && rx[0].help == MD_GEN_NEXT_HELP[GEN_XRS][GEN_FSR3], "v1.3.1: MOTION-X next launch on FSR3");
+    }
+#endif
     CHECK(cases == 20, "%d cases", cases);
 #if G6_FSR4_F4 && G6_FSR4_LSFG
     static_assert((int)MD_F4T_MS_4K == (int)F4S_MS_COUNT && (int)MD_F4T_MS_COUNT == (int)F4S_MS_COUNT + 2, "LSFG's states after FSR3's");
@@ -2975,7 +3010,7 @@ static void test_f4t_menu(void)
                                : st < 0           ? MD_GEN_F4_LSFG_HELP
                                                   : MD_GEN_F4T_HELP[st];
             CHECK(r[0].help == want, "f4t_gen %d, gen %d: the Generator row's help", st, gen);
-            CHECK(r[0].nvals == 3 && !r[0].greyed, "f4t_gen %d, gen %d: three values, open", st, gen);
+            CHECK(r[0].nvals == GEN_COUNT && !r[0].greyed, "f4t_gen %d, gen %d: values, open", st, gen);
             if (r[1].nvals > 0 && gen == GEN_LSFG)
                 CHECK(r[1].greyed && r[1].help == MD_FGMULT_X2_HELP, "f4t_gen %d: Multiplier X2 on LSFG", st);
         }
@@ -2991,25 +3026,26 @@ static void test_f4w_menu(void)
 {
 #if G6_FSR4_F4
     int cases = 0;
-    for (int pick = GEN_MOTION; pick <= GEN_FSR3; pick++)
+    for (int pick = GEN_MOTION; pick < GEN_COUNT; pick++)
     {
         char w[64];
         snprintf(w, sizeof(w), "no frame gen, pick %d", pick);
         check_help(MD_GEN_NONE_HELP[pick], w);
-        for (int run = GEN_MOTION; run <= GEN_FSR3; run++)
+        for (int run = GEN_MOTION; run < GEN_COUNT; run++)
         {
-            if (pick != run)
+            const bool same_live = pick == run || (md_is_motion_family(pick) && md_is_motion_family(run));
+            if (!same_live)
             {
                 snprintf(w, sizeof(w), "pick %d, run %d", pick, run);
                 check_help(MD_GEN_NEXT_HELP[pick][run], w);
             }
             else
-                CHECK(MD_GEN_NEXT_HELP[pick][run] == nullptr, "the diagonal is never shown");
+                CHECK(MD_GEN_NEXT_HELP[pick][run] == nullptr, "live pair has no next-launch help");
             md_item r[3], t[3];
             gen_rows(true, pick, F4S_MS_LIVE, r, -1, run);
             gen_rows(true, pick, F4S_MS_LIVE, t); /* today's: no one-generator rule */
-            CHECK(r[0].nvals == 3 && !r[0].greyed, "pick %d, run %d: three values, open", pick, run);
-            CHECK(r[0].help == (pick == run ? t[0].help : MD_GEN_NEXT_HELP[pick][run]), "pick %d, run %d: the help", pick,
+            CHECK(r[0].nvals == GEN_COUNT && !r[0].greyed, "pick %d, run %d: values, open", pick, run);
+            CHECK(r[0].help == (same_live ? t[0].help : MD_GEN_NEXT_HELP[pick][run]), "pick %d, run %d: the help", pick,
                   run);
             /* the Multiplier row: greyed at X2 unless FSR3 runs */
             if (r[1].nvals > 0)
@@ -3054,7 +3090,7 @@ static void test_f4w_menu(void)
     }
 #endif
     /* none this session: the Frame gen row ON - open, the next launch; OFF - greyed, as before */
-    for (int pick = GEN_MOTION; pick <= GEN_FSR3; pick++)
+    for (int pick = GEN_MOTION; pick < GEN_COUNT; pick++)
     {
         md_item r[3];
         gen_rows(false, pick, F4S_MS_NONE, r, -1, -1, 1);
@@ -3066,7 +3102,8 @@ static void test_f4w_menu(void)
         CHECK(r[0].greyed && r[0].help == MD_GEN_F4_OFF_HELP, "none, Frame gen OFF, pick %d: greyed as before", pick);
         cases += 2;
     }
-    CHECK(cases == 9 + F4S_MS_COUNT + (G6_FSR4_LSFG ? MD_F4T_MS_COUNT : 0) + 6, "%d cases", cases);
+    CHECK(cases == GEN_COUNT * GEN_COUNT + F4S_MS_COUNT + (G6_FSR4_LSFG ? MD_F4T_MS_COUNT : 0) + 2 * GEN_COUNT,
+          "%d cases", cases);
 #endif
     build_main();
 }

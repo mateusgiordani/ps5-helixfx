@@ -92,6 +92,40 @@ export G6_HELIXSR_BYOF_ONLY=0 G6_F4_EXTERNAL=1 VK=/tmp/tree/driver/prebuilt
 if [ "${G6_HELIXSR_K_BYOF:-0}" = 1 ]; then
     [ "$width" = default ] || exit 2
     export F4_CACHE_PROFILE="unified-ek-w32-fma$HX_FAST_FMA32"
+# libps5vk is prebuilt. Compile its format table from this checkout and verify
+# that enabling R16F storage is the only change to the staged driver's ABI.
+(
+    archive="$VK/lib/libps5vk.ps5.a"
+    llvm-ar p "$archive" ps5vk_image.o > /tmp/ps5vk_image.o
+    llvm-objcopy --dump-section .rodata.ps5vk_formats=/tmp/old-formats /tmp/ps5vk_image.o
+    {
+        echo '#include <stdbool.h>'
+        echo '#include <stdio.h>'
+        echo '#include <vulkan/vulkan_core.h>'
+        tr -d '\r' < driver/ps5vk_private.h | sed -n '/^#define PS5VK_FORMAT_SWIZZLE_/p; /^struct ps5vk_format {$/,/^};/p'
+        tr -d '\r' < driver/ps5vk_image.c | sed -n '/^static const struct ps5vk_format ps5vk_formats\[\] = {$/,/^};/p'
+        cat <<'C'
+int main(void) {
+    struct ps5vk_format old[sizeof(ps5vk_formats)/sizeof(*ps5vk_formats)];
+    if (fread(old, sizeof(old), 1, stdin) != 1 || getchar() != EOF) return 1;
+    unsigned matches = 0;
+    for (unsigned i = 0; i < sizeof(old)/sizeof(*old); ++i)
+        if (old[i].format == VK_FORMAT_R16_SFLOAT) {
+            old[i].optimal_features |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+            ++matches;
+        }
+    if (matches != 1 || __builtin_memcmp(old, ps5vk_formats, sizeof(old))) return 2;
+    return fwrite(ps5vk_formats, sizeof(old), 1, stdout) != 1;
+}
+C
+    } > /tmp/hx_formats.c
+    cc -I"$P/t/third_party/Vulkan-Headers/include" /tmp/hx_formats.c -o /tmp/hx_formats
+    /tmp/hx_formats < /tmp/old-formats > /tmp/new-formats
+    llvm-objcopy --update-section .rodata.ps5vk_formats=/tmp/new-formats /tmp/ps5vk_image.o
+    llvm-ar r "$archive" /tmp/ps5vk_image.o
+    llvm-ar p "$archive" ps5vk_image.o | cmp - /tmp/ps5vk_image.o
+    echo "ps5vk: verified R16F storage in staged format table"
+)
 fi
 if [ "${HX_FAST_FMA32:-0}" = 1 ]; then
     # PSBC allocates mutable ac_info in per-compile scratch. Only opt in
@@ -203,6 +237,14 @@ if [ "$width" = default ]; then
     if [ "${G6_HELIXSR_K_BYOF:-0}" = 1 ]; then
         module=/tmp/g6mod/lsfg/mod-native.elf
         python3 -B "$here/check_hx_region.py" "$module"
+        python3 - "$module" <<'PY'
+from pathlib import Path
+import sys
+table = Path("/tmp/new-formats").read_bytes()
+if not table or table not in Path(sys.argv[1]).read_bytes():
+    sys.exit("R16F storage table missing from linked module")
+print("ps5vk: verified R16F storage in linked module")
+PY
         for sig in 'HXK W32 verified phase' 'model-k-w32-' 'HXPS5K01' 'HELIXSR K' 'upscaler-helixsr-k' 'PS5VK_MAX_EXTENT_2D'; do
             grep -aqF "$sig" "$module" || { echo "Missing Model K signature $sig" >&2; exit 1; }
         done
@@ -213,16 +255,11 @@ if [ "$width" = default ]; then
         cp "$module" "$O/mod-native.elf"
         sha256sum "$O/mod-native.elf"
     fi
-    cp "$elf" "$O/helixfx-external.elf"
-    PAYLOAD="$(realpath "$elf")" OUT=helixfx-external-auto.elf bash native/auto/build.sh
-    grep -aqF 'cleaned up orphan mount' native/auto/helixfx-external-auto.elf
-    cp native/auto/helixfx-external-auto.elf "$O/helixfx-external-auto.elf"
-    # Use portable basenames for release verification and the Manager catalog.
-    (
-        cd "$O"
-        sha256sum helixfx-external.elf helixfx-external-auto.elf > SHA256SUMS.txt
-        cat SHA256SUMS.txt
-    )
+    cp "$elf" "$O/vicefx-external.elf"
+    PAYLOAD="$(realpath "$elf")" OUT=vicefx-external-auto.elf bash native/auto/build.sh
+    grep -aqF 'cleaned up orphan mount' native/auto/vicefx-external-auto.elf
+    cp native/auto/vicefx-external-auto.elf "$O/vicefx-external-auto.elf"
+    sha256sum "$O/vicefx-external.elf" "$O/vicefx-external-auto.elf"
     exit 0
 elif [ "$width" = ab ]; then grep -aqF "HX AB verified phase" "$elf"; grep -aqF "HelixSR wave" "$elf"; elif [ "$width" = split ]; then grep -aqF "HX SPLIT verified phase" "$elf"; else grep -aqF "HX W$width verified phase" "$elf"; fi
 [ "$width" = ab ] || grep -aqF "model-e-w$width-" "$elf"

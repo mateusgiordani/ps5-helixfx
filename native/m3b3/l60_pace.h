@@ -15,6 +15,14 @@
 #pragma once
 #include <stdint.h>
 
+// Record every real frame. A skipped slot still primes depth and optical flow.
+static inline bool l60_fsr3_prime(uint64_t seq, uint64_t *last, bool skip, bool cold)
+{
+    const bool prime = skip || cold || *last != seq - 1ull;
+    *last = seq;
+    return prime;
+}
+
 /* E1: exact 60 Hz display slot in TSC ticks, independent of g_hold2 / step_known.
  * At 60 Hz (vb ~= 16.67 ms): returns 1 * vb.
  * At 120 Hz (vb ~= 8.33 ms): returns 2 * vb (16.67 ms). */

@@ -30,6 +30,26 @@ int main(void)
     CHECK(l60_slot_ticks(vb5994, hz) == vb5994, "59.94 Hz slot should be 1*vb");
     CHECK(l60_slot_ticks(0, hz) == 0, "zero vb returns 0");
 
+    // FSR3 primes history even in a real-only slot. The next generated slot must be usable.
+    for (int fps = 32; fps <= 40; fps += fps == 32 ? 3 : 5)
+    {
+        uint64_t acc = 0, last = 0;
+        int made = 0, resumed = 0;
+        bool skipped = false;
+        for (uint64_t seq = 1; seq <= (uint64_t)fps * 10; ++seq)
+        {
+            uint8_t g = 0;
+            float phase = 0;
+            l60_step(hz / fps, vb60, &acc, false, false, &g, &phase);
+            const bool prime = l60_fsr3_prime(seq, &last, !g, false);
+            CHECK(last == seq && prime == !g, "FSR3 history at %d fps", fps);
+            if (!prime) ++made;
+            if (!prime && skipped) ++resumed;
+            skipped = !g;
+        }
+        CHECK(std::abs(made - 10 * (60 - fps)) <= 1 && resumed > 0, "FSR3 %d fps: %d frames", fps, made);
+    }
+
     /* Sweep 30..58 fps at 0.5 fps steps across jitter {0, +-2 ms} */
     const double jitters_ms[2] = {0.0, 2.0};
     for (int ji = 0; ji < 2; ji++)

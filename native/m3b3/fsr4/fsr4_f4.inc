@@ -93,7 +93,7 @@
 #define F4_FLAG_HIST_OFF "/data/ps5-fg-fsr4-hist-off" /* 2b, a diagnostic: the history keeps its exposure (F7c) */
 #define F4_GAP_BRIDGE 3u /* 2d: a block this many applies after the last one (two frames with none) keeps the history */
 #define F4_FLAG_NOTS "/data/ps5-fsr4-nots"   /* no GPU timestamps around the block */
-/* F4f, EXPERIMENTAL, off unless the switch is there (menu: Game TAA under FSR4 = SKIP): the game's TAA is recorded
+/* F4f, default SKIP for a verified insertion, opt out with Game TAA = RUN: the game's TAA is recorded
  * by the game as always, but on a frame where OUR block went into the stream its DISPATCH packets are turned into NOP
  * packets of the same length, so its compute does not run - the chain overwrites its output anyway. See the insertion
  * in f4_apply_after for when it patches and when it does not. Known side effects:
@@ -103,7 +103,7 @@
  *     any single frame our block misses (not ready, other images, no room), the TAA runs on a stale history and its
  *     picture may ghost for a few frames;
  *   - anything else the upscaler's compute passes write besides the output image is not written either. */
-#define F4_FLAG_SKIP_TAA "/data/ps5-fg-fsr4-skip-taa"
+#define F4_FLAG_RUN_TAA "/data/ps5-fg-fsr4-run-taa"
 #define F4L(...) flog(F4_LOG, __VA_ARGS__)
 #define F4_RING 8u
 #define F4_MAX_WORDS 16384u
@@ -278,7 +278,7 @@ static struct
     VmaAllocation scratch_a, wbuf_a[F4_NW], ubo_a[F4_RING];
     void *ubo_map[F4_RING];
     VkDescriptorSet set_mid[F4_KMAX], set_slot[F4_RING][4]; /* per block: pre, head, the exposure, RCAS (F4l) */
-    uint64_t bytes, drain_t0, drain_calls;
+    uint64_t bytes, drain_t0, drain_calls, drain_label_target;
     uint32_t build_id, fence_val;
     uint64_t next_call;
     /* the last descriptors seen, by apply call (the worker's prediction of the next frame's) */
@@ -394,7 +394,8 @@ static inline uint32_t f4_grade_word(void)
         return 0u;
     return w | (__atomic_load_n(&g_f4_color_split, __ATOMIC_ACQUIRE) ? 0x80000000u : 0u);
 }
-static volatile int g_f4_skiptaa = 0;  /* F4f: 1 the game's TAA dispatches are skipped under our block (the switch) */
+static volatile int g_f4_skiptaa = 1;
+static volatile uint64_t g_f4_last_skip = 0;
 static volatile uint64_t g_f4_use = 1;  /* the next block the render thread takes (it alone writes this) */
 /* F4e: render threads between "may I insert" and "inserted" (f4_apply_after). The worker frees a chain only while
  * this is 0, read after it took g_f4_live_var away: a thread held up for longer than the drain's 200 ms between taking
@@ -428,6 +429,23 @@ static struct
     volatile uint64_t rcas_blocks; /* F4l: blocks with the RCAS dispatch that went into the game's stream */
     volatile uint64_t color_blocks; /* F4u: of those, blocks whose UBO carried a colour grade (byte 100 != 0) */
 } g_f4c;
+// Worker only. Keep rendering the old chain while the game rebuilds temporal history.
+static bool f4_taa_warming()
+{
+    if (__atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE) < 0) return false;
+    const uint64_t last = __atomic_load_n(&g_f4_last_skip, __ATOMIC_ACQUIRE);
+    if (!last || __atomic_load_n(&g_f4c.calls, __ATOMIC_ACQUIRE) - last > 8) return false;
+    static uint64_t start, skip;
+    if (skip != last) { skip = last; start = tsc(); }
+    return TSC_NS(start, tsc()) < 1000000000ull;
+}
+static bool f4_reset_warming()
+{
+    if (!f4_taa_warming()) return false;
+    __atomic_store_n(&g_f4_skiptaa, 0, __ATOMIC_RELEASE);
+    return true;
+}
+
 /* i6b: the window's log2 of the exposure / the geometric mean / the arithmetic mean, from the same read-back. The log
  * thread asks for a new window (req); the render thread starts it over when it sees the request. A figure caught
  * mid-change is one window's line at the most */
@@ -1288,7 +1306,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             const bool skip = __atomic_load_n(&g_f4_skiptaa, __ATOMIC_ACQUIRE) != 0;
             if (skip)
             {
-                /* SKIP (F4_FLAG_SKIP_TAA). Reached only here: our block is in the stream, right behind these words
+                /* SKIP. Reached only here: our block is in the stream, right behind these words
                  * (the memcpy above), so this frame's picture is the chain's whether the TAA runs or not; on every
                  * way out before this point nothing is patched and the TAA runs as recorded. Nothing can run these
                  * words yet: they are in the buffer this thread is still recording into (`here`: g_f4_up0 and `up`
@@ -1307,6 +1325,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
                     uint32_t *const w0 = (uint32_t *)(uintptr_t)g_f4_up0;
                     for (uint32_t d = 0; d < g_f4_walk.ndisp; d++)
                         w0[g_f4_walk.disp_at[d]] = (g_f4_walk.disp_h[d] & 0x3fff0000u) | 0xc0001000u;
+                    __atomic_store_n(&g_f4_last_skip, call, __ATOMIC_RELEASE);
                     __atomic_store_n(&g_f4c.skip_disp, g_f4c.skip_disp + g_f4_walk.ndisp, __ATOMIC_RELEASE);
                     __atomic_store_n(&g_f4c.skip_frames, g_f4c.skip_frames + 1u, __ATOMIC_RELEASE);
                     if (!g_f4_skip_ok.set) /* F4h: what the first patched frame stood on, for the log */
@@ -1421,6 +1440,12 @@ static void f4_kernel_free(uint64_t *big, uint64_t *sum)
     }
 }
 /* heap.cpp: its parts, and the live large blocks' most since the mark */
+static void f4_device_free(uint64_t *big, uint64_t *sum)
+{
+    uint64_t room;
+    if (f4_pool_room(&room)) *big = *sum = room;
+    else f4_kernel_free(big, sum);
+}
 struct lsfg_heap_space_t { size_t kernel, tails, freed, live, peak; int chunks; };
 extern "C" void lsfg_heap_space(lsfg_heap_space_t *s);
 extern "C" void lsfg_heap_mark(void);
@@ -1521,14 +1546,9 @@ static void f4_mem_report(const char *when, uint64_t want, bool worker)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4 %s\n", s);
 }
 
-/* F4n (THIET-KE-F4N-4K-FG.md): Output 4K with Frame gen asked at launch. g_f4n_fg_out: the chains left out of the
- * reservation only because Frame gen holds their memory (not the 400 MiB cap); g_f4n_rest: of the largest such 4K chain,
- * what is not its history + reprojected (those two go into the Frame gen store once MOTION gives it); g_f4n_split_pool:
- * set (the Frame gen pool) once the store is given - a 4K chain then makes those two images there and everything else
- * inside FSR4's block, never outside both (the kernel's free memory stays the game's). Worker thread only. */
+// Temporarily hidden while a generator layout prevents 4K.
 static bool g_f4n_fg_out[F4_NVAR] = {};
-static uint64_t g_f4n_rest = 0;
-static VmaPool g_f4n_split_pool = VK_NULL_HANDLE;
+static bool g_f4n_has_4k = false;
 
 /* ================================================================ the frame worker: Vulkan */
 /* F4b: from the block reserved at module start if there is one; else (or if it has no room, which its size rules out)
@@ -1545,6 +1565,7 @@ static bool f4_buffer(uint32_t bytes, VkBufferUsageFlags usage, VkBuffer *b, Vma
     VmaAllocationInfo info = {};
     g_f4.last_want = bytes;
     VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    inside_only = inside_only || g_f4.deferred;
     if (g_f4.pool)
     {
         aci.pool = g_f4.pool;
@@ -1598,7 +1619,9 @@ static bool f4_image(uint32_t w, uint32_t h, VkFormat fmt, bool storage, bool sa
     VmaAllocationCreateInfo aci = {};
     aci.usage = VMA_MEMORY_USAGE_GPU_ONLY;
     bool dedicated = false;
-    g_f4.last_want = (uint64_t)w * h * (fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u : 4u);
+    // Base views and exposure are persistent, explicitly allocated before a pair exists.
+    inside_only = inside_only || (use_pool && g_f4.deferred);
+    g_f4.last_want = (uint64_t)w * h * (fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u : fmt == VK_FORMAT_R16_SFLOAT ? 2u : 4u);
     VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     const char *where = "";
     if (first)
@@ -1724,6 +1747,7 @@ static void hx_byof_init_variants(void)
     }
 #if G6_HELIXSR_K_BYOF
     static_assert(HXK_BYOF_NVAR == HXK_BYOF_PAIRS, "K variant count");
+    hxk_requested_rg16 = hxk_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_f4_probe(g_f4.max_extent_2d);
     for (int i = 0; i < HXK_BYOF_PAIRS; i++)
     {
@@ -2054,6 +2078,38 @@ static uint64_t f4_ns(void)
     return TSC_NS(g_f4_ns0, tsc());
 }
 static void f4_pool_release(const char *why);
+static uint64_t f4_variant_pool_bytes(int v);
+struct f4_retry
+{
+    uint64_t at, big, sum;
+    bool memory;
+    bool due() const { return TSC_NS(at, tsc()) >= 2000000000ull; }
+    bool enough(uint64_t largest, uint64_t total, uint64_t block, uint64_t need) const
+    {
+        return (largest >= block && total >= need + (80ull << 20)) ||
+               largest >= big + (16ull << 20) || total >= sum + (16ull << 20);
+    }
+};
+static f4_retry f4_wait[F4_NVAR];
+/* Sample only after insertion quiesces. A later flip on this in-order queue
+ * also retires recordings that never reached submission. Time alone proves nothing. */
+static bool f4_later_label(uint64_t &target, uint64_t ns, uint64_t calls)
+{
+    if (!target) target = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE) + 2;
+    if (!g_label || ns < 3000000000ull || calls < 30) return false;
+    ps5vk_flush_cpu_cache((const void *)g_label, 4);
+    return (int32_t)(*g_label - (uint32_t)target) >= 0;
+}
+static bool f4_retired(bool cpu, bool gpu, uint64_t ns, bool &warned, const char *name)
+{
+    if (cpu && gpu) { warned = false; return true; }
+    if (!warned && ns >= 3000000000ull)
+    {
+        warned = true;
+        F4L("%s quarantined: CPU=%d GPU/ES=%d, retaining resources until completion\n", name, cpu, gpu);
+    }
+    return false;
+}
 static bool f4_pool_ensure(int v);
 
 /* the chain's own memory and pipelines back (no block of it is in the game's stream any more) */
@@ -2134,13 +2190,18 @@ static void f4_variant_fail(const char *why, bool mem = false)
     ) /* mutable scratch used again for the next size */
         reason = "model file unavailable or invalid";
 #endif
+    if (mem) reason = "NOT ENOUGH MEMORY";
     __atomic_store_n(&g_f4.failure[v], reason, __ATOMIC_RELEASE);
-    F4L("chain %s: %s - this size pair shows GAME TAA; retry once after another size runs or reselect "
-        "(GAME TAA, then FSR4)\n", f4_var_tab[v].name, why);
+    F4L("chain %s: %s - this size pair shows GAME TAA; %s\n", f4_var_tab[v].name, why,
+        mem ? "waiting for memory" : "retry once after another size runs or reselect");
     if (mem)
         f4_mem_report("after the failed allocation, before the chain is freed", g_f4.last_want, true);
     f4_variant_destroy();
     g_f4.failed[v] = true;
+    f4_retry &retry = f4_wait[v];
+    retry.memory = mem;
+    retry.at = tsc();
+    if (mem) f4_device_free(&retry.big, &retry.sum);
 }
 /* does chain V read weight buffer i */
 static bool f4_w_used(const f4_variant &V, int i)
@@ -2161,7 +2222,7 @@ static void f4_build_step(void)
 {
     if (g_f4.step == 0 && !f4_pool_ensure(g_f4.var))
     {
-        f4_variant_fail("not enough memory (80 MiB headroom guard)", true);
+        f4_variant_fail("NOT ENOUGH MEMORY", true);
         return;
     }
 #if G6_F4_EXTERNAL
@@ -2312,17 +2373,15 @@ static void f4_build_step(void)
         if (g_f4.step == V.nk)
         {
             const uint64_t m0 = f4_ns();
-            const VmaPool fgp = V.oh == 2160u ? g_f4n_split_pool : VK_NULL_HANDLE;
-            const bool split = fgp != VK_NULL_HANDLE;
             bool ok = f4_image(V.ow, V.oh, VK_FORMAT_R16G16B16A16_SFLOAT, true, true, &g_f4.vimg[0], &g_f4.vimg_a[0],
-                               &g_f4.vview[0], "history", fgp, split);
+                               &g_f4.vview[0], "history", VK_NULL_HANDLE, true);
             ok = ok && f4_image(V.ow, V.oh, VK_FORMAT_R16G16B16A16_SFLOAT, true, true, &g_f4.vimg[1], &g_f4.vimg_a[1],
-                                &g_f4.vview[1], "reprojected", fgp, split);
+                                &g_f4.vview[1], "reprojected", VK_NULL_HANDLE, true);
             ok = ok && f4_image(V.ow, V.oh, VK_FORMAT_R8G8B8A8_UNORM, true, true, &g_f4.vimg[2], &g_f4.vimg_a[2],
-                                &g_f4.vview[2], "recurrent", VK_NULL_HANDLE, split);
+                                &g_f4.vview[2], "recurrent", VK_NULL_HANDLE, true);
             void *m = nullptr;
             ok = ok && f4_buffer(V.scratch, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.scratch, &g_f4.scratch_a, &m,
-                                 "scratch", split);
+                                 "scratch", true);
             if (ok)
             {
                 memset(m, 0, V.scratch);
@@ -2333,7 +2392,7 @@ static void f4_build_step(void)
                 if (!f4_w_used(V, i))
                     continue;
                 ok = f4_buffer(f4_w_tab[i].bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.wbuf[i], &g_f4.wbuf_a[i],
-                               &m, f4_w_tab[i].name, split);
+                               &m, f4_w_tab[i].name, true);
                 if (ok)
                 {
 #if G6_F4_EXTERNAL
@@ -2359,7 +2418,7 @@ static void f4_build_step(void)
             for (uint32_t i = 0; i < F4_RING && ok; i++)
             {
                 ok = f4_buffer(112, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                               &g_f4.ubo[i], &g_f4.ubo_a[i], &g_f4.ubo_map[i], "ubo", split);
+                               &g_f4.ubo[i], &g_f4.ubo_a[i], &g_f4.ubo_map[i], "ubo", true);
                 if (ok)
                 {
                     memset(g_f4.ubo_map[i], 0, 112);
@@ -2885,6 +2944,12 @@ static bool f4_load_note(int family, const uint32_t sz[4], char *l1, size_t c1, 
                 return true;
             if (const char *why = __atomic_load_n(&g_f4.failure[v], __ATOMIC_ACQUIRE))
             {
+                if (!strcmp(why, "NOT ENOUGH MEMORY"))
+                {
+                    snprintf(l1, c1, "%s", why);
+                    *l2 = "GAME TAA runs. More free memory triggers a retry.";
+                    return true;
+                }
                 snprintf(l1, c1, "Not loaded: %s.", why);
                 *l2 = "GAME TAA shows. To retry: GAME TAA, then this again.";
                 return true;
@@ -2975,8 +3040,17 @@ static void f4_log_profile(const char *when, uint32_t lw, uint32_t lh, uint32_t 
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4d: %s\n", s);
 }
 
-/* F4j: FSR4's reservation as it would be with its 4K pairs kept (f4_defer) - for the "4K beside Frame gen" line */
-static uint64_t g_f4j_need_all = 0;
+static int f4_selected_mode()
+{
+    if (!sw_on(UL_FLAG_TAA)) return 0;
+#if G6_HELIXSR_K_BYOF
+    if (sw_on(HXK_BYOF_FLAG)) return 4;
+#endif
+#if G6_HELIXSR_BYOF
+    if (sw_on(HX_BYOF_FLAG)) return 3;
+#endif
+    return sw_on(F4_FLAG_FULL) ? 2 : sw_on(F4_FLAG) ? 1 : 0;
+}
 /* F4m: FSR4's reservation with its 1440p-output pairs only (f4_defer) - what it keeps beside a frame generator */
 static uint64_t g_f4m_need_1440 = 0;
 #if G6_FSR4_FG
@@ -3017,7 +3091,7 @@ static uint64_t g_f4fg_pool_bytes = 0;
 static uint64_t g_f4fg_need = 0; /* F4m: the pool f4fg_build sized (kept even when it then refused) */
 static uint64_t g_f4fg_store_bytes = 0; /* F4n: the store's share of it (the frame ring + the output images, placed first) */
 static bool g_f4fg_pool_kept = false;   /* F4n: MOTION failed and left resources in its pool (not given back) */
-static uint64_t g_f4n_img2 = 0;         /* F4n: two RGBA16F 3840x2160 images as the driver sizes and places them */
+
 #define F4N_NO_YIELD_FLAG "/data/ps5-fg-f4n-no-yield" /* F4n off: Frame gen keeps the 4K pairs out, as F4m */
 
 /* the room for this module's own Vulkan memory, which every FSR4 / Frame gen / capture check sizes against: the kernel's
@@ -3026,13 +3100,7 @@ static uint64_t g_f4n_img2 = 0;         /* F4n: two RGBA16F 3840x2160 images as 
  * kept, f5_pick.h's tiers) are unchanged; on a Pro the 80 MiB stay in the pool for the driver's later blocks. */
 static void f4fg_free(uint64_t *big, uint64_t *sum)
 {
-    uint64_t room = 0;
-    if (f4_pool_room(&room))
-    {
-        *big = *sum = room;
-        return;
-    }
-    f4_kernel_free(big, sum);
+    f4_device_free(big, sum);
 }
 static uint64_t f4fg_align(uint64_t v, uint64_t a)
 {
@@ -3093,7 +3161,7 @@ static void f4fg_refuse(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(s, sizeof(s), fmt, ap);
     va_end(ap);
-    F4L("F4i: Frame gen NOT built: %s - real frames only this session (FSR4 as F4h)\n", s);
+    F4L("F4i: Frame gen NOT built: %s - real frames until retry\n", s);
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4i: Frame gen NOT built: %s\n", s);
 }
 /* the Frame gen pool as the driver sizes it, everything in the order the store and mvfg_init make it: F4i's store (frame
@@ -3464,9 +3532,32 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
     return ok;
 }
 
+static uint64_t f4_selected_bytes(unsigned render, unsigned output)
+{
+    const int family = f4_selected_mode() - 1;
+    for (int v = 0; v < F4_NVAR; ++v)
+    {
+        const f4_variant &V = f4_var_tab[v];
+        if ((int)V.family != family || V.lh != render || V.oh != output) continue;
+#if G6_F4_EXTERNAL
+        if (family < 2 && !f4_ext_available(family)) return 0;
+#endif
+        if (family >= 2 && !V.scratch) return 0;
+        return f4_variant_pool_bytes(v);
+    }
+    return 0; // GAME TAA or unavailable pair
+}
+
 /* module start (or live toggle on frame worker): the FG pool, the store and MOTION - or nothing */
+static f4_retry fg_retry;
+static uint64_t fg_retry_block, fg_retry_need;
 static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker = false)
 {
+    if (g_f4fg_pool_kept || g_f4fg_pool)
+    {
+        f4fg_refuse("previous pool still holds allocations");
+        return;
+    }
     if (g_f4o_nogen)
     {
         /* F4W S3: LSFG picked at launch and no layout fits it (f4q_diet_decide's F4o line): one generator a session -
@@ -3491,7 +3582,7 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
         return;
     }
     const bool fits = z[0] <= FG_RW && z[1] <= FG_RH;
-    const bool quality = z[0] == 2560u && z[1] == 1440u && z[2] == 2560u && z[3] == 1440u;
+    const bool quality = z[0] == 2560u && z[1] == 1440u;
     if (!fits && !quality)
     {
         f4fg_refuse("this launch renders %u x %u, above MOTION's %u x %u ring beside FSR4 - Launch resolution PERF 1080P or "
@@ -3552,20 +3643,22 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
         FG_RW, FG_RH, (double)g_f5d_l0.size / 1048576.0, (unsigned long long)(g_f5d_l0.alignment >> 10),
         (double)((uint64_t)FG_RW * FG_RH * 8u) / 1048576.0, FG_LEVELS, (double)g_f5d_l19 / 1048576.0,
         (double)(g_f5d_l0.size + g_f5d_l19) / 1048576.0, (double)g_f5d_l19 / 1048576.0);
+    // The selected chain is charged only once. Existing pools already reduce free memory.
+    const bool to4k = sw_on(UL_FLAG_OUT4K) && !x3 && !g_f4o_lsfg;
+    const unsigned rh = sw_on(UL_FLAG_720) ? 720u : sw_on(UL_FLAG_1080) ||
+        (!on_worker && to4k && z[1] > 1080u) ? 1080u : z[1];
+    const unsigned oh = to4k ? 2160u : 1440u;
+    const uint64_t pair = f4_selected_bytes(rh, oh);
+    const uint64_t pending = g_f4.pool_bytes >= pair ? 0 : pair;
+    const uint64_t recoverable = pending && !g_drv_pool_bytes ? g_f4.pool_bytes : 0;
+    F4L("FG admission: render %u output %u, selected pair %.1f MiB, FG %.1f MiB, free %.1f MiB\n",
+        rh, oh, (double)pair / 1048576.0, (double)need / 1048576.0, (double)sum / 1048576.0);
+    fg_retry_block = pending > recoverable + need ? pending - recoverable : need;
+    fg_retry_need = need + pending - recoverable;
+    if (big < need || big + recoverable < pending || sum + recoverable < need + pending + F4FG_HEADROOM)
     {
-        /* F4j: would 4K output fit beside Frame gen? FSR4 would reserve g_f4j_need_all (its 4K pairs kept) instead of
-         * g_f4.pool_bytes; the game keeps what is left after that and the pool. The output stays 1440p either way in
-         * F4j: this line is the console's evidence for a later build */
-        const int64_t keep = (int64_t)sum + (int64_t)g_f4.pool_bytes - (int64_t)g_f4j_need_all - (int64_t)need;
-        F4L("F4j: 4K beside Frame gen: FSR4 would take %.1f MiB (now %.1f), the pool %.1f: the game would keep %.1f MiB "
-            "(%.0f wanted)%s - Output stays 1440P\n",
-            (double)g_f4j_need_all / 1048576.0, (double)g_f4.pool_bytes / 1048576.0, (double)need / 1048576.0,
-            keep > 0 ? (double)keep / 1048576.0 : 0.0, (double)F4FG_HEADROOM / 1048576.0,
-            keep > 0 ? "" : " (short of memory)");
-    }
-    if (big < need || sum < need + F4FG_HEADROOM)
-    {
-        f4fg_refuse("not enough memory beside FSR4: the pool needs %.1f MiB in one block (the largest is %.1f) and %.0f MiB "
+        __atomic_store_n(&g_f4fg_low_memory, true, __ATOMIC_RELEASE);
+        f4fg_refuse("not enough memory for the selected pair and FG: the FG pool needs %.1f MiB in one block (the largest is %.1f) and %.0f MiB "
                     "must stay free for the game (%.1f would)",
                     (double)need / 1048576.0, (double)big / 1048576.0, (double)F4FG_HEADROOM / 1048576.0,
                     sum > need ? (double)(sum - need) / 1048576.0 : 0.0);
@@ -3586,6 +3679,7 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
         r = vmaCreatePool(allocator, &pci, &pool);
     if (r != VK_SUCCESS || pool == VK_NULL_HANDLE)
     {
+        __atomic_store_n(&g_f4fg_low_memory, true, __ATOMIC_RELEASE);
         f4fg_refuse("the pool of %.1f MiB could not be made (%d)", (double)need / 1048576.0, (int)r);
         f4_mem_report("after the failed Frame gen pool", need, true);
         return;
@@ -3682,6 +3776,7 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
         const uint32_t left = st.statistics.allocationCount;
         if (left == 0)
             vmaDestroyPool(allocator, pool);
+        if (left) { g_f4fg_pool = pool; g_f4fg_pool_bytes = need; }
         g_f4fg_pool_kept = left != 0; /* F4n: that memory is not back in the kernel */
         f4fg_refuse("%s; the pool %s",
                     !store_ok ? err.c_str()
@@ -3727,29 +3822,6 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
 }
 
 /* ================================================================ F4n: Output 4K with Frame gen asked at launch */
-/* THIET-KE-F4N-4K-FG.md (option B2). MOTION runs at 1440p output only, so 4K and MOTION never run together: picking
- * Output 4K stops MOTION for the session and its store - the frame ring and the output images, made first in the Frame
- * gen pool - holds the 4K chain's history + reprojected; the rest of that chain fits FSR4's own block. No pool is made
- * or destroyed for it and the kernel's free memory does not move. Frame gen stays off until the next launch (its row
- * stays ON). Also: Frame gen asked but not built - FSR4 takes its 4K-sized block back at once. */
-static VkResult f4n_make_pool(VmaAllocator allocator, uint64_t bytes, VmaPool *pool)
-{
-    VmaAllocationCreateInfo aci = {};
-    aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
-    uint32_t type = 0;
-    VkResult r = vmaFindMemoryTypeIndex(allocator, ~0u, &aci, &type);
-    VmaPoolCreateInfo pci = {};
-    pci.memoryTypeIndex = type;
-    pci.blockSize = bytes;
-    pci.minBlockCount = 1;
-    pci.maxBlockCount = 1;
-    *pool = VK_NULL_HANDLE;
-    if (r == VK_SUCCESS)
-        r = vmaCreatePool(allocator, &pci, pool);
-    if (r != VK_SUCCESS)
-        *pool = VK_NULL_HANDLE;
-    return r;
-}
 /* the 4K pairs Frame gen held are back (both ways in: the store given, or Frame gen not built) */
 static void f4n_pairs_back(void)
 {
@@ -3758,136 +3830,37 @@ static void f4n_pairs_back(void)
             g_f4.left_out[v] = false;
 }
 /* module start, after f4fg_build and the FSR 3.1 dry run (f4_defer) */
-static void f4n_after_fg(VkDevice device, VmaAllocator allocator)
+static void f4n_reopen(bool both)
 {
-    if ((g_f5_x3 || g_f4o_lsfg) && __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
-    {
-        /* F5: the x3 layout runs - FSR4 holds its 1440p pairs only and the store is not given for 4K (its second output
-         * and pyramid took that room): Output stays 1440P this session. Not built: F4n's cases (b) / (c) below - FSR4's
-         * block takes its 4K size back */
-        __atomic_store_n(&g_f4n_yield, F4N_Y_NO, __ATOMIC_SEQ_CST);
-        if (g_f4o_lsfg)
-        {
-            /* F4o: LSFG picked at launch - FSR4's 1440p pairs + the x2 store; the 4K pairs' room is LSFG's build's and
-             * the game's. The row may leave LSFG: Output stays 1440P until the next launch sizes for that generator */
-            F4L("F4o: the LSFG layout runs - FSR4's reservation %.1f MiB holds its 1440p pairs only: Output stays 1440P "
-                "this session (pick MOTION or FSR3 and restart for Output 4K with Frame gen)\n",
-                (double)g_f4.pool_bytes / 1048576.0);
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4o: LSFG layout runs: Output held at 1440P\n");
-            return;
-        }
-        if (g_f5_x4)
-        {
-            /* F5d: the x4 layout is the x3 layout and more - the same hold (Output 4K is x2 only) */
-            F4L("F5: x4 runs - FSR4's reservation %.1f MiB holds its 1440p pairs only: Output stays 1440P this session "
-                "(Frame gen ON, not ON X3 / ON X4, for Output 4K with Frame gen - x2 there)\n",
-                (double)g_f4.pool_bytes / 1048576.0);
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F5: x4 runs: Output held at 1440P\n");
-            return;
-        }
-        F4L("F5: x3 runs - FSR4's reservation %.1f MiB holds its 1440p pairs only: Output stays 1440P this session (Frame "
-            "gen ON, not ON X3, for Output 4K with Frame gen)\n",
-            (double)g_f4.pool_bytes / 1048576.0);
-        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F5: x3 runs: Output held at 1440P\n");
-        return;
-    }
-    if (g_f4q_diet && !g_f5_x3 && !g_f4o_lsfg)
-    {
-        /* F4q 4.4: FSR4 reserved its 4K pairs beside the diet store - nothing to give way: the Output row is open, with
-         * Frame gen (BOTH) or without it (it was not built: DONE, as F4n's case (b)) */
-        const bool on = __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE);
-        __atomic_store_n(&g_f4n_yield, on ? F4N_Y_BOTH : F4N_Y_DONE, __ATOMIC_SEQ_CST);
-        __atomic_store_n(&g_ul_out_ok, __atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
-        if (g_f4o_lsfg4k && on)
-        {
-            /* F4W S3: LSFG's 4K layout (F5_TIER_LSFG_4K, /data/ps5-fg-f4t-4k) - the same open row, LSFG at both outputs
-             * once built (Output 4K waits for its build: f4t_holds_4k) */
-            F4L("F4o: the LSFG 4K layout runs - FSR4's reservation %.1f MiB holds its 4K pairs: the Output row is open; LSFG "
-                "is built before Output 4K opens and runs at 1440P and 4K\n",
-                (double)g_f4.pool_bytes / 1048576.0);
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4o: LSFG 4K layout runs: Output open\n");
-            return;
-        }
-        F4L("F4q: %s - FSR4's reservation %.1f MiB holds its 4K pairs\n",
-            on ? "BOTH: the Output row is open and Frame gen runs at 1440P and at 4K (the diet store)"
-               : "the diet store was not built: the Output row is open, real frames only",
-            (double)g_f4.pool_bytes / 1048576.0);
-        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4q: %s\n",
-             on ? "BOTH: Output open, Frame gen at 1440P and 4K" : "diet store not built: Output open, real frames");
-        return;
-    }
-    if (g_f4n_rest == 0)
-        return; /* no 4K pair in this build's table */
-    if (__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
-    {
-        /* (a) MOTION runs: would its store take the 4K chain's two largest images, and the rest FSR4's block? */
-        VmaAllocatorInfo vai = {};
-        vmaGetAllocatorInfo(allocator, &vai);
-        VkPhysicalDeviceProperties pp = {};
-        vkGetPhysicalDeviceProperties(vai.physicalDevice, &pp);
-        const uint64_t gran = pp.limits.bufferImageGranularity ? pp.limits.bufferImageGranularity : 1u;
-        VkMemoryRequirements r = {};
-        const bool ok = f4fg_req_image(device, 3840u, 2160u, VK_FORMAT_R16G16B16A16_SFLOAT,
-                                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, /* f4_image's */
-                                       1u, &r);
-        uint64_t at = 0;
-        if (ok)
-        {
-            f4fg_place_req(r, gran, &at, nullptr);
-            f4fg_place_req(r, gran, &at, nullptr);
-        }
-        g_f4n_img2 = at;
-        const bool off = sw_on(F4N_NO_YIELD_FLAG);
-        const bool fits = ok && g_f4n_img2 <= g_f4fg_store_bytes && g_f4n_rest + (16ull << 20) <= g_f4.pool_bytes;
-        F4L("F4n: 4K by yielding Frame gen: FSR4's two 4K images need %.1f MiB of the store's %.1f; the rest of the largest "
-            "4K chain %.1f MiB (+16 margin) of FSR4's %.1f - %s\n",
-            (double)g_f4n_img2 / 1048576.0, (double)g_f4fg_store_bytes / 1048576.0, (double)g_f4n_rest / 1048576.0,
-            (double)g_f4.pool_bytes / 1048576.0,
-            off    ? "OFF by " F4N_NO_YIELD_FLAG
-            : fits ? "FITS: the Output row is open, picking 4K stops MOTION for this session"
-                   : "SHORT: Output stays 1440P while Frame gen is on");
-        __atomic_store_n(&g_f4n_yield, fits && !off ? F4N_Y_CAN : F4N_Y_NO, __ATOMIC_SEQ_CST);
-        return;
-    }
-    if (g_f4fg_pool_kept || !g_f4.pool)
-        return; /* (c) MOTION's resources are left in its pool, or FSR4 has no block: as F4m */
-    /* (b) Frame gen asked but not built, its pool given back: FSR4's block regrown to the size with its 4K pairs */
-    VmaDetailedStatistics st = {};
-    vmaCalculatePoolStatistics(allocator, g_f4.pool, &st);
-    uint64_t big = 0, sum = 0;
-    f4fg_free(&big, &sum);
-    const uint64_t was = g_f4.pool_bytes, want = g_f4j_need_all;
-    if (st.statistics.allocationCount != 0 || want <= was || sum + was < want + F4FG_HEADROOM)
-    {
-        F4L("F4n: Frame gen was asked but not built; FSR4's block stays %.1f MiB (%u allocations in it, %.1f MiB wanted, the "
-            "kernel has %.1f MiB free) - Output stays 1440P\n",
-            (double)was / 1048576.0, st.statistics.allocationCount, (double)want / 1048576.0, (double)sum / 1048576.0);
-        return;
-    }
-    vmaDestroyPool(allocator, g_f4.pool);
-    g_f4.pool = VK_NULL_HANDLE;
-    VkResult rc = f4n_make_pool(allocator, want, &g_f4.pool);
-    if (rc != VK_SUCCESS)
-    {
-        const VkResult rc2 = f4n_make_pool(allocator, was, &g_f4.pool);
-        F4L("F4n: FSR4's block of %.1f MiB FAILED %d; back to %.1f MiB: %s - Output stays 1440P\n", (double)want / 1048576.0,
-            (int)rc, (double)was / 1048576.0, rc2 == VK_SUCCESS ? "made" : "FAILED too (FSR4 allocates lazily, as F4)");
-        if (rc2 != VK_SUCCESS)
-            g_f4.pool_bytes = 0;
-        return;
-    }
-    g_f4.pool_bytes = want;
     f4n_pairs_back();
-    __atomic_store_n(&g_f4n_yield, F4N_Y_DONE, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_f4n_yield, both ? F4N_Y_BOTH : F4N_Y_DONE, __ATOMIC_SEQ_CST);
     __atomic_store_n(&g_ul_out_ok, __atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
-    F4L("F4n: Frame gen was asked but not built: FSR4's reservation %.1f -> %.1f MiB (its 4K pairs are back), the Output "
-        "row opens\n",
-        (double)was / 1048576.0, (double)want / 1048576.0);
-    flog("/data/ps5-framegen-logs/ps5-worker.txt",
-         "fsr4 F4n: Frame gen was asked but not built: FSR4's reservation %.1f -> %.1f MiB, the Output row opens\n",
-         (double)was / 1048576.0, (double)want / 1048576.0);
-    f4_mem_report("F4n: after FSR4's block took its 4K size", 0, true);
+}
+static void f4n_after_fg()
+{
+    if (!__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
+    {
+        f4n_reopen(false);
+        F4L("FG unavailable: Output 4K reopened, selected pair checked at allocation\n");
+        return;
+    }
+    if (g_f5_x3 || g_f4o_lsfg)
+    {
+        __atomic_store_n(&g_f4n_yield, F4N_Y_NO, __ATOMIC_SEQ_CST);
+        F4L("4K unavailable while the %s layout runs\n", g_f4o_lsfg ? "LSFG 1440P" : "x3/x4");
+        return;
+    }
+    if (g_f4q_diet)
+    {
+        f4n_reopen(true);
+        F4L("Output 4K open with x2 FG, memory checked per selected pair\n");
+        return;
+    }
+    // Ring-3 can give way to 4K. The old pre-reserved split-store layout
+    // no longer exists. Retire FG through the same CPU/GPU drain as live OFF.
+    const bool can = g_f4n_has_4k && !sw_on(F4N_NO_YIELD_FLAG);
+    __atomic_store_n(&g_f4n_yield, can ? F4N_Y_CAN : F4N_Y_NO, __ATOMIC_SEQ_CST);
+    F4L("Ring-3: 4K %s\n", can ? "available after FG drain" : "disabled");
 }
 /* ================================================================ F4q: the 4K gate (THIET-KE-F4Q-4K-FG-KIT.md 4.1-4.5)
  * Fixes three faults of the 12-06 run (F4n): (a) the kernel was judged only AFTER MOTION had stopped, so a short kernel
@@ -3910,80 +3883,6 @@ static uint64_t f4q_kfree(void)
     f4fg_free(&big, &sum);
     __atomic_store_n(&g_f4q_kfree_mib, (uint32_t)(sum >> 20), __ATOMIC_RELEASE);
     return sum;
-}
-
-/* F4n's yield, after the gate has passed: MOTION stops; once the frames in flight are done its store goes back into the
- * Frame gen pool for FSR4's 4K history + reprojected. Runs every poll from STOPPING on, whatever the Output row says -
- * a half-stopped MOTION is never left behind */
-static void f4q_yield_step(int y)
-{
-    static uint64_t s_t0 = 0, s_seq0 = 0;
-    if (y == F4N_Y_CAN)
-    {
-        __atomic_store_n(&g_f4fg_on, false, __ATOMIC_SEQ_CST); /* no generated frame recorded from here (gens 0) */
-        __atomic_store_n(&g_f4n_gave, true, __ATOMIC_SEQ_CST);
-        s_t0 = tsc();
-        s_seq0 = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE);
-        __atomic_store_n(&g_f4n_yield, F4N_Y_STOPPING, __ATOMIC_SEQ_CST);
-        F4L("F4n: Output 4K picked with Frame gen running, the gate passed (kernel %u MiB): MOTION stops now (no "
-            "generated frames from here), its store goes to FSR4 once the frames in flight are done\n",
-            __atomic_load_n(&g_f4q_kfree_mib, __ATOMIC_ACQUIRE));
-        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4n: Output 4K picked: MOTION stops for this session\n");
-        return;
-    }
-    if (y == F4N_Y_STOPPING)
-    {
-        /* the blocks MOTION recorded run in the game's stream up to ~3 frames later: 30 real frames and 1.5 s, or 10 s
-         * when the game shows nothing new (the system menu) - its GPU work is long over then */
-        const uint64_t frames = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE) - s_seq0;
-        const uint64_t ns = TSC_NS(s_t0, tsc());
-        if (!((frames >= 30u && ns >= 1500000000ull) || ns >= 10000000000ull))
-            return;
-        g_fg_ready = false; /* mvfg.inc: nothing of MOTION's records or resolves any more */
-        lsfg::Backend *const b = g_backend;
-        g_backend = nullptr;
-        delete b; /* the store's images back into the Frame gen pool */
-        VmaDetailedStatistics st = {};
-        vmaCalculatePoolStatistics(g_f4.va, g_f4fg_pool, &st);
-        F4L("F4n: MOTION is quiet (%llu real frames, %.0f ms): the store's %.1f MiB are back in the Frame gen pool - %.1f "
-            "MiB used by %u allocations, largest free range %.1f MiB (%.1f for FSR4's two 4K images%s)\n",
-            (unsigned long long)frames, (double)ns / 1e6, (double)g_f4fg_store_bytes / 1048576.0,
-            (double)st.statistics.allocationBytes / 1048576.0, st.statistics.allocationCount,
-            (double)st.unusedRangeSizeMax / 1048576.0, (double)g_f4n_img2 / 1048576.0,
-            st.unusedRangeSizeMax >= g_f4n_img2 ? "" : " - SHORT: the 4K chain fails its memory, GAME TAA 4K shows");
-        /* the free range is not a gate (F4q 4.5): sized at load (126.7 <= 160.0) and measured twice at 160.0; short, the
-         * 4K chain fails in inside_only and the Output still opens, with GAME TAA 4K */
-        f4n_pairs_back();
-        g_f4n_split_pool = g_f4fg_pool;
-        y = F4N_Y_WAITK;
-        __atomic_store_n(&g_f4n_yield, F4N_Y_WAITK, __ATOMIC_SEQ_CST);
-    }
-    if (y == F4N_Y_WAITK)
-    {
-        static uint32_t said_mib = ~0u;
-        const uint64_t k = f4q_kfree();
-        if (k < F4Q_RESET_NEED)
-        {
-            const uint32_t mib = (uint32_t)(k >> 20);
-            if (said_mib == ~0u || (said_mib > mib ? said_mib - mib : mib - said_mib) >= 4u)
-            {
-                said_mib = mib;
-                F4L("F4q: the store is given; the kernel has %.1f MiB free, %.0f wanted for the game's reset - 4K waits "
-                    "(looked at again every poll)\n",
-                    (double)k / 1048576.0, (double)F4Q_RESET_NEED / 1048576.0);
-                flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4q: 4K waits for the kernel (%.1f MiB free)\n",
-                     (double)k / 1048576.0);
-            }
-            return;
-        }
-        __atomic_store_n(&g_f4n_yield, F4N_Y_DONE, __ATOMIC_SEQ_CST);
-        __atomic_store_n(&g_ul_out_ok, __atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
-        F4L("F4n: Output opens (the kernel has %.1f MiB free) - FSR4's 4K pairs build history + reprojected in the Frame gen "
-            "pool, the rest in its own %.1f MiB; Frame gen stays off until the next launch\n",
-            (double)k / 1048576.0, (double)g_f4.pool_bytes / 1048576.0);
-        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4n: Output opens (4K pairs in the Frame gen store)\n");
-        f4_mem_report("F4n: after Frame gen gave its store", 0, true);
-    }
 }
 
 /* F4q 6.4-6.5, the worker's half: the shape changes the render thread noted, in the log; and the Frame gen hold while
@@ -4084,55 +3983,37 @@ static void f4q_shape_poll(void)
  * through the worker's restart (MOTION's history over, loop_label_inline.inc) and mvfg_poll looks for the UI layer again */
 static void f4q_reset_hold(void)
 {
-    static bool s_init = false, s_expired = false;
-    static uint32_t s_resets = 0;
-    static uint64_t s_t0 = 0, s_seq0 = 0;
+    static uint32_t generation, applied, requested;
+    static uint64_t since, stable;
+    static bool expired;
     const uint32_t rs = __atomic_load_n(&g_ul_resets_done, __ATOMIC_ACQUIRE);
-    if (!s_init)
-    {
-        s_init = true;
-        s_resets = rs;
-    }
-    const bool ran = rs != s_resets;
-    s_resets = rs;
-    const bool wanted = __atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) &&
-                        __atomic_load_n(&g_ul_mode, __ATOMIC_ACQUIRE) != g_ul_applied;
-    if (!wanted)
-        s_expired = false;
+    const uint32_t now = __atomic_load_n(&g_ul_applied, __ATOMIC_ACQUIRE);
+    const uint32_t mode = __atomic_load_n(&g_ul_mode, __ATOMIC_ACQUIRE);
+    const bool wanted = g_ul_ready && g_ul_on && mode != now;
     const uint64_t seq = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE);
-    const uint32_t hold = __atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE);
-    const bool fg = __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE);
-    if ((wanted && !s_expired) || ran)
+    const bool changed = rs != generation || applied != now;
+    if (!since || changed || mode != requested || !wanted) { since = tsc(); expired = false; }
+    generation = rs;
+    applied = now;
+    requested = mode;
+    if (wanted && !expired && TSC_NS(since, tsc()) >= 15000000000ull)
     {
-        s_seq0 = seq;
-        if (!(hold & 1u))
-        {
-            s_t0 = tsc();
-            __atomic_or_fetch(&g_f4q_fg_hold, 1u, __ATOMIC_ACQ_REL);
-            if (fg)
-                F4L("F4q: Frame gen held through the game's reset (%s; real frames only)\n",
-                    ran ? "it ran" : "asked");
-        }
-        return;
+        expired = true;
+        F4L("FG reset request expired after 15 s, waiting for 30 stable frames\n");
     }
-    if (!(hold & 1u))
-        return;
-    const bool late = TSC_NS(s_t0, tsc()) >= 15000000000ull;
-    if (seq - s_seq0 >= 30u || late)
+    if (changed || (wanted && !expired))
     {
+        stable = seq;
+        __atomic_or_fetch(&g_f4q_fg_hold, 1u, __ATOMIC_ACQ_REL);
+    }
+    else if (seq - stable >= 30u)
         __atomic_and_fetch(&g_f4q_fg_hold, ~1u, __ATOMIC_ACQ_REL);
-        s_expired = late && wanted;
-        if (fg)
-            F4L("F4q: Frame gen back after the reset (%s; MOTION's history starts over)\n",
-                late ? "15 s: the reset did not come" : "30 real frames since it ran");
-    }
 }
 
 /* Live Frame Gen ON/OFF state machine (runs on the frame worker from f4q_poll):
  * - OFF at boot costs 0 MiB (no g_f4fg_pool, no g_backend, no mvfg).
  * - Toggling F4FG_FLAG ON builds the compact diet store + MOTION live (~178 MiB) without reboot.
- * - Toggling F4FG_FLAG OFF drains in-flight frames (30 frames / 1.5 s), destroys mvfg + g_backend + g_f4fg_pool,
- *   and returns the full ~178 MiB immediately back to the kernel. */
+ * - OFF stops admission. Retain allocations until present, GPU and ES completion are confirmed. */
 enum
 {
     F4FG_LIVE_OFF = 0,
@@ -4140,8 +4021,32 @@ enum
     F4FG_LIVE_STOPPING = 2
 };
 static volatile int g_f4fg_live_state = F4FG_LIVE_OFF;
+static uint64_t fg_stop_seq();
+static bool marker_reached(uint64_t seq);
+static uint64_t fg_stop_marker, fg_stop_target;
 static uint64_t g_f4fg_stop_t0 = 0, g_f4fg_stop_seq0 = 0, g_f4fg_stop_last_seq = 0;
-static bool g_f4fg_live_fail = false;
+static uint32_t f4fg_failed_size;
+static int f4fg_failed_mode;
+static uint64_t f4fg_sizes()
+{
+    uint64_t key = 0;
+    if (mv_plausible(MV_OBJ_FALLBACK))
+        for (int i = 0; i < 4; ++i)
+            key = (key << 16) | (ul_ld32(MV_OBJ_FALLBACK, 0x44 + 4*i) & 0xffffu);
+    return key;
+}
+static uint64_t f4fg_failed_sizes;
+static void f4fg_failure_snapshot()
+{
+    f4fg_failed_size = g_ul_applied;
+    f4fg_failed_mode = f4_selected_mode();
+    f4fg_failed_sizes = f4fg_sizes();
+    fg_retry.at = tsc();
+    fg_retry.memory = __atomic_load_n(&g_f4fg_low_memory, __ATOMIC_ACQUIRE);
+    if (fg_retry.memory) f4fg_free(&fg_retry.big, &fg_retry.sum);
+    __atomic_store_n(&g_f4fg_live_fail, fg_retry.memory, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4fg_retrying, !fg_retry.memory, __ATOMIC_RELEASE);
+}
 
 static void f4fg_live_poll(void)
 {
@@ -4150,21 +4055,35 @@ static void f4fg_live_poll(void)
     const int y = __atomic_load_n(&g_f4n_yield, __ATOMIC_SEQ_CST);
     if (y == F4N_Y_STOPPING || y == F4N_Y_WAITK)
         return; /* do not race F4n's 4K store yield */
-    const bool want = sw_on(F4FG_FLAG);
+    const bool asked = sw_on(F4FG_FLAG);
+    if (!asked) __atomic_store_n(&g_f4n_gave, false, __ATOMIC_RELEASE);
+    const bool want = asked && !__atomic_load_n(&g_f4n_gave, __ATOMIC_ACQUIRE);
     const int st = g_f4fg_live_state;
     if (st == F4FG_LIVE_OFF)
     {
         if (!want)
         {
-            g_f4fg_live_fail = false;
+            __atomic_store_n(&g_f4fg_live_fail, false, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_f4fg_retrying, false, __ATOMIC_RELEASE);
             return;
         }
-        if (g_f4fg_live_fail)
-            return;
         if (g_f4.phase == F4P_BUILDING || g_f4.phase == F4P_DRAINING || f4v_staged())
             return; /* wait until any active upscaler transition settles */
+        const bool retry = __atomic_load_n(&g_f4fg_live_fail, __ATOMIC_ACQUIRE) ||
+                           __atomic_load_n(&g_f4fg_retrying, __ATOMIC_ACQUIRE);
+        const bool same = retry && g_ul_applied == f4fg_failed_size &&
+                          f4fg_sizes() == f4fg_failed_sizes && f4_selected_mode() == f4fg_failed_mode;
+        if (same && !fg_retry.due()) return;
         uint64_t big0 = 0, sum0 = 0;
         f4fg_free(&big0, &sum0);
+        if (same && fg_retry.memory && !fg_retry.enough(big0, sum0, fg_retry_block, fg_retry_need))
+        {
+            fg_retry.at = tsc();
+            return;
+        }
+        __atomic_store_n(&g_f4fg_retrying, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_f4fg_live_fail, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_f4fg_low_memory, false, __ATOMIC_RELEASE);
         F4L("F4i live: Frame gen ON requested live (kernel free %.1f MiB, largest %.1f MiB) - building diet store\n",
             (double)sum0 / 1048576.0, (double)big0 / 1048576.0);
         flog("/data/ps5-framegen-logs/ps5-worker.txt",
@@ -4186,6 +4105,8 @@ static void f4fg_live_poll(void)
 #if G6_FSR4_LSFG
             f4t_start();
 #endif
+            es_live_resume(); /* v1.3.1: re-allow ES admission once FG resources are rebuilt */
+            f4n_reopen(true);
             g_f4fg_live_state = F4FG_LIVE_ON;
             uint64_t big1 = 0, sum1 = 0;
             f4fg_free(&big1, &sum1);
@@ -4198,8 +4119,9 @@ static void f4fg_live_poll(void)
         }
         else
         {
-            g_f4fg_live_fail = true;
-            F4L("F4i live: Frame gen live build refused (toggle OFF then ON after freeing memory / lowering render to retry)\n");
+            f4fg_failure_snapshot();
+            f4n_reopen(false);
+            F4L("F4i live: Frame gen refused, waiting for retry\n");
         }
         return;
     }
@@ -4208,11 +4130,21 @@ static void f4fg_live_poll(void)
         if (want)
             return;
         __atomic_store_n(&g_f4fg_on, false, __ATOMIC_SEQ_CST);
+        es_live_stop(); /* v1.3.1: halt ES admission & cancel pending ES_READY slots before draining */
         g_f4fg_stop_t0 = tsc();
         g_f4fg_stop_seq0 = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE);
-        g_f4fg_stop_last_seq = __atomic_load_n(&g_worker_done, __ATOMIC_ACQUIRE);
+        g_f4fg_stop_last_seq = fg_stop_seq();
+        fg_stop_marker = fg_stop_target = 0;
+        for (auto &slot : g_slots)
+        {
+            int state = SLOT_READY;
+            if (!__atomic_compare_exchange_n(&slot.state, &state, SLOT_MISSED, false,
+                                              __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
+                state == SLOT_CALLED && slot.seq > fg_stop_marker)
+                fg_stop_marker = slot.seq;
+        }
         g_f4fg_live_state = F4FG_LIVE_STOPPING;
-        F4L("F4i live: Frame gen OFF requested live - F4e drain until present_done & GPU label reach seq %llu\n",
+        F4L("F4i live: Frame gen OFF requested live - drain CPU through seq %llu and wait for chain/ES markers\n",
             (unsigned long long)g_f4fg_stop_last_seq);
         flog("/data/ps5-framegen-logs/ps5-worker.txt",
              "fsr4 F4i live: Frame gen OFF - F4e drain to seq %llu before teardown\n",
@@ -4221,32 +4153,18 @@ static void f4fg_live_poll(void)
     }
     if (st == F4FG_LIVE_STOPPING)
     {
-        /* F4e-grade safe drain:
-         *  1. CPU consumer (present thread) must have finished g_f4fg_stop_last_seq (g_present_done >= last_seq)
-         *     and no async freeze-capture write (g_f4s_write_req) may be reading g_backend mapped memory;
-         *  2. GPU inline marker (*g_label, flushed from CPU cache) must have reached g_f4fg_stop_last_seq
-         *     (or safe unsubmitted fallback: >3 s + >=30 more flips, or 10 s pause timeout). */
         const uint64_t frames = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE) - g_f4fg_stop_seq0;
+        /* Present owns CPU buffers. CALLED slots and ES snapshots have separate GPU markers. */
         const uint64_t ns = TSC_NS(g_f4fg_stop_t0, tsc());
         const uint64_t pdone = __atomic_load_n(&g_present_done, __ATOMIC_ACQUIRE);
         const bool cpu_done = (g_f4fg_stop_last_seq == 0 || (int64_t)(pdone - g_f4fg_stop_last_seq) >= 0) &&
                               !__atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE);
-        if (!cpu_done && ns < 10000000000ull)
-            return;
-        bool gpu_done = (g_f4fg_stop_last_seq == 0);
-        uint32_t lbl_val = 0;
-        if (!gpu_done && g_label)
-        {
-            ps5vk_flush_cpu_cache((const void *)g_label, 4);
-            lbl_val = *g_label;
-            gpu_done = (int32_t)(lbl_val - (uint32_t)g_f4fg_stop_last_seq) >= 0;
-        }
-        if (!(ns >= 250000000ull && (gpu_done || (ns >= 3000000000ull && frames >= 30u) || ns >= 10000000000ull)))
-            return;
-        if (!gpu_done)
-            F4L("F4i live: drain fallback (seq %llu, GPU label %u, pdone %llu, %llu flips, %.0f ms)\n",
-                (unsigned long long)g_f4fg_stop_last_seq, lbl_val, (unsigned long long)pdone,
-                (unsigned long long)frames, (double)ns / 1e6);
+        if (!es_live_idle()) return;
+        const bool later = f4_later_label(fg_stop_target, ns, frames);
+        const bool gpu_done = later || ((!fg_stop_marker || (g_chain_marker && marker_reached(fg_stop_marker))) &&
+                                        es_live_gpu_done());
+        static bool warned;
+        if (ns < 250000000ull || !f4_retired(cpu_done, gpu_done, ns, warned, "FG")) return;
         uint64_t big0 = 0, sum0 = 0;
         f4fg_free(&big0, &sum0);
         f4s_live_teardown();
@@ -4260,7 +4178,7 @@ static void f4fg_live_poll(void)
         bool pool_freed = false;
         uint32_t left = 0;
         const uint64_t was_bytes = g_f4fg_pool_bytes;
-        if (g_f4fg_pool != VK_NULL_HANDLE && g_f4fg_pool != g_f4n_split_pool)
+        if (g_f4fg_pool != VK_NULL_HANDLE)
         {
             VmaDetailedStatistics vst = {};
             vmaCalculatePoolStatistics(g_f4.va, g_f4fg_pool, &vst);
@@ -4277,7 +4195,8 @@ static void f4fg_live_poll(void)
         uint64_t big1 = 0, sum1 = 0;
         f4fg_free(&big1, &sum1);
         g_f4fg_live_state = F4FG_LIVE_OFF;
-        g_f4fg_live_fail = false;
+        f4n_reopen(false);
+        __atomic_store_n(&g_f4fg_live_fail, false, __ATOMIC_RELEASE);
         F4L("F4i live: Frame gen OFF teardown complete (%llu frames, %.0f ms): pool %.1f MiB %s (left=%u); kernel free "
             "%.1f -> %.1f MiB (heap reclaimed %.1f MiB)\n",
             (unsigned long long)frames, (double)ns / 1e6, (double)was_bytes / 1048576.0,
@@ -4306,11 +4225,7 @@ static void f4q_poll(void)
         if (__atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST) && !__atomic_load_n(&g_ul_out_ok, __ATOMIC_SEQ_CST))
             __atomic_store_n(&g_ul_out_ok, true, __ATOMIC_SEQ_CST);
     }
-    if (y == F4N_Y_STOPPING || y == F4N_Y_WAITK)
-    {
-        f4q_yield_step(y);
-        y = __atomic_load_n(&g_f4n_yield, __ATOMIC_SEQ_CST);
-    }
+    if (g_f4fg_live_state == F4FG_LIVE_STOPPING) return;
     if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE))
         return; /* no live upscaler this launch: no Output row */
     const uint32_t applied = g_ul_applied;
@@ -4351,7 +4266,14 @@ static void f4q_poll(void)
     int ng = g;
     if (g == F4Q_G_IDLE && s_want >= 2) /* two polls in a row: a second to press back */
     {
+        // One-time default for both routes. Later explicit Render changes remain authoritative.
+        if (g_f4fg_on && g_ul_boot_s90 > UL_RENDER_BITS[UL_1080] && !sw_on(UL_FLAG_720))
+        {
+            sw_set(UL_FLAG_1080, true);
+            __atomic_store_n(&g_render_size, 1, __ATOMIC_RELEASE);
+        }
         const uint64_t k = f4q_kfree();
+        if (g_ul_boot_s90 <= UL_RENDER_BITS[UL_1080]) g_f4q_up_seen = true;
         if (g_f4q_up_seen && k >= F4Q_RESET_NEED)
             ng = F4Q_G_OPEN;
         else if (g_f4q_up_seen)
@@ -4432,7 +4354,8 @@ static void f4q_poll(void)
     /* OPEN: F4n's layout gives MOTION's store first - the kernel was judged above, before MOTION stops (fix (a)) */
     if (y == F4N_Y_CAN && __atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST))
     {
-        f4q_yield_step(y);
+        __atomic_store_n(&g_f4n_gave, true, __ATOMIC_RELEASE);
+        f4fg_live_poll();
         return;
     }
     if (y == F4N_Y_STOPPING || y == F4N_Y_WAITK)
@@ -4451,6 +4374,11 @@ static void f4q_poll(void)
      * the same gate; short, 1080p -> 4K stays and the log says why */
     if ((applied & UL_OUT4K) != 0 && __atomic_load_n(&g_f4q_step_r, __ATOMIC_ACQUIRE) >= 0)
     {
+        if (g_f4fg_on)
+        {
+            __atomic_store_n(&g_f4q_step_r, -1, __ATOMIC_RELEASE);
+            return;
+        }
         const uint64_t k = f4q_kfree();
         if (k >= F4Q_RESET_NEED)
         {
@@ -5008,54 +4936,29 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
         gs_up_start(sum); /* without Frame gen in the build: no baseline, the fuse stays off */
     }
 #endif
-    /* F4b: FSR4's memory NOW, while the kernel still has it (on the console every chain failed for memory when it was
-     * asked for at the first pick, after the game's resets): one block for the largest chain - both its output-size
-     * images, the recurrent state, the scratch buffer - plus the weights, the UBOs, the shared small images and a
-     * margin; kept for the session, every chain cut from it (a VMA pool of exactly one block). */
+    // Inventory is diagnostic. Each actual pool is admitted against current free memory.
     {
-        /* F4c: each chain's own need - its three output-size images, its scratch, its weights - and the block is the
-         * largest of them + a margin (alignment between images and buffers, the UBOs, the 8x8 / exposure images),
-         * if that is 400 MiB at the most; else the teacher pairs that do not fit are left out (their size pair then
-         * shows GAME TAA under FSR4 FULL) and the block is the largest of the rest */
 #if G6_HELIXSR_BYOF
         hx_byof_init_variants();
 #endif
-        const uint64_t margin = 16ull << 20, cap = 400ull << 20;
-        uint64_t one[F4_NVAR], need = 0, need_all = 0; /* F4j: need_all = the block with the 4K pairs kept too */
+        const uint64_t margin = 16ull << 20;
+        uint64_t one[F4_NVAR], need = 0;
         uint64_t need_1440 = 0;                        /* F4m: the block with the 1440p-output pairs only */
 #if G6_FSR4_FG
         uint64_t diet_take = 0;
         if (g_f4fg_asked)
         {
-            uint64_t all = 0, n1440 = 0;
-            for (int v = 0; v < F4_NVAR; v++)
-            {
-                const f4_variant &V = f4_var_tab[v];
-#if G6_HELIXSR_BYOF
-#if G6_F4_EXTERNAL
-                if (V.family < 2 && !f4_ext_available(V.family)) continue;
-#endif
-                uint64_t o = V.family == 2 ? hx_bundle_need(V.scratch)
-                           : V.family == 3 ? (uint64_t)V.scratch
-                                           : ((uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch);
-                if (V.family >= 2 && o == 0u)
-                    continue;
-#else
-                uint64_t o = (uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch;
-#endif
-                for (int i = 0; i < F4_NW; i++)
-                    if (f4_w_used(V, i))
-                        o += f4_w_tab[i].bytes + 0x10000u;
-                const bool over = (V.family >= 1) &&
-                                  ((o + margin + 0x1fffffull) & ~0x1fffffull) > cap;
-                if (!over && o > all)
-                    all = o;
-                if (!over && V.oh != 2160u && o > n1440)
-                    n1440 = o;
-            }
-            all = (all + margin + 0x1fffffull) & ~0x1fffffull;
-            if (n1440)
-                n1440 = (n1440 + margin + 0x1fffffull) & ~0x1fffffull;
+            // Dynamic pools charge only the selected family and render size. A missing
+            // pair falls back to GAME TAA, which has no neural pool.
+            const bool out4k = sw_on(UL_FLAG_OUT4K);
+            const unsigned launch = g_ul_boot_rh ? g_ul_boot_rh :
+                mv_plausible(MV_OBJ_FALLBACK) ? ul_ld32(MV_OBJ_FALLBACK, 0x48) : 0u;
+            const unsigned render = sw_on(UL_FLAG_720) ? 720u :
+                sw_on(UL_FLAG_1080) || (out4k && launch > 1080) ? 1080u : launch;
+            // Zero denotes an unavailable layout in f5_tier, so GAME TAA uses a one-byte sentinel.
+            const uint64_t a = f4_selected_bytes(render, out4k ? 2160u : 1440u);
+            const uint64_t b = f4_selected_bytes(render, 1440u);
+            const uint64_t all = a ? a : 1, n1440 = b ? b : 1;
             g_f4q_diet = f4q_diet_decide(device, allocator, all, n1440, &diet_take);
         }
         const bool fg_holds_4k = g_f4fg_asked && (!g_f4q_diet || g_f5_x3 || g_f4o_lsfg);
@@ -5081,39 +4984,18 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
             for (int i = 0; i < F4_NW; i++)
                 if (f4_w_used(V, i))
                     one[v] += f4_w_tab[i].bytes + 0x10000u;
-            const uint64_t rounded = (one[v] + margin + 0x1fffffull) & ~0x1fffffull;
-            bool over = (V.family >= 1) && !hx_missing && rounded > cap;
-#if G6_HELIXSR_K_BYOF && G6_FSR4_FG
-            // Only a saved K 4K launch without FG can request a larger block.
-            // Keep the normal cap and FG sizing for all other variants.
-            if (over && V.family == 3 && V.oh == 2160u)
-            {
-                uint64_t big = 0, sum = 0;
-                f4fg_free(&big, &sum);
-                const bool saved = sw_on(UL_FLAG_KEEP) && sw_on(UL_FLAG_OUT4K) && sw_on(UL_FLAG_TAA) && sw_on(HXK_BYOF_FLAG);
-                over = !hxk::large_pool_ok(rounded, big, sum, F4FG_HEADROOM, g_f4fg_asked, saved);
-                F4L("HXK 4K: need %llu, largest %llu, total %llu, FG reserved %d, admitted %d\n",
-                    (unsigned long long)rounded, (unsigned long long)big, (unsigned long long)sum, g_f4fg_asked, !over);
-            }
-#endif
 #if G6_FSR4_FG
             const bool fg_out = !hx_missing && fg_holds_4k && V.oh == 2160u;
 #else
             const bool fg_out = false;
 #endif
-            g_f4.left_out[v] = hx_missing || over || fg_out;
-            g_f4n_fg_out[v] = !hx_missing && fg_out && !over;
-            if (!hx_missing && !over && V.oh == 2160u)
-            {
-                const uint64_t two = (uint64_t)V.ow * V.oh * 16u, rest = one[v] > two ? one[v] - two : 0;
-                g_f4n_rest = rest > g_f4n_rest ? rest : g_f4n_rest;
-            }
+            g_f4.left_out[v] = hx_missing || fg_out;
+            g_f4n_fg_out[v] = !hx_missing && fg_out;
+            if (!hx_missing && V.oh == 2160u) g_f4n_has_4k = true;
             F4L("  chain %-8s (%s, %s): %d kernels, needs %.1f MiB%s%s%s\n", V.name,
                 V.family == 3 ? "HELIXSR K" : V.family == 2 ? "HELIXSR E" : V.family ? "FSR4 FULL" : "FSR4", V.what,
                 V.nk, (double)one[v] / 1048576.0,
                 hx_missing ? " - MISSING model pack in " HX_BYOF_DIR
-                : over && V.family == 3 ? " - LEFT OUT: save K at 4K with FG off and restart, or insufficient memory"
-                : over     ? " - LEFT OUT: over the 400 MiB the reservation may take"
                 : fg_out   ? (g_f5_x3      ? " - LEFT OUT while Frame gen x3 runs (F5): Output stays 1440P"
                               : g_f4o_lsfg ? " - LEFT OUT: the Generator row is LSFG at launch (F4o): Output stays 1440P"
                                            : " - LEFT OUT while Frame gen runs (F4i); Output 4K brings it back (F4n)")
@@ -5127,14 +5009,11 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
                                                    : " - native AA with FSR4's QUALITY model (its Native AA model is not embedded)");
             if (!g_f4.left_out[v])
                 need = one[v] > need ? one[v] : need;
-            if (!over)
-                need_all = one[v] > need_all ? one[v] : need_all;
-            if (!over && V.oh != 2160u)
+            if (!hx_missing && V.oh != 2160u)
                 need_1440 = one[v] > need_1440 ? one[v] : need_1440;
         }
         need += margin;
         need = (need + 0x1fffffull) & ~0x1fffffull;
-        g_f4j_need_all = (need_all + margin + 0x1fffffull) & ~0x1fffffull;
         g_f4m_need_1440 = (need_1440 + margin + 0x1fffffull) & ~0x1fffffull;
 #if G6_FSR4_FG
         if (g_f4q_diet && !g_f5_x3 && !g_f4o_lsfg && diet_take)
@@ -5171,7 +5050,10 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
     if (g_f4fg_asked || sw_on(F4M_DRY_FLAG))
         f4m_fsr3_dry(device, allocator); /* F4m part B: FSR 3.1 FG's memory as UE sizes it, nothing kept */
     if (g_f4fg_asked)
-        f4n_after_fg(device, allocator); /* F4n: can Output 4K take MOTION's store - or FSR4's 4K pairs back now */
+    {
+        f4n_after_fg();
+        if (!g_f4fg_on) f4fg_failure_snapshot();
+    }
     f4s_start(); /* F4s: /data/ps5-fg-f4s-ms, -off, the unfinished-build marker (FSR3 is built later, on the worker) */
 #if G6_FSR4_LSFG
     f4t_start(); /* F4t: /data/ps5-fg-f4t-ms, -on, -off, the crash markers (LSFG is built later, on the worker) */
@@ -5206,18 +5088,28 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 /* twice a second, with the other switches */
 static void f4_poll(void)
 {
-    const bool taa = sw_on(UL_FLAG_TAA);
-#if G6_HELIXSR_BYOF
-    __atomic_store_n(&g_f4_flag,
-                     !taa ? 0
+    const int selected = f4_selected_mode();
 #if G6_HELIXSR_K_BYOF
-                     : sw_on(HXK_BYOF_FLAG) ? 4
-#endif
-                     : sw_on(HX_BYOF_FLAG) ? 3 : sw_on(F4_FLAG_FULL) ? 2 : sw_on(F4_FLAG) ? 1 : 0,
-                     __ATOMIC_RELEASE);
+    hxk_requested_rg16 = sw_on(HXK_RG16_FLAG);
+    const bool changing_k = selected == 4 && hxk_requested_rg16 != hxk_rg16;
 #else
-    __atomic_store_n(&g_f4_flag, !taa ? 0 : sw_on(F4_FLAG_FULL) ? 2 : sw_on(F4_FLAG) ? 1 : 0, __ATOMIC_RELEASE);
+    const bool changing_k = false;
 #endif
+    const bool handing_back = selected != g_f4_flag || changing_k;
+    if (!handing_back || !f4_taa_warming())
+        __atomic_store_n(&g_f4_flag, selected, __ATOMIC_RELEASE);
+    for (int v = 0; v < F4_NVAR; ++v)
+    {
+        f4_retry &retry = f4_wait[v];
+        if (!retry.memory || !g_f4.failed[v] || !retry.due() || f4_var_tab[v].family != selected - 1)
+            continue;
+        retry.at = tsc();
+        uint64_t big, sum;
+        f4_device_free(&big, &sum);
+        const uint64_t need = f4_variant_pool_bytes(v);
+        if (retry.enough(big, sum, need, need))
+            retry.memory = g_f4.failed[v] = false;
+    }
     const int jm = sw_on(F4_FLAG_JIT_GAME) ? 1 : sw_on(F4_FLAG_JIT_X) ? 2 : sw_on(F4_FLAG_JIT_Y) ? 3 : 0;
     if (jm != g_f4_jitmode) /* F4e: the FSR4 jitter row changed - the jitter's phase once more (this thread and
                              * f4_build_step, both the worker, are the only writers of the request) */
@@ -5235,7 +5127,8 @@ static void f4_poll(void)
     __atomic_store_n(&g_f4_rcashdr_off, sw_on(F4_FLAG_RCAS_HDR_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2c */
     __atomic_store_n(&g_f4_rcasdark_off, sw_on(F4_FLAG_RCAS_DARK_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2e */
     __atomic_store_n(&g_f4_hist_off, sw_on(F4_FLAG_HIST_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2b */
-    __atomic_store_n(&g_f4_skiptaa, sw_on(F4_FLAG_SKIP_TAA) ? 1 : 0, __ATOMIC_RELEASE); /* F4f, experimental */
+    __atomic_store_n(&g_f4_skiptaa, !handing_back && !g_f4_reset_pending && !sw_on(F4_FLAG_RUN_TAA),
+                     __ATOMIC_RELEASE);
     {
         /* F4r (P3): the motion factor's file (opened only while the switch cache says it is there) */
         const int k = sw_on(F4R_MVK_FILE) ? f4r_read_int(F4R_MVK_FILE, 1000) : 1000;
@@ -5396,6 +5289,7 @@ static void f4_poll(void)
                 (void)__atomic_compare_exchange_n(&g_f4_slots[i].state, &ready, F4S_NONE, false, __ATOMIC_ACQ_REL,
                                                   __ATOMIC_ACQUIRE);
             }
+            g_f4.drain_label_target = 0;
             g_f4.drain_t0 = tsc();
             g_f4.drain_calls = __atomic_load_n(&g_f4c.calls, __ATOMIC_ACQUIRE);
             g_f4.phase = F4P_DRAINING;
@@ -5462,17 +5356,18 @@ static bool f4_pool_ensure(int v)
         return false;
     if (g_f4.pool)
     {
-        if (g_f4.pool_bytes >= need && g_f4.pool_bytes <= need + (24ull << 20))
+        if (g_f4.pool_bytes >= need && (g_drv_pool_bytes || g_f4.pool_bytes <= need + (24ull << 20)))
             return true; /* already right-sized for this tier */
         f4_pool_release("resizing for next upscaler");
         if (g_f4.pool)
             return g_f4.pool_bytes >= need; /* could not destroy; reuse if large enough */
     }
     uint64_t big = 0, sum = 0;
-    f4_kernel_free(&big, &sum);
 #if G6_FSR4_FG
+    f4_device_free(&big, &sum);
     const uint64_t guard = F4FG_HEADROOM;
 #else
+    f4_device_free(&big, &sum);
     const uint64_t guard = 80ull << 20;
 #endif
     if (big < need || sum < need + guard)
@@ -5502,7 +5397,7 @@ static bool f4_pool_ensure(int v)
     }
     g_f4.pool_bytes = need;
     uint64_t big1 = 0, sum1 = 0;
-    f4_kernel_free(&big1, &sum1);
+    f4_device_free(&big1, &sum1);
     F4L("pool: allocated %.1f MiB for %s (kernel free %.1f -> %.1f MiB)\n", (double)need / 1048576.0,
         f4_var_tab[v].name, (double)sum / 1048576.0, (double)sum1 / 1048576.0);
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
@@ -5516,6 +5411,20 @@ static void f4_tick(void)
 {
     if (!g_f4.deferred || g_label == nullptr)
         return;
+#if G6_HELIXSR_K_BYOF
+    if (hxk_requested_rg16 != hxk_rg16 && g_f4.phase == F4P_NONE)
+    {
+        hxk_rg16 = hxk_requested_rg16;
+        hxk_f4_probe(g_f4.max_extent_2d);
+        for (int i = 0; i < HXK_BYOF_PAIRS; ++i)
+        {
+            const int v = F4_FSR4_NVAR + HX_BYOF_PAIRS + i;
+            f4_var_tab[v].scratch = g_hxk_pairs[i].vram_bytes;
+            f4_wait[v].memory = g_f4.failed[v] = false;
+        }
+        F4L("K history format: %s\n", hxk_rg16 ? "RG16F" : "R16F");
+    }
+#endif
     const int mode = __atomic_load_n(&g_f4_flag, __ATOMIC_ACQUIRE); /* 0 off, 1 FSR4, 2 FSR4 FULL */
     const bool flag = mode != 0;
     /* F4b: FSR4 picked again (off -> on, or the other of FSR4 / FSR4 FULL): a chain that failed may be tried once
@@ -5524,7 +5433,7 @@ static void f4_tick(void)
         for (int v = 0; v < F4_NVAR; v++)
         {
             g_f4.retried[v] = false;
-            if (g_f4.failed[v])
+            if (g_f4.failed[v] && !f4_wait[v].memory)
             {
                 g_f4.failed[v] = false;
                 F4L("chain %s: FSR4 picked again - one more try\n", f4_var_tab[v].name);
@@ -5598,6 +5507,9 @@ static void f4_tick(void)
                 K.oh == f4_var_tab[v].oh && !g_f4.failed[v] && !g_f4.left_out[v] &&
                 (flag ? f4_var_tab[v].family == mode - 1 : g_f4.var == v))
                 want = v;
+#if G6_HELIXSR_K_BYOF
+    if (hxk_requested_rg16 != hxk_rg16 && mode == 4 && !f4_taa_warming()) want = -1;
+#endif
     switch (g_f4.phase)
     {
     case F4P_NONE:
@@ -5671,6 +5583,7 @@ static void f4_tick(void)
                 (void)__atomic_compare_exchange_n(&g_f4_slots[i].state, &ready, F4S_NONE, false, __ATOMIC_ACQ_REL,
                                                   __ATOMIC_ACQUIRE);
             }
+            g_f4.drain_label_target = 0;
             g_f4.drain_t0 = tsc();
             g_f4.drain_calls = __atomic_load_n(&g_f4c.calls, __ATOMIC_ACQUIRE);
             g_f4.phase = F4P_DRAINING;
@@ -5684,7 +5597,8 @@ static void f4_tick(void)
                 ;
             if (active && have)
                 for (int v = 0; v < F4_NVAR; ++v)
-                    if (g_f4.failed[v] && !g_f4.retried[v] && f4_var_tab[v].family == mode - 1)
+                    if (g_f4.failed[v] && !f4_wait[v].memory && !g_f4.retried[v] &&
+                        f4_var_tab[v].family == mode - 1)
                     {
                         g_f4.failed[v] = false;
                         g_f4.retried[v] = true;
@@ -5717,14 +5631,9 @@ static void f4_tick(void)
         ps5vk_flush_cpu_cache((const void *)f4_marker(), 4);
         const uint64_t last = __atomic_load_n(&g_f4c.last_seq, __ATOMIC_ACQUIRE);
         const bool ran = last == 0 || (int32_t)(*f4_marker() - (uint32_t)last) >= 0;
-        /* not by time alone: a block the GPU has not run yet may still be queued (a pause, rest mode) - freed unseen
-         * only once the game has recorded 30 more frames since, i.e. that block was never submitted */
-        const uint64_t more = __atomic_load_n(&g_f4c.calls, __ATOMIC_ACQUIRE) - g_f4.drain_calls;
         if (busy != 0)
         {
-            /* said once a drain, and only when it has lasted: a thread inside for 2 s is stopped (a debugger, a
-             * suspend), not slow - the chain stays until it is out, however long (freeing under it is the one thing
-             * this guards against; a render thread that never comes out means the game is gone) */
+            g_f4.drain_label_target = 0;
             if (ns > 2000000000ull && !g_f4.said_inflight)
             {
                 g_f4.said_inflight = true;
@@ -5734,15 +5643,12 @@ static void f4_tick(void)
             }
             break;
         }
-        if (ns > 200000000ull && (ran || (ns > 3000000000ull && more >= 30u)))
-        {
-            if (!ran)
-                F4L("chain %s: the last inserted block (%llu) did not report after 3 s and %llu more frames (marker "
-                    "%u) - never submitted: freed\n",
-                    f4_var_tab[g_f4.var].name, (unsigned long long)last, (unsigned long long)more,
-                    (unsigned)*f4_marker());
+        static bool warned;
+        const uint64_t calls = __atomic_load_n(&g_f4c.calls, __ATOMIC_ACQUIRE) - g_f4.drain_calls;
+        const bool later = f4_later_label(g_f4.drain_label_target, ns, calls);
+        const bool complete = ran || later;
+        if (ns > 200000000ull && f4_retired(!busy, complete, ns, warned, "neural chain"))
             f4_variant_destroy();
-        }
         break;
     }
     default:
@@ -6307,7 +6213,7 @@ static void *f4_status_thread(void *)
             F4L("15 s TAA skip: Game TAA under FSR4 = %s | frames with the TAA's dispatches skipped %llu (%llu "
                 "dispatch packets), frames with our block where the TAA still ran because its words did not pass the "
                 "list %llu | in all: %llu frames, %llu packets, %llu not passed\n",
-                __atomic_load_n(&g_f4_skiptaa, __ATOMIC_ACQUIRE) ? "SKIP (experimental)" : "RUN (the default)",
+                __atomic_load_n(&g_f4_skiptaa, __ATOMIC_ACQUIRE) ? "SKIP (default)" : "RUN",
                 (unsigned long long)(sk[0] - w_skip[0]), (unsigned long long)(sk[1] - w_skip[1]),
                 (unsigned long long)(sk[2] - w_skip[2]), (unsigned long long)sk[0], (unsigned long long)sk[1],
                 (unsigned long long)sk[2]);

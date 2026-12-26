@@ -14,13 +14,14 @@ struct Variant {uint32_t lw,lh,ow,oh; int family,scratch,nk; Kernel k[1];};
 static Variant f4_var_tab[]={{1280,720,3840,2160,2,1,1,{}},{1280,720,3840,2160,1,1,1,{}},
                              {1920,1080,3840,2160,2,1,1,{}}};
 static struct { int phase,mode_prev,var=-1,step,base=1,bytes;
-    const char *failure[3]; bool failed[3],retried[3],left_out[3],dead,said_inflight; uint64_t drain_t0,drain_calls; } g_f4;
+    const char *failure[3]; bool failed[3],retried[3],left_out[3],dead,said_inflight; uint64_t drain_t0,drain_calls,drain_label_target; } g_f4;
 static struct {int state;} g_f4_slots[2];
 static struct {uint64_t inserted,calls,last_seq;} g_f4c;
 static int g_f4_flag=3,g_ul_on=1,g_f4_live_var=-1,g_f4_inflight,steps,freed,filled;
 static uint64_t g_f4_mark_at,g_f4_ns0,now,call;
 static bool f4sc_marked,have=true;
 static uint32_t marker;
+static uint32_t label, *g_label=&label;
 static uint32_t *f4_marker(){return &marker;}
 static uint64_t tsc(){return now;}
 static uint64_t f4_ns(){return now;}
@@ -35,6 +36,19 @@ static void f4_cache_missed(void) {}
 static void f4_variant_destroy(){freed++;g_f4.var=-1;g_f4.phase=F4P_NONE;}
 static void ps5vk_flush_cpu_cache(const void*,int){}
 static void f4_fill(uint64_t,Key){filled++;}
+static uint64_t g_f4_last_skip, g_flip_seq;
+static uint32_t g_ul_resets_done, g_ul_applied, g_ul_mode, g_f4q_fg_hold;
+static bool g_ul_ready = true;
+static int f4_selected_mode() { return g_f4_flag; }
+using f4_variant = Variant;
+static uint64_t f4_variant_pool_bytes(int v) { return v==1 ? 256 : 320; }
+#include "policy.inc"
+#include "retire.inc"
+enum { ES_RING=2, ES_NONE, ES_READY };
+static struct EsSlot { int state; } g_es_slots[ES_RING], *g_es_pending;
+static uint64_t g_es_last_hit;
+static uint32_t es_marker, *g_es_marker=&es_marker;
+#include "es.inc"
 static void tick(){
 #include "select.inc"
 }
@@ -47,6 +61,17 @@ static void compile(const uint32_t *code){
 #include "compile.inc"
 }
 int main(){
+    g_es_slots[0].state=ES_READY;
+    {
+        es_guard guard;
+        assert(!guard.blocked());
+        es_live_stop();
+        assert(guard.blocked() && !es_live_idle() && g_es_slots[0].state==ES_NONE);
+        g_es_pending=&g_es_slots[1];
+        __atomic_store_n(&g_es_last_hit, 17, __ATOMIC_RELEASE);
+    }
+    assert(es_live_idle() && !g_es_pending && !es_live_gpu_done());
+    es_marker=17;assert(es_live_gpu_done());
     compile(nullptr);
     assert(!submissions && !strcmp(failure, "model file read error"));
     uint32_t word=1;
@@ -86,9 +111,38 @@ int main(){
     have=true;K={1280,720,3840,2160};g_f4c.last_seq=8;tick();
     assert(g_f4.phase==F4P_DRAINING && g_f4_live_var==-1);
     now=300000000;tick();assert(freed==4);
+    now=12000000000ull;g_f4c.calls+=100;tick();assert(freed==4 && g_f4.phase==F4P_DRAINING);
     marker=8;g_f4_inflight=1;tick();assert(freed==4);
     g_f4_inflight=0;tick();assert(freed==5);
+    // Recorded but never submitted. A later queue label plus both grace periods retires it.
+    g_f4.phase=F4P_DRAINING;g_f4.var=2;g_f4c.last_seq=9;g_f4.drain_label_target=0;
+    g_f4.drain_t0=now;g_f4.drain_calls=g_f4c.calls;g_flip_seq=50;tick();
+    assert(g_f4.drain_label_target==52);
+    label=52;now+=2999999999ull;g_f4c.calls+=30;tick();assert(freed==5);
+    ++now;--g_f4c.calls;tick();assert(freed==5);
+    label=51;++g_f4c.calls;tick();assert(freed==5);
+    label=52;tick();assert(freed==6 && marker==8);
     g_f4.failed[1]=true;tick();assert(g_f4.phase==F4P_NONE);
     g_f4_flag=0;tick();g_f4_flag=2;tick();assert(g_f4.phase==F4P_BUILDING && !g_f4.failed[1]);
+    assert(f4_selected_bytes(720,2160)==256); // E on disk does not inflate Full
+    assert(!f4_selected_bytes(1080,2160));
+    g_f4_flag=3;assert(f4_selected_bytes(1080,2160)==320);
+    g_f4_live_var=2;g_f4_last_skip=100;g_f4c.calls=108;assert(f4_taa_warming());
+    g_f4c.calls=109;assert(!f4_taa_warming());
+    g_f4_last_skip=109;assert(f4_taa_warming());
+    now+=999999999;assert(f4_taa_warming());++now;assert(!f4_taa_warming());
+    assert(!f4_taa_warming()); // no restart with calls frozen
+    constexpr uint64_t M=1ull<<20;
+    f4_retry r{now,50*M,95*M,true};
+    assert(!r.due());now+=2000000000ull;assert(r.due());
+    assert(!r.enough(51*M,96*M,60*M,60*M));
+    assert(r.enough(50*M,111*M,60*M,60*M));
+    assert(r.enough(50*M,95*M,15*M,15*M));
+    g_ul_mode=1;g_f4q_fg_hold=8;f4q_reset_hold();assert(g_f4q_fg_hold==9);
+    now+=15000000000ull;g_flip_seq=30;f4q_reset_hold();assert(g_f4q_fg_hold==8);
+    g_ul_applied=1;++g_ul_resets_done;f4q_reset_hold();assert(g_f4q_fg_hold==9);
+    g_flip_seq+=29;f4q_reset_hold();assert(g_f4q_fg_hold==9);
+    ++g_ul_resets_done;f4q_reset_hold();g_flip_seq+=29;f4q_reset_hold();assert(g_f4q_fg_hold==9);
+    ++g_flip_seq;f4q_reset_hold();assert(g_f4q_fg_hold==8);
     puts("model_switch_test: cancellation, stale key, pause, drain, retry passed");
 }

@@ -245,6 +245,10 @@ static void ul_apply_after(uint64_t a, uint64_t b)
 }
 
 /* the wanted mode from the switches (the worker's switch cache) */
+#if G6_FSR4_F4
+static bool f4_reset_warming();
+static bool g_f4_reset_pending;
+#endif
 static uint32_t ul_switch_mode(void)
 {
     uint32_t r = sw_on(UL_FLAG_720) ? UL_720 : sw_on(UL_FLAG_1080) ? UL_1080 : UL_KEEP;
@@ -262,6 +266,7 @@ static uint32_t ul_switch_mode(void)
     /* F4j: Output 1440P at a launch whose post chain is below 1440p (post = render): the post chain goes up to 2/3,
      * so the game's TAA has an upscale step (called only while the hook is in; OFF forces UL_KEEP in ul_poll) */
     const bool up1440 = g_ul_out_ok && !out4k && g_ul_boot_s94 != UL_POST_1440;
+    if (r != UL_KEEP && UL_RENDER_BITS[r] == g_ul_boot_s90) r = UL_KEEP;
     return r | (out4k ? UL_OUT4K : 0u) | (up1440 ? UL_OUT1440 : 0u);
 }
 
@@ -418,8 +423,7 @@ static void ul_install(void)
          s94,
          out_ok      ? (post1440 ? "post already 1440p: 4K is one reset"
                                  : "post = render: GAME TAA raises the post chain to 1440p / 4K through the game's reset")
-         : can && fg_asked ? "Frame gen is ON this launch: the output stays 1440p until 4K is picked (F4n: MOTION then gives "
-                       "its store to FSR4)"
+         : can && fg_asked ? "4K pending Frame gen layout and memory admission"
          : s90 > UL_POST_1440 ? "the render is above the game's own 2/3"
                               : "the post chain is neither 2/3 nor the render's scale");
     __atomic_store_n(&g_ul_ready, true, __ATOMIC_RELEASE);
@@ -1348,7 +1352,13 @@ static void ul_poll(void)
         return;
     }
     const uint32_t m = g_ul_removing || g_ul_stuck ? (uint32_t)UL_KEEP : ul_switch_mode();
-    if (m != g_ul_mode)
+    bool warming = false;
+#if G6_FSR4_F4
+    g_f4_reset_pending = g_ul_removing || (g_ul_stuck && !taa && g_ul_applied == UL_KEEP) ||
+                         m != g_ul_applied || sw_on(F4R_RESET_FLAG);
+    warming = g_f4_reset_pending && f4_reset_warming();
+#endif
+    if (!warming && m != g_ul_mode)
     {
         flog(UL_LOG, "upscale: render resolution / output %s -> %s (images made with %s)\n", ul_name(g_ul_mode),
              ul_name(m), ul_name(g_ul_applied));
@@ -1410,13 +1420,13 @@ static void ul_poll(void)
         ul_fxo_reset_due("the game's reset is due");
     }
     /* F4r (P2): the hand switch - one same-size reset a file (removed once seen) */
-    if (sw_on(F4R_RESET_FLAG))
+    if (!warming && sw_on(F4R_RESET_FLAG))
     {
         sw_set(F4R_RESET_FLAG, false);
         (void)ul_same_size_reset("F4r: same-size reset, " F4R_RESET_FLAG, true);
     }
     /* the wanted mode is not the one the images were made with: ask for the game's reset */
-    if (!g_ul_req_open && g_ul_mode != g_ul_applied)
+    if (!warming && !g_ul_req_open && g_ul_mode != g_ul_applied)
     {
         static uint32_t said_for = ~0u;
         static int said_slow = -1;
@@ -1466,7 +1476,7 @@ static void ul_poll(void)
         flog(UL_LOG, "upscale: Upscaler OFF: a later reset took the launch render - the hook goes out now\n");
     }
     /* OFF: the images are at the launch render again and no reset is pending or running - the game's pointer back */
-    if (g_ul_removing && !g_ul_req_open && g_ul_mode == UL_KEEP && g_ul_applied == UL_KEEP &&
+    if (!warming && g_ul_removing && !g_ul_req_open && g_ul_mode == UL_KEEP && g_ul_applied == UL_KEEP &&
         *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 && *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0)
         ul_hook_out();
     const uint64_t n = __atomic_load_n(&g_ul_changes, __ATOMIC_ACQUIRE);

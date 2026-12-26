@@ -28,7 +28,7 @@ struct Resources {
     }
 
     bool allocate(VkPhysicalDevice gpu,VkDevice device,const HxkLayout& l,
-                  VkDeviceSize remaining,bool tiles=false) {
+                  VkDeviceSize remaining,bool tiles=false,bool rg16=false) {
         if(dev || !gpu || !device || l.ow!=2560 || l.oh!=1440 || l.w84!=5120 ||
            l.h84!=2880 || l.w86!=640 || l.h86!=384 || l.win[3]!=80946432) return false;
         VkPhysicalDeviceProperties props{};
@@ -55,7 +55,8 @@ struct Resources {
                 VkImageCreateInfo a{};
                 a.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
                 a.imageType=VK_IMAGE_TYPE_2D;
-                a.format=format[i]=i<2 || i==4 || i==5 ? VK_FORMAT_R16G16_SFLOAT :
+                a.format=format[i]=i<2 ? VK_FORMAT_R16G16_SFLOAT :
+                    i==4 || i==5 ? (rg16 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16_SFLOAT) :
                                                             VK_FORMAT_R16G16B16A16_SFLOAT;
                 a.extent=i<2 ? VkExtent3D{1,1,1} : i<4 ? VkExtent3D{l.ow,l.oh,1} :
                          i<6 ? VkExtent3D{l.w84,l.h84,1} : VkExtent3D{l.w86,l.h86,1};
