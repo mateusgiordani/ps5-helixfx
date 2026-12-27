@@ -13,8 +13,8 @@ struct Kernel {const void *spv;};
 struct Variant {uint32_t lw,lh,ow,oh; int family,scratch,nk; Kernel k[1];};
 static Variant f4_var_tab[]={{1280,720,3840,2160,2,1,1,{}},{1280,720,3840,2160,1,1,1,{}},
                              {1920,1080,3840,2160,2,1,1,{}}};
-static struct { int phase,mode_prev,var=-1,step,base=1,bytes;
-    const char *failure[3]; bool failed[3],retried[3],left_out[3],dead,said_inflight; uint64_t drain_t0,drain_calls,drain_label_target; } g_f4;
+static struct { int max_extent_2d,phase,mode_prev,var=-1,step,base=1,bytes;
+    const char *failure[3]; bool failed[3],retried[3],left_out[3],dead,said_inflight; uint64_t last_want,drain_t0,drain_calls,drain_label_target; } g_f4;
 static struct {int state;} g_f4_slots[2];
 static struct {uint64_t inserted,calls,last_seq;} g_f4c;
 static int g_f4_flag=3,g_ul_on=1,g_f4_live_var=-1,g_f4_inflight,steps,freed,filled;
@@ -26,8 +26,11 @@ static uint32_t *f4_marker(){return &marker;}
 static uint64_t tsc(){return now;}
 static uint64_t f4_ns(){return now;}
 static uint64_t (*f4sc_clock)();
+static bool hold_4k;
+static bool f4q_4k_hold(){return hold_4k;}
 static bool f4v_staged(){return false;}
 static void f4sc_start(char*,size_t){}
+static void f4_cache_start_once(){}
 static void f4sc_mark(bool b){f4sc_marked=b;}
 static void f4_base_step(){}
 static void f4_build_tick(){steps++;}
@@ -49,6 +52,10 @@ static struct EsSlot { int state; } g_es_slots[ES_RING], *g_es_pending;
 static uint64_t g_es_last_hit;
 static uint32_t es_marker, *g_es_marker=&es_marker;
 #include "es.inc"
+enum { F4_FSR4_NVAR=1, HX_BYOF_PAIRS=1, HXK_BYOF_PAIRS=1 };
+static bool hxk_requested_rg16, hxk_rg16;
+static struct { int vram_bytes; } g_hxk_pairs[1];
+static void hxk_f4_probe(int) { g_hxk_pairs[0].vram_bytes = hxk_rg16 ? 2 : 1; }
 static void tick(){
 #include "select.inc"
 }
@@ -144,5 +151,19 @@ int main(){
     g_flip_seq+=29;f4q_reset_hold();assert(g_f4q_fg_hold==9);
     ++g_ul_resets_done;f4q_reset_hold();g_flip_seq+=29;f4q_reset_hold();assert(g_f4q_fg_hold==9);
     ++g_flip_seq;f4q_reset_hold();assert(g_f4q_fg_hold==8);
-    puts("model_switch_test: cancellation, stale key, pause, drain, retry passed");
+    // A failed RG16F allocation must not keep the R16F menu in a failed state.
+    g_f4.phase=F4P_NONE;g_f4.var=-1;g_f4_flag=0;
+    g_f4.failed[2]=f4_wait[2].memory=true;
+    g_f4.failure[2]="NOT ENOUGH MEMORY";
+    f4_load_begin(2,now);f4_load_failed("not enough memory");
+    hxk_rg16=true;hxk_requested_rg16=false;tick();
+    assert(!hxk_rg16 && f4_var_tab[2].scratch==1 && !g_f4.failed[2] && !f4_wait[2].memory);
+    assert(!g_f4.failure[2] && g_f4_load.state==F4L_NONE);
+    hxk_requested_rg16=true;tick();assert(hxk_rg16 && f4_var_tab[2].scratch==2);
+    hold_4k=true;g_f4_flag=4;
+    K={1280,720,2560,1440};f4_var_tab[2]={1280,720,2560,1440,3,2,1,{}};
+    tick();assert(g_f4.phase==F4P_NONE);
+    K.ow=f4_var_tab[2].ow=3840;K.oh=f4_var_tab[2].oh=2160;
+    tick();assert(g_f4.phase==F4P_BUILDING && g_f4.var==2);
+    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format and 4K hold passed");
 }

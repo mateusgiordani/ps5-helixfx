@@ -15,7 +15,7 @@ The 10-bit (HDR) path needs nothing here: the module puts raw words with format 
 view and the output's view around the block's dispatches (THIET-KE-F4T-LSFG.md 2.2) - the sets name the same views.
 The backend keeps that chain beside the store, never in m_chain (Frame(), FrameView() and every MOTION / FSR3 path see
 the store as before):
-    bool AttachDietChain(modules, flow_scale, frame_format, curr, error)  (P = FrameView(0), out = OutputView(0, 0))
+    bool AttachDietChain(pack, flow_scale, frame_format, curr, error)  (P = FrameView(0), out = OutputView(0, 0))
     void DetachDietChain(); bool DietChainReady(); void DietReset(); u64 DietCount();
     u64 RecordDietShared(cmd)              -> the count it used (+1); shared passes from count 1 (Eden's SHARED_FROM)
     bool RecordDietGeneration(cmd, n)      -> count n >= 3: gamma, delta and generate for one frame at t = 1/2 into the
@@ -200,13 +200,43 @@ patch("lsfg_vk.cpp", [
      "\t\tlsfg_alloc_note(device.allocator, allocation, res == VK_SUCCESS ? 1 : 0, 0);\n"),
 ])
 
+# Only the staged F4t backend uses the pack. Other constructors stay intact.
+patch("lsfg_shaders.h", [
+    ("class LsfgShaders\n", "class ShaderPack; /* " + TAG + " */\nclass LsfgShaders\n"),
+    ("public:\n", "public:\n\tLsfgShaders(const Device&, ShaderPack&, bool, size_t&);\n"),
+])
+
+patch("lsfg_shaders.cpp", [
+    ('#include "lsfg_shaders.h"', '#include "lsfg_shaders.h"\n#include "lsfg_byof.inc"'),
+    ("VkShaderModule LsfgShaders::Get", """/* """ + TAG + """ */
+LsfgShaders::LsfgShaders(const Device& device, ShaderPack& pack, bool wide, size_t& changed)
+{
+    valid = pack.stream(wide, changed, [&](u32 id, const u32* words, size_t n, const char* entry) {
+        Module m;
+        m.module = CreateShaderModule(device, std::span<const u32>(words, n));
+        if (!m.module || !device.Ok())
+            return false;
+        m.entry_point = entry;
+        return modules.emplace(id, std::move(m)).second;
+    });
+    if (!valid)
+    {
+        modules.clear();
+        if (device.error.empty())
+            device.error = "lsfg.pack shader read, validation or creation failed";
+    }
+}
+
+VkShaderModule LsfgShaders::Get"""),
+])
+
 patch("lsfg_backend.h", [
     ("\tu64 Frames() const { return m_frames; }",
      "\t/* " + TAG + " (patch_lsfg_diet.py): LSFG's chain beside the diet store, its frames borrowed - the current frame\n"
      "\t * is `curr` (the module's raw view on the game's display buffer), the previous one P (FrameView(0)), the\n"
      "\t * generated frame goes to the output [0][0]. Its own frame counter. false with error: nothing of the chain is\n"
      "\t * kept, the store stays. */\n"
-     "\tbool AttachDietChain(const ShaderModules& modules, f32 flow_scale, VkFormat frame_format, VkImageView curr,\n"
+     "\tbool AttachDietChain(class ShaderPack& pack, f32 flow_scale, VkFormat frame_format, VkImageView curr,\n"
      "\t\tstd::string& error);\n"
      "\tvoid DetachDietChain();\n"
      "\tbool DietChainReady() const { return m_dchain != nullptr; }\n"
@@ -230,7 +260,7 @@ patch("lsfg_backend.h", [
 patch("lsfg_backend.cpp", [
     ("void Backend::Destroy()\n{\n\tm_chain.reset();\n\tfor (auto& f : m_ring)",
      "/* " + TAG + " */\n"
-     "bool Backend::AttachDietChain(const ShaderModules& modules, f32 flow_scale, VkFormat frame_format, VkImageView curr,\n"
+     "bool Backend::AttachDietChain(class ShaderPack& pack, f32 flow_scale, VkFormat frame_format, VkImageView curr,\n"
      "\tstd::string& error)\n"
      "{\n"
      "\tDetachDietChain();\n"
@@ -261,17 +291,8 @@ patch("lsfg_backend.cpp", [
      "\t\treturn false;\n"
      "\t}\n"
      "\tsize_t changed = 0;\n"
-     "\t{\n"
-     "\t\tShaderModules retyped;\n"
-     "\t\tif (wide)\n"
-     "\t\t{\n"
-     "\t\t\tretyped = modules;\n"
-     "\t\t\tfor (auto& [id, words] : retyped)\n"
-     "\t\t\t\tchanged += RetypeStorageImages(words, SPIRV_IMAGE_FORMAT_R8, SPIRV_IMAGE_FORMAT_R32F);\n"
-     "\t\t}\n"
-     "\t\tSetLsfgFlowFormat(wide ? VK_FORMAT_R32_SFLOAT : LSFG_FLOW_FORMAT);\n"
-     "\t\tm_dshaders = std::make_unique<LsfgShaders>(m_device, wide ? retyped : modules);\n"
-     "\t} /* the retyped copy goes here: the pipelines are made by the chain from m_dshaders' modules */\n"
+     "\tSetLsfgFlowFormat(wide ? VK_FORMAT_R32_SFLOAT : LSFG_FLOW_FORMAT);\n"
+     "\tm_dshaders = std::make_unique<LsfgShaders>(m_device, pack, wide, changed);\n"
      "\tif (!m_dshaders->IsValid())\n"
      "\t{\n"
      "\t\terror = m_device.error.empty() ? std::string(\"no shaders\") : m_device.error;\n"

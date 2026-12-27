@@ -103,6 +103,7 @@ if [ "$G6_FSR4_LSFG" = 1 ]; then
     echo "setup.sh: G6_FSR4_LSFG=1 runs the performance set: not with G6_LSFG_QUALITY=1" >&2
     exit 1
   fi
+  cp "$M3/fsr4/lsfg_byof.inc" /tmp/lsfg-src/
   python3 "$M3/patch_lsfg_diet.py"
 fi
 # 2d. G6_LSFG_QUALITY=1: LSFG 3.1's quality shader set (four channels through alpha..delta, less ghosting, more GPU)
@@ -178,6 +179,7 @@ if [ "${G6_FSR4_F4:-0}" = 1 ]; then
   cp "$M3/fsr4/fsr4_rstat.inc" /tmp/fsr4_rstat.inc  # the OnionHEN overlay's DRAWS / GPU TIME, after fsr4_f4s.inc
   cp "$M3/fsr4/fsr4_f4v.inc" /tmp/fsr4_f4v.inc  # F4v: the remote screenshot (the display buffer just flipped), after fsr4_rstat.inc
   cp "$M3/fsr4/f4v_pick.h" /tmp/f4v_pick.h  # ... take_buffer's skip of the pinned buffer (host-tested)
+  cp "$M3/fsr4/f4fg_live.h" /tmp/f4fg_live.h
   cp "$M3/fsr4/f5_pick.h" /tmp/f5_pick.h  # F5: Frame gen's memory tier beside FSR4, the generated frames a block carries (host-tested)
   cp "$M3/fsr4/f4o_pick.h" /tmp/f4o_pick.h  # F4o: one generator at a time - free the one the row left, then build (host-tested)
   cp "$M3/gfxset.inc" /tmp/gfxset.inc  # F4z: the game's graphics settings (the payload's probe) + A/B records, after fsr4_f4v.inc
@@ -242,7 +244,7 @@ if [ "$G6_FSR3" = 1 ]; then
     exit 1
   fi
   cp "$M3/fsr3.inc" /tmp/fsr3.inc
-  cp "$M3/$fsr3_hdr" /tmp/fsr3_spv.h
+  python3 "$M3/pack_spv.py" "$M3/$fsr3_hdr" /tmp/fsr3_spv.h
 fi
 cp "$M3/menu.inc" /tmp/menu.inc           # the in-game menu (included by the inline loop)
 cp "$M3/menu_draw.h" /tmp/menu_draw.h     # its look + compositing (no console code; menu_preview.py runs it on a PC)
@@ -306,10 +308,12 @@ fi
 cp "$M3/padhook.inc" /tmp/padhook.inc     # remote camera control for unattended testing (final-1160)
 cp "$M3/antilag.inc" /tmp/antilag.inc     # Anti-Lag 2 / Reflex-style pre-input pacer (/data/ps5-fg-antilag)
 cp "$M3/native_pace.h" /tmp/native_pace.h # I6: native pacing's pure pieces (the inline loop; tests/native_pace_test.cpp)
+cp "$M3/sw_cache.h" /tmp/sw_cache.h
 cp "$M3/l60_pace.h" /tmp/l60_pace.h       # v1.3: LOCK 60 FG pacing helper (host-tested)
 cp "$M3/fx_class.h" /tmp/fx_class.h       # v1.3: per-frame FX class ring for filter-effect FG gating (host-tested)
 cp "$M3/heap_pool.h" /tmp/heap_pool.h     # v1.3: PS5 Pro pool slice (upstream 6dac77d, host-tested)
-cp "$M3/$mvfg_hdr" /tmp/mvfg_spv.h       # its passes (gen_mvfg_spv_h.sh from mvfg.comp; F4i: the 1920x1080 ring's)
+cp "$M3/spv_inflate.h" /tmp/
+python3 "$M3/pack_spv.py" "$M3/$mvfg_hdr" /tmp/mvfg_spv.h       # its passes (gen_mvfg_spv_h.sh from mvfg.comp; F4i: the 1920x1080 ring's)
 # F6g: the copy into P in its own pipeline (fg_copy.comp -> fg_copy_spv.h, mvfg.inc f4q_copy_build): refused stale, as
 # the other headers
 fgc_want=$(tr -d '\r' < "$M3/fg_copy.comp" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-16)

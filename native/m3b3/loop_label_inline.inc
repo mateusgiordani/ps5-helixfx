@@ -201,78 +201,7 @@ static uint64_t g_cmd_ring_switches = 0;
  * it: a hitch, or "worker too far behind" and a pause). The housekeeping thread stats every switch seen so far every
  * 250 ms, writes the ones the menu set, and writes the counters file; the worker only reads the cache. A switch looked
  * up for the first time is stat'ed once, right there. */
-#define SW_MAX 192 /* ~54 fixed switches + one for each usable XML patch entry (menu.inc: MX_MAX 64) + room */
-struct sw_ent
-{
-    char path[64];
-    volatile int on;
-    volatile int want; /* -1: nothing to write; 0 / 1: the menu set it, the housekeeping thread writes it */
-};
-static sw_ent g_sw[SW_MAX];
-static volatile int g_sw_n = 0;
-static volatile int g_sw_lock = 0;
-/* the housekeeping thread could not be started: then the switches are read and written right where they are used,
- * as before the cache (more file I/O on the worker, but a switch created over FTP still applies) */
-static volatile bool g_hk_failed = false;
-static int sw_find(const char *path)
-{
-    const int n = __atomic_load_n(&g_sw_n, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++)
-        if (strcmp(g_sw[i].path, path) == 0)
-            return i;
-    return -1;
-}
-static int sw_add(const char *path, int on)
-{
-    while (__atomic_exchange_n(&g_sw_lock, 1, __ATOMIC_ACQUIRE))
-        __asm__ volatile("pause");
-    int i = sw_find(path);
-    if (i < 0 && g_sw_n < SW_MAX && strlen(path) < sizeof(g_sw[0].path))
-    {
-        i = g_sw_n;
-        strcpy(g_sw[i].path, path);
-        g_sw[i].on = on;
-        g_sw[i].want = -1;
-        __atomic_store_n(&g_sw_n, i + 1, __ATOMIC_RELEASE);
-    }
-    __atomic_store_n(&g_sw_lock, 0, __ATOMIC_RELEASE);
-    return i;
-}
-/* is the switch (a file or folder) there? */
-static bool sw_on(const char *path)
-{
-    if (__atomic_load_n(&g_hk_failed, __ATOMIC_ACQUIRE))
-    {
-        struct stat st;
-        return stat(path, &st) == 0;
-    }
-    const int i = sw_find(path);
-    if (i >= 0)
-        return g_sw[i].on != 0;
-    struct stat st;
-    const bool on = stat(path, &st) == 0;
-    (void)sw_add(path, on ? 1 : 0);
-    return on;
-}
-/* set it (a folder) or clear it: at once in the cache, on /data by the housekeeping thread */
-static void sw_set(const char *path, bool on)
-{
-    int i = sw_find(path);
-    if (i < 0)
-        i = sw_add(path, on ? 1 : 0);
-    if (i < 0 || __atomic_load_n(&g_hk_failed, __ATOMIC_ACQUIRE))
-    {
-        if (i >= 0)
-            g_sw[i].on = on ? 1 : 0;
-        if (on)
-            (void)mkdir(path, 0777);
-        else if (rmdir(path) != 0)
-            (void)unlink(path);
-        return;
-    }
-    g_sw[i].on = on ? 1 : 0;
-    __atomic_store_n(&g_sw[i].want, on ? 1 : 0, __ATOMIC_RELEASE);
-}
+#include "sw_cache.h"
 static volatile bool g_hk_counters = false; /* the worker asks for the counters file */
 static volatile uint64_t g_hk_rounds = 0, g_hk_max_ns = 0;
 static void write_counters(const char *why);
@@ -283,26 +212,9 @@ static void *hk_thread(void *arg)
     for (;;)
     {
         const uint64_t now = tsc();
-        const int n = __atomic_load_n(&g_sw_n, __ATOMIC_ACQUIRE);
-        for (int i = 0; i < n; i++)
-        {
-            const int w = __atomic_exchange_n(&g_sw[i].want, -1, __ATOMIC_ACQ_REL);
-            if (w == 1)
-                (void)mkdir(g_sw[i].path, 0777);
-            else if (w == 0 && rmdir(g_sw[i].path) != 0)
-                (void)unlink(g_sw[i].path);
-        }
+        sw_housekeep(now >= next);
         if (now >= next)
-        {
-            for (int i = 0; i < n; i++)
-            {
-                struct stat st;
-                const int on = stat(g_sw[i].path, &st) == 0 ? 1 : 0;
-                if (__atomic_load_n(&g_sw[i].want, __ATOMIC_ACQUIRE) < 0) /* a write the menu asked for wins */
-                    g_sw[i].on = on;
-            }
             next = now + NS_TO_TSC(250000000ull);
-        }
         if (__atomic_exchange_n(&g_hk_counters, false, __ATOMIC_ACQ_REL))
             write_counters("running");
         const uint64_t d = TSC_NS(now, tsc());
@@ -329,15 +241,7 @@ static void start_hk_thread(void)
         /* no thread to keep the cache fresh or write the menu's switches: back to reading and writing them directly,
          * starting with any write the menu asked for before this */
         __atomic_store_n(&g_hk_failed, true, __ATOMIC_RELEASE);
-        const int n = __atomic_load_n(&g_sw_n, __ATOMIC_ACQUIRE);
-        for (int i = 0; i < n; i++)
-        {
-            const int w = __atomic_exchange_n(&g_sw[i].want, -1, __ATOMIC_ACQ_REL);
-            if (w == 1)
-                (void)mkdir(g_sw[i].path, 0777);
-            else if (w == 0 && rmdir(g_sw[i].path) != 0)
-                (void)unlink(g_sw[i].path);
-        }
+        sw_housekeep(false);
     }
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "inline: housekeeping thread %s\n",
          g_hk_ok ? "on (switches cached, the counters file written there)"
@@ -3963,8 +3867,10 @@ static void *frame_worker(void *arg)
                 next_poll = p0 + NS_TO_TSC(500000000ull);
                 g_poll_ns += TSC_NS(p0, tsc());
                 if (++g_polls == 40)
-                    flog("/data/ps5-framegen-logs/ps5-worker.txt", "worker: a switches poll takes %llu us on average (40 polls)\n",
-                         (unsigned long long)(g_poll_ns / 40ull / 1000ull));
+                    flog("/data/ps5-framegen-logs/ps5-worker.txt", "worker: a switches poll takes %llu us on average (40 polls), switches %d, uncached %u\n",
+                         (unsigned long long)(g_poll_ns / 40ull / 1000ull),
+                         __atomic_load_n(&g_sw_n, __ATOMIC_ACQUIRE),
+                         __atomic_load_n(&g_sw_overflow, __ATOMIC_RELAXED));
             }
             continue;
         }

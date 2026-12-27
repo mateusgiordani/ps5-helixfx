@@ -57,6 +57,14 @@ layout(push_constant) uniform PC
     uint seq;        // frame sequence j
 } pc;
 
+/* v1.4.0: the switches a pipeline is built for (fsr3.inc fsr3_spec_*): K_KNOWN = the bits of pc.flags it knows, K_VALUE =
+ * theirs. A block whose flags differ there takes the general pipeline (0 / 0: every bit read as it comes) */
+layout(constant_id = 0) const uint K_KNOWN = 0u;
+layout(constant_id = 1) const uint K_VALUE = 0u;
+uint pflags() { return (pc.flags & ~K_KNOWN) | K_VALUE; }
+/* built with the exact UI masks on (bit 12): none of the hand-made HUD rules is compiled in */
+const bool K_EXACT = (K_KNOWN & K_VALUE & 4096u) != 0u;
+
 layout(set = 0, binding = 0) uniform sampler2D frameA;      // previous real 4K frame (t = 0)
 layout(set = 0, binding = 1) uniform sampler2D frameB;      // current real 4K frame  (t = 1)
 layout(set = 0, binding = 2) uniform sampler2D ofField;     // 60x34 forward-projected OF B->A for this gen (in 270p px -> * 8.0)
@@ -116,7 +124,7 @@ uint slot_of(uint frame) { return frame % 3u; }
  * them the only reads of B through ui_px / ui_at / ui_opaque_at / like_near, which take the sampler as a parameter */
 bool is_10bit() { return true; }
 #else
-bool is_10bit() { return (pc.flags & 128u) != 0u; }
+bool is_10bit() { return (pflags() & 128u) != 0u; }
 #endif
 float to_z(float nearness) { return exp2(clamp(MAX_EZ - nearness, 0.0, 16.65)) - 1.0; }
 float max3(vec3 v) { return max(v.r, max(v.g, v.b)); }
@@ -409,7 +417,7 @@ float max_cardinal_curr(ivec2 rm, float nCenter, ivec2 hiM)
 #ifndef FSR3_SHADOW_MOVE
 #define FSR3_SHADOW_MOVE 0
 #endif
-bool shadow_move() { return FSR3_SHADOW_MOVE != 0 && (pc.flags & 131072u) != 0u; }
+bool shadow_move() { return FSR3_SHADOW_MOVE != 0 && (pflags() & 131072u) != 0u; }
 
 /* 2026-12-03, bit 18 (/data/ps5-fg-fsr3-fillfix, fsr3.inc), from the capture fgcap-g1 (real | gen | real crops):
  *  - a hole (no B pixel was scattered here: what is here at time t only A shows - it left the screen, or is hidden in
@@ -421,9 +429,9 @@ bool shadow_move() { return FSR3_SHADOW_MOVE != 0 && (pc.flags & 131072u) != 0u;
  *    a second exhaust beside the car's, a sign pasted on the background next to it. Thrown out, for good (the last-
  *    resort branch does not take it back). B: its vector is the one scattered here, so tight; A: the frame before's
  *    motion, so looser. */
-bool fill_fix() { return (pc.flags & 262144u) != 0u; }
+bool fill_fix() { return (pflags() & 262144u) != 0u; }
 /* V0.10 TEST 5H / 5J, bit 21 (fsr3.inc; /data/ps5-fg-noshadowedge turns it off): the shadow's edge */
-bool shadow_edge() { return (pc.flags & 2097152u) != 0u; }
+bool shadow_edge() { return (pflags() & 2097152u) != 0u; }
 /* TEST 5S, from Aznracer's PR #145 (his bits 24 / 25 moved: 5R's exit band has 24..26). Each turned off live by its
  * switch /data/ps5-fg-<name> (fsr3.inc):
  *  bit 27 shadow_hold() (fsr3-noshadowhold): MOTION's shadow hold (mvfg.comp r17 / r18) in this resolve;
@@ -431,9 +439,9 @@ bool shadow_edge() { return (pc.flags & 2097152u) != 0u; }
  *  bit 29 car_road() (fsr3-nocarroad): the road behind the car at speed (holes with both frames' own motion, B allowed
  *         there, B's samples on the car thrown out) and the one-warp bands re-lit (shade_mix) - never 5R's exit band.
  * (#145's bit 30, hud_panels() - the phone / stats panels, the compass bar, box sources - is not ported: F6e) */
-bool shadow_hold() { return (pc.flags & 134217728u) != 0u; }
-bool car_relight() { return (pc.flags & 268435456u) != 0u; }
-bool car_road() { return (pc.flags & 536870912u) != 0u; }
+bool shadow_hold() { return (pflags() & 134217728u) != 0u; }
+bool car_relight() { return (pflags() & 268435456u) != 0u; }
+bool car_road() { return (pflags() & 536870912u) != 0u; }
 /* the player is in a car (owner, PR #145: the re-light is better driving, worse walking - on foot it re-lit the ground
  * around the player, a box of delayed ground): a wide object that stays put on the screen in the lower middle - the
  * chase camera's car - where a walking character covers a point or two of the row and the ground around it moves.
@@ -491,7 +499,7 @@ bool same_surface_z(float zA0, float zB0, float zP)
  * 14 cream    shadow on moving ground: ground warped, shadow kept (bit 17, in place of 3 / 7 / 9 / 12)
  * 15 lime     the shadow's edge: the warped sample nearer the same place's brightness (bit 21, TEST 5J)
  * Holes (no forward-projected texel reached o) are striped darker. */
-bool dbg_on() { return (pc.flags & 2048u) != 0u; }
+bool dbg_on() { return (pflags() & 2048u) != 0u; }
 /* branches, not a constant array: a dynamically indexed local array stays an OpVariable Function after spirv-opt,
  * and the console's spirv_to_nir crashed on those in this shader once (handoff crash #2) */
 vec3 dbg_col(int b)
@@ -515,7 +523,7 @@ vec3 dbg_col(int b)
 }
 /* bit 19 with bit 11 (the PC replay only, native/tools/replay: never set on the console): the branch itself, exactly -
  * red = branch * 16, green = 255 on a hole - in place of the 50 % tint, which a classifier can only guess back */
-bool dbg_ids() { return (pc.flags & 524288u) != 0u; }
+bool dbg_ids() { return (pflags() & 524288u) != 0u; }
 vec4 dbg_px(vec4 raw, int b)
 {
     vec4 p = decode_px(raw);
@@ -536,9 +544,9 @@ void main()
     /* (fi_mv_prep counts on a fixed 320x180 grid at any field size: 64 is the same share of the screen at 960x540) */
     bool mvCorruptCur = (tags.tag[224u + slot_of(pc.seq)] >= 64u);
     bool mvCorruptPrv = (tags.tag[224u + slot_of(pc.seq - 1u)] >= 64u);
-    bool copyOrFirst = ((pc.flags & (2u | 16u)) != 0u);
-    bool ofDisabled = ((pc.flags & 256u) != 0u);
-    bool passthrough = copyOrFirst || (mvCorruptCur && ofDisabled) || ((pc.flags & 8u) != 0u) ||
+    bool copyOrFirst = ((pflags() & (2u | 16u)) != 0u);
+    bool ofDisabled = ((pflags() & 256u) != 0u);
+    bool passthrough = copyOrFirst || (mvCorruptCur && ofDisabled) || ((pflags() & 8u) != 0u) ||
                        (tCur == (pc.seq | STALE)) || (tPrv == ((pc.seq - 1u) | STALE)) ||
                        (tCur == (pc.seq | CUT)) || (tCur != pc.seq);
     if (passthrough)
@@ -564,19 +572,25 @@ void main()
      * stands for A's too. exactBoth = both their own (UI motion matches A's mask against B's: only then). The UI
      * pixels come from A only where A's own mask says so (holdA), else from B, whose borrowed mask is the nearer. */
     const bool ownA = masks_for(pc.seq - 1u), ownB = masks_for(pc.seq);
-    const bool fbk = (pc.flags & UIM_FALLBACK) != 0u;
+    const bool fbk = (pflags() & UIM_FALLBACK) != 0u;
     const uint fB = ownB ? pc.seq : (fbk ? mask_newest(pc.seq) : UIM_NONE);
     const uint fA = ownA ? pc.seq - 1u : (fbk ? fB : UIM_NONE);
     const bool tintable = fA != UIM_NONE && fB != UIM_NONE; /* bit 13's tint, with the masks on or not (as before) */
-    const bool exact = (pc.flags & 4096u) != 0u && tintable;
+    /* no mask young enough for A or B (a session's first blocks): the nearer real frame, as mvfg.comp's K_EXACT */
+    if (K_EXACT && !tintable)
+    {
+        imageStore(outImg, o, t < 0.5 ? texelFetch(frameA, o, 0) : rawB(o));
+        return;
+    }
+    const bool exact = K_EXACT || ((pflags() & 4096u) != 0u && tintable);
     const bool exactBoth = exact && ownA && ownB;
     const bool holdA = t < 0.5 && ownA;
     /* bit 13: own masks magenta, a borrowed one (bit 31) orange - HDR at ~the UI's paper white */
     const vec3 tintUi = (ownA && ownB) ? (is_10bit() ? vec3(166.0, 0.0, 166.0) : vec3(255.0, 0.0, 255.0))
                                        : (is_10bit() ? vec3(166.0, 100.0, 0.0) : vec3(255.0, 160.0, 0.0));
-    bool hudOn = (pc.flags & 4u) != 0u && !exact;
-    bool hudExtra = (pc.flags & 32u) != 0u;
-    bool hudAlways = (pc.flags & 64u) != 0u;
+    bool hudOn = (pflags() & 4u) != 0u && !exact;
+    bool hudExtra = (pflags() & 32u) != 0u;
+    bool hudAlways = (pflags() & 64u) != 0u;
     bool hudFresh = hudOn && ((hudBits >> HUD_SHIFT) == (pc.seq & HUD_SEQ));
     bool map_up     = hudOn && (hudAlways || (hudFresh && (hudBits & 1u) != 0u));
     bool compass_up = hudOn && (hudAlways || (hudFresh && (hudBits & 2u) != 0u));
@@ -667,7 +681,7 @@ void main()
                     outRgb = cB, dbg = 8;
             }
         }
-        if ((pc.flags & 8192u) != 0u && tintable && uim(nearSeq, o))
+        if ((pflags() & 8192u) != 0u && tintable && uim(nearSeq, o))
             outRgb = mix(outRgb, tintUi, 0.6);
         if (dbg_on())
             outRgb = dbg_ids() ? vec3(float(dbg) * 16.0, 0.0, 0.0) : mix(outRgb, dbg_col(dbg), 0.5);
@@ -730,7 +744,7 @@ void main()
     bool exitX = false;
     vec2 mAx = vec2(0.0); /* exitX: A's own vector predicted for this content, 4K px */
     vec2 seamB = vec2(0.0), seamA = vec2(0.0), seamM = vec2(0.0), seamA0 = vec2(0.0); /* exitX: the seam's content in B / A, its vector, A's own there (TEST 5R) */
-    const bool exitFix = (pc.flags & 4194304u) == 0u;
+    const bool exitFix = (pflags() & 4194304u) == 0u;
     if (fill_fix() && hole && hasPrevDepth && !mvCorruptPrv && dot(dmB0.xy, dmB0.xy) > 64.0)
     {
         const vec2 qBt = c - (1.0 - t) * dmB0.xy;
@@ -908,7 +922,7 @@ void main()
      * screen's edge - B's last rows at the exit band's top at speed - reads B's edge row (the read clamps); off the
      * screen it was visible in neither frame and showed A or the held colour: a 1 px line along the band's top.
      * 4 px. /data/ps5-fg-noedgetol (bit 24) turns it off. */
-    const float tolB = (!hole && (pc.flags & 16777216u) == 0u) ? 4.0 : 0.0;
+    const float tolB = (!hole && (pflags() & 16777216u) == 0u) ? 4.0 : 0.0;
     bool inB = (qB.x >= -tolB && qB.y >= -tolB && qB.x < fsz.x + tolB && qB.y < fsz.y + tolB);
 
     bool visA = inA;
@@ -1224,7 +1238,7 @@ void main()
             // only fuse OF when the surface is depth-continuous at o, qAof, and qBof (or pure sky > 500 m).
             float zSpread0 = max(to_z(dmA0.w), to_z(dmB0.w));
             bool silhouette0 = (zP < 400.0) && (zSpread0 > zP * 1.30 + 1.5);
-            if ((pc.flags & 256u) == 0u && !silhouette0 && dw > blendThr + 6.0 && zP > 10.0)
+            if ((pflags() & 256u) == 0u && !silhouette0 && dw > blendThr + 6.0 && zP > 10.0)
             {
                 vec2 mOF = textureLod(ofField, clamp(c * invFsz, vec2(0.002), vec2(0.998)), 0.0).xy * 8.0;
                 if (dot(mOF, mOF) > 1.0 && length(mOF - mGame) > 3.0)
@@ -1373,9 +1387,9 @@ void main()
      * over 12 px inside the band B's edge row comes in, up to half at the seam. Only where the band shows A's sample
      * (debug ids 6 and 11). /data/ps5-fg-noseamfeather (bit 25) turns both off, nobandgain (bit 26) the
      * brightness match alone. */
-    if ((pc.flags & 33554432u) == 0u && exitX && hole && !hudBoth && (dbg == 6 || dbg == 11))
+    if ((pflags() & 33554432u) == 0u && exitX && hole && !hudBoth && (dbg == 6 || dbg == 11))
     {
-        if ((pc.flags & 67108864u) == 0u && dot(seamM, seamM) > 64.0)
+        if ((pflags() & 67108864u) == 0u && dot(seamM, seamM) > 64.0)
         {
             const vec2 u = normalize(seamM); /* inward */
             const vec2 tn = vec2(-u.y, u.x);
@@ -1404,7 +1418,7 @@ void main()
     }
     /* TEST 5S (PR #145; F4y Y5): screen-still text (subtitles) where a warp was drawn - held. Bit 15 (on unless
      * /data/ps5-fg-fsr3-nostilltext); one call site: inlined, six made the shader half again as big */
-    if ((pc.flags & 32768u) != 0u && (dbg == 3 || (dbg >= 6 && dbg <= 10)) && du < 3.5 && still_ui(o, hiPx))
+    if ((pflags() & 32768u) != 0u && (dbg == 3 || (dbg >= 6 && dbg <= 10)) && du < 3.5 && still_ui(o, hiPx))
         outRgb = holdCol;
 
     /* bit 17: the ground warped (above), its shadow - the local mean - from the pixel's own screen place */
@@ -1500,7 +1514,7 @@ void main()
      * held (the world there is the interpolation above). Still, unsure and unlisted UI is held as before. */
     bool drawn = false, gone = false;
     vec3 drawnRgb = vec3(0.0);
-    if (exactBoth && (pc.flags & 16384u) != 0u && tags.tag[UIMO_TAG] == pc.seq)
+    if (exactBoth && (pflags() & 16384u) != 0u && tags.tag[UIMO_TAG] == pc.seq)
     {
         const uint D = uimo_tile(o);
         /* round 0: the tile the pixel lands on in B must be the one whose motion took it there; round 1: any MOVING
@@ -1540,9 +1554,9 @@ void main()
     if (drawn)
         outRgb = drawnRgb, dbg = 13;
     /* the masks made visible (bit 13, /data/ps5-fg-uimaskdebug): the nearer frame's UI pixels magenta, moved UI cyan */
-    if ((pc.flags & 8192u) != 0u && drawn)
+    if ((pflags() & 8192u) != 0u && drawn)
         outRgb = mix(outRgb, is_10bit() ? vec3(0.0, 166.0, 166.0) : vec3(0.0, 255.0, 255.0), 0.6);
-    else if ((pc.flags & 8192u) != 0u && tintable && !gone && uim(holdA ? fA : fB, o))
+    else if ((pflags() & 8192u) != 0u && tintable && !gone && uim(holdA ? fA : fB, o))
         outRgb = mix(outRgb, tintUi, 0.6); // HDR: ~UI paper white; orange: a borrowed mask (F4y)
 
     if (dbg_on())
@@ -1555,7 +1569,7 @@ void main()
     /* TEST 5O's exit band made visible (bit 23, /data/ps5-fg-exitdebug, as MOTION's), holes only: green -
      * carried on past the edge, A's sample kept; yellow - carried on, A's sample thrown out; orange - the band without
      * the carry; blue - another hole */
-    if ((pc.flags & 8388608u) != 0u && hole)
+    if ((pflags() & 8388608u) != 0u && hole)
         outRgb = mix(outRgb, (exitX ? (visA ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 1.0, 0.0)) : exitBand ? vec3(1.0, 0.5, 0.0)
                                                                                              : vec3(0.0, 0.4, 1.0)) *
                                  (is_10bit() ? 166.0 : 255.0), 0.35);

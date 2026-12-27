@@ -2106,6 +2106,20 @@ static uint64_t f4_ns(void)
 {
     return TSC_NS(g_f4_ns0, tsc());
 }
+// Either F4t or the neural base may be first. Never run the stale-marker
+// recovery or the size sweep a second time during a live generator switch.
+static void f4_cache_start_once()
+{
+    static bool started;
+    if (started) return;
+    started = true;
+    char what[256];
+    g_f4_ns0 = tsc();
+    f4sc_clock = f4_ns;
+    f4sc_missed = f4_cache_missed;
+    (void)f4sc_start(what, sizeof what);
+    F4L("shader cache: %s\n", what);
+}
 static void f4_pool_release(const char *why);
 static uint64_t f4_variant_pool_bytes(int v);
 struct f4_retry
@@ -3365,7 +3379,13 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
     const char *const live_why = f4o_live_why();
     g_f4o_live = live_why != nullptr;
     g_f4o_gen = gen;
-    const bool x4_flag = !off && sw_on(F5_X4_FLAG), x3_flag = !off && sw_on(F5_X3_FLAG);
+    // Only FSR3 has a second generated output in this fork. Never claim x3 on LSFG.
+    const bool x3_mode = gen == F5_ONE_FSR3 &&
+        f5_mode_asks_x3(sw_on("/data/ps5-fg-patch-120hz"), sw_on("/data/ps5-fg-gens0"),
+                        sw_on("/data/ps5-fg-gens1"), sw_on("/data/ps5-fg-patch-fps-unlock"),
+                        sw_on("/data/ps5-fg-patch-fps-40"), sw_on("/data/ps5-fg-patch-fps-full"),
+                        gen, sw_on(UL_FLAG_OUT4K));
+    const bool x4_flag = !off && sw_on(F5_X4_FLAG), x3_flag = !off && (x3_mode || sw_on(F5_X3_FLAG));
     const bool x4_asked = x4_flag && gen == F5_ONE_FSR3;
     const bool x3_asked = x3_flag && gen == F5_ONE_FSR3;
     const bool x3_try = x3_asked || x4_asked; /* ON X4 short falls to x3 */
@@ -3413,12 +3433,10 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
     }
     else
     {
-        F4L("F4o: one generator a session - built for %s (the row at launch); the row's later picks apply at the next "
-            "launch\n",
+        F4L("F4o: one active generator - built for %s (the row at launch); a generator change drains the current layout before rebuilding\n",
             F4O_GEN_NAME[gen]);
         flog("/data/ps5-framegen-logs/ps5-worker.txt",
-             "fsr4 F4o: one generator a session - built for %s (the row at launch); the row's later picks apply at the "
-             "next launch\n",
+             "fsr4 F4o: one active generator - built for %s (the row at launch); generator changes drain before rebuilding\n",
              F4O_GEN_NAME[gen]);
     }
     f4w_dry_line(sum, all, n1440); /* F4W S0: the layouts one generator a session would have (a log line) */
@@ -4046,12 +4064,21 @@ static void f4q_reset_hold(void)
  * - OFF at boot costs 0 MiB (no g_f4fg_pool, no g_backend, no mvfg).
  * - Toggling F4FG_FLAG ON builds the compact diet store + MOTION live (~178 MiB) without reboot.
  * - OFF stops admission. Retain allocations until present, GPU and ES completion are confirmed. */
-enum
+#include "f4fg_live.h"
+#if G6_FSR4_LSFG
+static f4fg_selection fg_selection;
+static bool f4t_preflight();
+static bool f4t_failed_live();
+static bool f4t_views_returned();
+static uint64_t f4fg_last_recorded();
+static uint64_t f4o_settled_ms();
+static bool f4fg_measuring();
+static int f4fg_request()
 {
-    F4FG_LIVE_OFF = 0,
-    F4FG_LIVE_ON = 1,
-    F4FG_LIVE_STOPPING = 2
-};
+    const int row = g_ival[IT_GEN];
+    return row == GEN_LSFG ? F5_ONE_LSFG : row == GEN_FSR3 ? F5_ONE_FSR3 : F5_ONE_MOTION;
+}
+#endif
 static volatile int g_f4fg_live_state = F4FG_LIVE_OFF;
 static uint64_t fg_stop_seq();
 static bool marker_reached(uint64_t seq);
@@ -4091,6 +4118,12 @@ static void f4fg_live_poll(void)
     if (!asked) __atomic_store_n(&g_f4n_gave, false, __ATOMIC_RELEASE);
     const bool want = asked && !__atomic_load_n(&g_f4n_gave, __ATOMIC_ACQUIRE);
     const int st = g_f4fg_live_state;
+#if G6_FSR4_LSFG
+    const bool managed = !f4fg_measuring();
+    const int request = f4fg_request();
+    if (!asked) fg_selection.reset();
+    int target = fg_selection.target(request);
+#endif
     if (st == F4FG_LIVE_OFF)
     {
         if (!want)
@@ -4125,6 +4158,23 @@ static void f4fg_live_poll(void)
         g_f5_x4 = false;
         g_fg_nomotion = false;
         g_f4o_nogen = false;
+#if G6_FSR4_LSFG
+        if (managed)
+        {
+            if (target == F5_ONE_LSFG && !f4t_preflight())
+            {
+                fg_selection.reject(request, fg_selection.fallback);
+                target = fg_selection.target(request);
+            }
+            // No old backend remains. Size the new store against current free
+            // memory and the selected neural pair, including the game reserve.
+            g_f4o_live = false;
+            __atomic_store_n(&g_f4o_gen, target, __ATOMIC_RELEASE);
+            g_fg_nomotion = target == F5_ONE_LSFG;
+            g_f4o_lsfg = g_fg_nomotion && !f4t_4k_asked();
+            g_f4o_lsfg4k = g_fg_nomotion && !g_f4o_lsfg;
+        }
+#endif
         g_f4fg_asked = true;
         f4fg_build(g_f4.dev, g_f4.va, true);
         const size_t reclaimed = lsfg_heap_reclaim();
@@ -4138,7 +4188,7 @@ static void f4fg_live_poll(void)
             f4t_start();
 #endif
             es_live_resume(); /* v1.3.1: re-allow ES admission once FG resources are rebuilt */
-            f4n_reopen(true);
+            f4n_after_fg();
             g_f4fg_live_state = F4FG_LIVE_ON;
             uint64_t big1 = 0, sum1 = 0;
             f4fg_free(&big1, &sum1);
@@ -4151,6 +4201,16 @@ static void f4fg_live_poll(void)
         }
         else
         {
+#if G6_FSR4_LSFG
+            if (managed && target == F5_ONE_LSFG)
+            {
+                fg_selection.reject(request, fg_selection.fallback);
+                if (g_menu_pick_t != 0) __atomic_store_n(&g_f4fg_switch_note, 2, __ATOMIC_RELEASE);
+                F4L("F4i: LSFG store refused, falling back on the next worker poll\n");
+                f4n_reopen(false);
+                return;
+            }
+#endif
             f4fg_failure_snapshot();
             f4n_reopen(false);
             F4L("F4i live: Frame gen refused, waiting for retry\n");
@@ -4159,14 +4219,49 @@ static void f4fg_live_poll(void)
     }
     if (st == F4FG_LIVE_ON)
     {
-        if (want)
-            return;
+        int next = want ? F4FG_LIVE_ON : F4FG_LIVE_STOPPING;
+#if G6_FSR4_LSFG
+        if (want && managed)
+        {
+            const int active = g_f4o_gen;
+            if (active == F5_ONE_LSFG && target == active && f4t_failed_live())
+            {
+                fg_selection.reject(request, fg_selection.fallback);
+                target = fg_selection.target(request);
+                if (g_menu_pick_t != 0) __atomic_store_n(&g_f4fg_switch_note, 2, __ATOMIC_RELEASE);
+                F4L("F4i: LSFG unavailable, retiring the store before fallback\n");
+            }
+            const bool settled = f4o_settled_ms() >= 250 && !f4v_staged() &&
+                g_f4.phase != F4P_BUILDING && g_f4.phase != F4P_DRAINING &&
+                !__atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE);
+            next = f4fg_next_state(true, active, target, settled);
+            if (next == F4FG_LIVE_SWITCHING && target == F5_ONE_LSFG)
+            {
+                if (!f4t_preflight())
+                {
+                    fg_selection.reject(request, active);
+                    if (g_menu_pick_t != 0) __atomic_store_n(&g_f4fg_switch_note, 2, __ATOMIC_RELEASE);
+                    F4L("F4i: LSFG pack unavailable, keeping the current generator\n");
+                    return;
+                }
+                fg_selection.fallback = active == F5_ONE_FSR3 ? F5_ONE_FSR3 : F5_ONE_MOTION;
+            }
+            if (next == F4FG_LIVE_SWITCHING)
+                F4L("F4i: switching generator %d -> %d after F4e retirement\n", active, target);
+        }
+#endif
+        if (next == F4FG_LIVE_ON) return;
         __atomic_store_n(&g_f4fg_on, false, __ATOMIC_SEQ_CST);
         es_live_stop(); /* v1.3.1: halt ES admission & cancel pending ES_READY slots before draining */
         g_f4fg_stop_t0 = tsc();
         g_f4fg_stop_seq0 = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE);
         g_f4fg_stop_last_seq = fg_stop_seq();
         fg_stop_marker = fg_stop_target = 0;
+#if G6_FSR4_LSFG
+        // A previously called block may already have rotated out of g_slots.
+        // A recorded but unsubmitted block retires only via the later label.
+        fg_stop_marker = f4fg_last_recorded();
+#endif
         for (auto &slot : g_slots)
         {
             int state = SLOT_READY;
@@ -4175,7 +4270,11 @@ static void f4fg_live_poll(void)
                 state == SLOT_CALLED && slot.seq > fg_stop_marker)
                 fg_stop_marker = slot.seq;
         }
-        g_f4fg_live_state = F4FG_LIVE_STOPPING;
+        g_f4fg_live_state = next;
+#if G6_FSR4_LSFG
+        if (next == F4FG_LIVE_SWITCHING && g_menu_pick_t != 0 && request != fg_selection.rejected)
+            __atomic_store_n(&g_f4fg_switch_note, 1, __ATOMIC_RELEASE);
+#endif
         F4L("F4i live: Frame gen OFF requested live - drain CPU through seq %llu and wait for chain/ES markers\n",
             (unsigned long long)g_f4fg_stop_last_seq);
         flog("/data/ps5-framegen-logs/ps5-worker.txt",
@@ -4183,18 +4282,24 @@ static void f4fg_live_poll(void)
              (unsigned long long)g_f4fg_stop_last_seq);
         return;
     }
-    if (st == F4FG_LIVE_STOPPING)
+    if (f4fg_draining(st))
     {
         const uint64_t frames = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE) - g_f4fg_stop_seq0;
         /* Present owns CPU buffers. CALLED slots and ES snapshots have separate GPU markers. */
         const uint64_t ns = TSC_NS(g_f4fg_stop_t0, tsc());
         const uint64_t pdone = __atomic_load_n(&g_present_done, __ATOMIC_ACQUIRE);
-        const bool cpu_done = (g_f4fg_stop_last_seq == 0 || (int64_t)(pdone - g_f4fg_stop_last_seq) >= 0) &&
-                              !__atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE);
-        if (!es_live_idle()) return;
-        const bool later = f4_later_label(fg_stop_target, ns, frames);
-        const bool gpu_done = later || ((!fg_stop_marker || (g_chain_marker && marker_reached(fg_stop_marker))) &&
-                                        es_live_gpu_done());
+        const bool presented = !g_f4fg_stop_last_seq || (int64_t)(pdone - g_f4fg_stop_last_seq) >= 0;
+        bool views_returned = true;
+#if G6_FSR4_LSFG
+        views_returned = f4t_views_returned();
+#endif
+        const bool cpu_done = f4fg_cpu_idle(presented, __atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE),
+            __atomic_load_n(&g_f4_inflight, __ATOMIC_SEQ_CST), es_live_idle(), views_returned);
+        // Never sample a replacement label while an inserter or snapshot is in flight.
+        if (!cpu_done) fg_stop_target = 0;
+        const bool later = cpu_done && f4_later_label(fg_stop_target, ns, frames);
+        const bool gpu_done = cpu_done && f4fg_gpu_idle(!fg_stop_marker || (g_chain_marker && marker_reached(fg_stop_marker)),
+                                            es_live_gpu_done(), later);
         static bool warned;
         if (ns < 250000000ull || !f4_retired(cpu_done, gpu_done, ns, warned, "FG")) return;
         uint64_t big0 = 0, sum0 = 0;
@@ -4284,7 +4389,7 @@ static void f4q_poll(void)
         if (__atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST) && !__atomic_load_n(&g_ul_out_ok, __ATOMIC_SEQ_CST))
             __atomic_store_n(&g_ul_out_ok, true, __ATOMIC_SEQ_CST);
     }
-    if (g_f4fg_live_state == F4FG_LIVE_STOPPING) return;
+    if (f4fg_draining(g_f4fg_live_state)) return;
     if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE))
         return; /* no live upscaler this launch: no Output row */
     const uint32_t applied = g_ul_applied;
@@ -5002,7 +5107,6 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 #if G6_HELIXSR_BYOF
         hx_byof_init_variants();
 #endif
-        const uint64_t margin = 16ull << 20;
         uint64_t one[F4_NVAR], need = 0;
         uint64_t need_1440 = 0;                        /* F4m: the block with the 1440p-output pairs only */
 #if G6_FSR4_FG
@@ -5035,16 +5139,10 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 #if G6_F4_EXTERNAL
             if (V.family < 2) hx_missing = !f4_ext_available(V.family);
 #endif
-            one[v] = V.family == 2 ? (hx_missing ? 0ull : hx_bundle_need(V.scratch))
-                   : V.family == 3 ? (hx_missing ? 0ull : (uint64_t)V.scratch)
-                                   : ((uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch);
 #else
             const bool hx_missing = false;
-            one[v] = (uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch;
 #endif
-            for (int i = 0; i < F4_NW; i++)
-                if (f4_w_used(V, i))
-                    one[v] += f4_w_tab[i].bytes + 0x10000u;
+            one[v] = hx_missing ? 0 : f4_variant_pool_bytes(v);
 #if G6_FSR4_FG
             const bool fg_out = !hx_missing && fg_holds_4k && V.oh == 2160u;
 #else
@@ -5073,16 +5171,14 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
             if (!hx_missing && V.oh != 2160u)
                 need_1440 = one[v] > need_1440 ? one[v] : need_1440;
         }
-        need += margin;
-        need = (need + 0x1fffffull) & ~0x1fffffull;
-        g_f4m_need_1440 = (need_1440 + margin + 0x1fffffull) & ~0x1fffffull;
+        g_f4m_need_1440 = need_1440;
 #if G6_FSR4_FG
         if (g_f4q_diet && !g_f5_x3 && !g_f4o_lsfg && diet_take)
             need = diet_take; /* F4q: all the pairs (rung 2: 8 MiB less margin); F5 x3: the 1440p pairs, as sized here */
 #endif
         /* Dynamic right-sized pool: do NOT pre-reserve 320 MiB at boot!
          * Game TAA keeps 0 MiB; each active upscaler chain allocates only its exact right-sized pool
-         * (~160-176 MiB for Model E / FSR4 <=1440p, ~280 MiB for Model K 1440p) with an 80 MiB kernel headroom guard,
+         * (~160-176 MiB for Model E / FSR4 <=1440p, 224/426 MiB for Model K 720p to 1440p/4K with R16F) with an 80 MiB kernel headroom guard,
          * and releases the old pool before allocating a new one. */
         g_f4.pool = VK_NULL_HANDLE;
         g_f4.pool_bytes = 0;
@@ -5326,10 +5422,13 @@ static void f4_poll(void)
         calls_prev = c;
     }
     f4o_row_poll(); /* F4o: when the Generator row last changed (one generator at a time: settle, free, then build) */
+    if (g_f4fg_live_state == F4FG_LIVE_ON)
+    {
 #if G6_FSR4_LSFG
-    f4t_poll(); /* F4t: LSFG's build - first, FSR3's waits for it; F4o: or its free */
+        f4t_poll();
 #endif
-    f4s_poll(); /* F4s: FSR3's build (before the 4K gate below, which waits for it at the session's start) */
+        f4s_poll();
+    }
     /* Dynamic pool reclaim on GAME TAA: if user stays in TAA (g_f4_flag == 0) for >= 2 s while a chain sits warm,
      * drain via F4e and release g_f4.pool (160-280 MiB) back to the kernel. Short toggles keep instant switch. */
     {
@@ -5482,6 +5581,10 @@ static void f4_tick(void)
             const int v = F4_FSR4_NVAR + HX_BYOF_PAIRS + i;
             f4_var_tab[v].scratch = g_hxk_pairs[i].vram_bytes;
             f4_wait[v].memory = g_f4.failed[v] = false;
+            // The previous format's failed allocation can outlive the chain in both menu sources.
+            __atomic_store_n(&g_f4.failure[v], (const char *)nullptr, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&g_f4_load.var, __ATOMIC_RELAXED) == v)
+                __atomic_store_n(&g_f4_load.state, F4L_NONE, __ATOMIC_RELEASE);
         }
         F4L("K history format: %s\n", hxk_rg16 ? "RG16F" : "R16F");
     }
@@ -5586,17 +5689,7 @@ static void f4_tick(void)
                     * a chain is READY, so a switch drains the old chain as always); the new chain is built after it */
         if (g_f4.base == 0)
         {
-            static bool cache_said = false;
-            if (!cache_said)
-            {
-                cache_said = true;
-                char what[256];
-                g_f4_ns0 = tsc();
-                f4sc_clock = f4_ns;
-                f4sc_missed = f4_cache_missed;
-                (void)f4sc_start(what, sizeof(what));
-                F4L("shader cache: %s\n", what);
-            }
+            f4_cache_start_once();
             f4sc_mark(true);
             f4_base_step();
             if (g_f4.dead) f4sc_mark(false);

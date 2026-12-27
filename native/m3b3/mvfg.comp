@@ -2512,6 +2512,11 @@ void main()
  * real frame with the player close to the camera, 36 -> 38 fps without it). The tests now run once per render pixel
  * and block; the count around the source point uses the vector found around that point, not around the generated
  * pixel (the same on a body that moves as one).
+ * v1.4.0 (the BC-250 / Oberon: 0.66-0.70 ms, steps 4 and 3 the most of it), the same records and pixels: the reads of a
+ * step go out together and are waited for once (they were one after the other: up to 16 for the far background, 169 for
+ * the grown mask); step 4 looks for the far background only where the point is upright; step 3 runs once per 2x2 4K
+ * pixels - at 1080p -> 4K they share one record, so a place that is not her leaves after one wait and a quarter of the
+ * threads (mvfg.inc guard_dispatch: half the width and height).
  * The keys buffer is MOTION's (its pass 1 clears both halves; the resolves have read them by now); MOTION does not
  * run while LSFG generates. */
 layout(set = 0, binding = 0) uniform sampler2D frameA; // frame j-1 (t = 0)
@@ -2535,18 +2540,65 @@ uint gpack(vec2 m, bool ok, float a)
     return uint(v.x) | (uint(v.y) << 12) | (ok ? GUARD_OK : 0u) | (uint(clamp(a, 0.0, 1.0) * 127.0 + 0.5) << 25);
 }
 vec2 gvec(uint rec) { return (vec2(float(rec & 4095u), float((rec >> 12) & 4095u)) - 2048.0) / 8.0; }
-uint gslot() { return slot_of(pc.seq) * RN; }
-uint gidx(ivec2 q) { return gslot() + uint(clamp(q.y, 0, int(pc.rh) - 1)) * RW + uint(clamp(q.x, 0, int(pc.rw) - 1)); }
+uint gidx(ivec2 q) { return slot_of(pc.seq) * RN + uint(clamp(q.y, 0, int(pc.rh) - 1)) * RW + uint(clamp(q.x, 0, int(pc.rw) - 1)); }
+uvec2 gpx(ivec2 q) { return snap.px[gidx(q)]; }
 float gdepth(ivec2 q) { return uintBitsToFloat(snap.px[gidx(q)].y); }
-vec2 gmv(ivec2 q) { return unpackHalf2x16(snap.px[gidx(q)].x); }
+ivec2 grender(vec2 r) { return clamp(ivec2(round(r)), ivec2(0), ivec2(int(pc.rw) - 1, int(pc.rh) - 1)); }
+vec2 gpos(ivec2 o) { return (vec2(o) + 0.5) / pc.s - 0.5; } /* 4K pixel -> render coordinates */
+uint gblock(ivec2 q) { return GUARD_K1 + uint(q.y >> 3) * GUARD_BW + uint(q.x >> 3); }
+uint grecord(ivec2 q) { return GUARD_P + uint(q.y) * RW + uint(q.x); }
+/* a point (px) far behind her (bd, bm) - upstream 58cd1a0: or a little behind and moving another way: keep player near a
+ * close wall sliding past during fast turns */
+bool gfar(uvec2 px, float bd, vec2 bm)
+{
+    const float dq = uintBitsToFloat(px.y);
+    return dq < bd * 0.75 || (dq < bd * 0.97 && length(unpackHalf2x16(px.x) - bm) > 4.0 + 0.25 * length(bm));
+}
+/* any of 8 points on a ring round bq (ring 0: 40 px of a 2304 wide render, 1: 110 px) is far background */
+bool gring(ivec2 bq, int ring, float bd, vec2 bm)
+{
+    bool far_ = false;
+    for (int j = 0; j < 8; ++j) /* no early way out: the 8 reads go out together */
+    {
+        const float an = float(j) * 0.7854 + float(ring) * 0.39;
+        far_ = gfar(gpx(bq + ivec2(round(vec2(cos(an), sin(an)) * (ring == 0 ? 40.0 : 110.0) * (float(pc.rw) / 2304.0)))), bd, bm) || far_;
+    }
+    return far_;
+}
+/* step 3, one 4K pixel whose record here says "this is her" (near, upright, far background close by) */
+void gapply(ivec2 o, ivec2 osz, vec2 bm)
+{
+    /* where this point is in the current real frame (B): the same convention as the resolve's qB */
+    const vec2 src = gpos(o) - bm * (1.0 - pc.t);
+    const ivec2 si = grender(src);
+    const uint mask = keys.k[gblock(si)], there = keys.k[grecord(si)]; /* no mask: no record there */
+    const float a = float(there >> 25) / 127.0;
+    const vec2 fsz = vec2(textureSize(frameB, 0));
+    const vec2 so = (src + 0.5) * pc.s; /* 4K position */
+    /* the point there must move with the vector this pixel was brought here by. The record there counts what moves
+     * with ITS vector; without this test a pixel of the background the player is about to cover (near, upright: a
+     * roof beam behind her head) was brought from the place in B where she already stands - her face a second time
+     * beside her, solid, in a fast pan (13.00 captures, the first build with the records step). */
+    if (mask == 0u || a <= 0.0 || length(gvec(there) - bm) > 1.5 + 0.15 * length(bm) || any(lessThan(so, vec2(1.0))) ||
+        any(greaterThanEqual(so, fsz - 1.0)))
+        return;
+    /* opaque UI at this pixel in either real frame (the generated pixel shows one of them), or where "her" pixel
+     * comes from: left alone. Texel reads: the alpha of a filtered sample is not the texels' on the console. */
+    const float ua = texelFetch(frameA, o, 0).a, ub = texelFetch(frameB, o, 0).a,
+                us = texelFetch(frameB, clamp(ivec2(so), ivec2(0), osz - 1), 0).a;
+    const vec4 her = textureLod(frameB, so / fsz, 0.0);
+    const vec4 gen = imageLoad(outImg, o);
+    if ((pc.hud_mask & 2u) == 0u && max(max(ua, ub), us) >= 0.784)
+        return;
+    imageStore(outImg, o, vec4(mix(gen.rgb, her.rgb, a), gen.a));
+}
 void main()
 {
     /* only a fresh slot: frame j's own motion and depth (not a menu's left-over motion, not a camera cut) */
-    if (tags.tag[slot_of(pc.seq)] != pc.seq)
-        return;
+    const uint tag_ = tags.tag[slot_of(pc.seq)];
     if (pc.half_ == 0u)
     {
-        if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)
+        if (tag_ != pc.seq || gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)
             return;
         float dref = 0.0; /* reversed depth: larger = nearer. Where she stands: a row of points below the centre */
         for (int j = 0; j < 5; ++j)
@@ -2556,143 +2608,122 @@ void main()
     }
     const float dref = uintBitsToFloat(tags.tag[13]);
     const float lim = dref * 0.6;
-    if (!(dref > 0.0))
+    if (pc.half_ == 3u)
+    {
+        /* the generated frame at time pc.t: 2x2 4K pixels an invocation. The tags, the mask and the record in one wait */
+        const ivec2 o = ivec2(gl_GlobalInvocationID.xy) * 2;
+        const ivec2 osz = imageSize(outImg);
+        const ivec2 r0 = grender(gpos(o)), r1 = grender(gpos(o + 1));
+        const uint here = keys.k[grecord(r0)];
+        uint mask = keys.k[gblock(r0)];
+        const bool one = pc.s == 2.0; /* 1080p: the four pixels are one render pixel's */
+        if (one)
+            mask = (here & GUARD_OK) != 0u ? mask : 0u;
+        else
+            mask |= keys.k[gblock(r1)] | keys.k[gblock(ivec2(r0.x, r1.y))] | keys.k[gblock(ivec2(r1.x, r0.y))];
+        /* 2026-12-02: never over the HUD. The HUD has no depth of its own: with a wall or a roof near the camera behind
+         * it (near, upright, sky beside it: "her" by every test), the Guard wrote the real frame, moved by the wall's
+         * vector, over the compass - its letters and markers slid along with the wall between two real frames (13.00
+         * captures in a fast pan: the S 60 px beside its place in each generated frame, a marker cut in half). The
+         * compass bar (its letters and its line are see-through) is left to the generator; so is any opaque UI, by the
+         * game's alpha (gapply, 8-bit buffers) - the minimap's panel and the markers on its rim are that, so the player
+         * standing behind the minimap is still drawn right up to it. (The box's sides are even: whole 2x2 blocks.) */
+        if (tag_ != pc.seq || !(dref > 0.0) || mask == 0u || o.x >= osz.x || o.y >= osz.y ||
+            (o.x >= 1320 && o.x < 2520 && o.y >= 30 && o.y < 170))
+            return;
+        for (int j = 0; j < 4; ++j)
+        {
+            const ivec2 q = o + ivec2(j & 1, j >> 1);
+            uint rec = here;
+            if (!one)
+            {
+                const ivec2 ri = grender(gpos(q));
+                rec = keys.k[grecord(ri)];
+                if (keys.k[gblock(ri)] == 0u)
+                    rec = 0u;
+            }
+            if ((rec & GUARD_OK) != 0u)
+                gapply(q, osz, gvec(rec));
+        }
+        return;
+    }
+    if (tag_ != pc.seq || !(dref > 0.0))
         return;
     if (pc.half_ == 1u)
     {
         const uvec2 b = gl_GlobalInvocationID.xy;
         if (b.x >= guard_bw() || b.y >= guard_bh())
             return;
-        uint near = 0u;
-        for (int j = 0; j < 16 && near == 0u; ++j)
-            near = gdepth(ivec2(b * 8u) + ivec2((j & 3) * 2 + 1, (j >> 2) * 2 + 1)) >= lim ? 1u : 0u;
-        keys.k[GUARD_K0 + b.y * GUARD_BW + b.x] = near;
+        float near = -1.0;
+        for (int y = 1; y < 8 && near < lim; y += 2) /* 4 points a row, a row at a time */
+            for (int x = 1; x < 8; x += 2)
+                near = max(near, gdepth(ivec2(b * 8u) + ivec2(x, y)));
+        keys.k[GUARD_K0 + b.y * GUARD_BW + b.x] = near >= lim ? 1u : 0u;
         return;
     }
     if (pc.half_ == 2u)
     {
-        const ivec2 b = ivec2(gl_GlobalInvocationID.xy);
-        if (b.x >= int(guard_bw()) || b.y >= int(guard_bh()))
+        const ivec2 b = ivec2(gl_GlobalInvocationID.xy), hb = ivec2(int(guard_bw()) - 1, int(guard_bh()) - 1);
+        if (b.x > hb.x || b.y > hb.y)
             return;
         uint any_ = 0u;
-        for (int y = -GUARD_GROW; y <= GUARD_GROW && any_ == 0u; ++y)
-            for (int x = -GUARD_GROW; x <= GUARD_GROW && any_ == 0u; ++x)
-            {
-                const ivec2 q = clamp(b + ivec2(x, y), ivec2(0), ivec2(int(guard_bw()) - 1, int(guard_bh()) - 1));
-                any_ = keys.k[GUARD_K0 + uint(q.y) * GUARD_BW + uint(q.x)];
-            }
+        for (int y = -GUARD_GROW; y <= GUARD_GROW && any_ == 0u; ++y) /* a row's 13 blocks together */
+        {
+            const uint row = GUARD_K0 + uint(clamp(b.y + y, 0, hb.y)) * GUARD_BW;
+            for (int x = -GUARD_GROW; x <= GUARD_GROW; ++x)
+                any_ |= keys.k[row + uint(clamp(b.x + x, 0, hb.x))];
+        }
         keys.k[GUARD_K1 + uint(b.y) * GUARD_BW + uint(b.x)] = any_;
         return;
     }
-    if (pc.half_ == 4u)
+    /* step 4: one record per render pixel inside the grown mask (the pixels outside it are never read) */
+    const ivec2 q0 = ivec2(gl_GlobalInvocationID.xy);
+    if (q0.x >= int(pc.rw) || q0.y >= int(pc.rh))
+        return;
+    if (keys.k[gblock(q0)] == 0u)
+        return;
+    /* the 3x3 round the pixel, for the count below: read with the points of the first test */
+    const ivec3 x3 = clamp(ivec3(q0.x - 1, q0.x, q0.x + 1), ivec3(0), ivec3(int(pc.rw) - 1)),
+                y3 = clamp(ivec3(q0.y - 1, q0.y, q0.y + 1), ivec3(0), ivec3(int(pc.rh) - 1)) * int(RW) + int(slot_of(pc.seq) * RN);
+    const uvec2 n0 = snap.px[y3.x + x3.x], n1 = snap.px[y3.x + x3.y], n2 = snap.px[y3.x + x3.z], n3 = snap.px[y3.y + x3.x],
+                n4 = snap.px[y3.y + x3.y], n5 = snap.px[y3.y + x3.z], n6 = snap.px[y3.z + x3.x], n7 = snap.px[y3.z + x3.y],
+                n8 = snap.px[y3.z + x3.z];
+    /* the nearest point around: her depth and her vector there (a dotted hair edge moves with her) */
+    uvec2 bp = n4;
+    ivec2 bq = q0;
+    for (int j = 1; j < 9; ++j)
     {
-        /* one record per render pixel inside the grown mask (the pixels outside it are never read) */
-        const ivec2 q0 = ivec2(gl_GlobalInvocationID.xy);
-        if (q0.x >= int(pc.rw) || q0.y >= int(pc.rh))
-            return;
-        if (keys.k[GUARD_K1 + uint(q0.y >> 3) * GUARD_BW + uint(q0.x >> 3)] == 0u)
-            return;
-        /* the nearest point around: her depth and her vector there (a dotted hair edge moves with her) */
-        float bd = -1.0;
-        vec2 bm = vec2(0.0);
-        ivec2 bq = q0;
-        for (int j = 0; j < 9; ++j)
+        const ivec2 q = q0 + (j < 5 ? ivec2(j == 1 ? 3 : j == 2 ? -3 : 0, j == 3 ? 3 : j == 4 ? -3 : 0)
+                                    : ivec2((j & 1) == 1 ? 7 : -7, j < 7 ? 7 : -7));
+        const uvec2 px = gpx(q);
+        if (uintBitsToFloat(px.y) > uintBitsToFloat(bp.y))
         {
-            const ivec2 q = q0 + (j == 0 ? ivec2(0) : j < 5 ? ivec2(j == 1 ? 3 : j == 2 ? -3 : 0, j == 3 ? 3 : j == 4 ? -3 : 0)
-                                                         : ivec2((j & 1) == 1 ? 7 : -7, j < 7 ? 7 : -7));
-            const float dq = gdepth(q);
-            if (dq > bd)
-            {
-                bd = dq;
-                bm = gmv(q);
-                bq = q;
-            }
+            bp = px;
+            bq = q;
         }
-        uint rec = 0u;
-        if (bd >= lim)
-        {
-            /* upright: 3 % of the screen lower is not much nearer (on a floor every row down is nearer; on a body not) */
-            const int dy = max(int(pc.rh) * 3 / 100, 8);
-            bool ok = !(gdepth(bq + ivec2(0, dy)) > bd * 1.07);
-            /* far background close by (a floor seen from above has none: that is not her) */
-            if (ok)
-            {
-                bool far_ = false;
-                for (int j = 0; j < 16 && !far_; ++j)
-                {
-                    const float an = float(j & 7) * 0.7854 + float(j >> 3) * 0.39;
-                    const ivec2 q = bq + ivec2(round(vec2(cos(an), sin(an)) * (j < 8 ? 40.0 : 110.0) * (float(pc.rw) / 2304.0)));
-                    const float dq = gdepth(q);
-                    /* upstream 58cd1a0: keep player near a close wall sliding past during fast turns */
-                    far_ = dq < bd * 0.75 || (dq < bd * 0.97 && length(gmv(q) - bm) > 4.0 + 0.25 * length(bm));
-                }
-                ok = far_;
-            }
-            /* how much of this pixel's neighbourhood is her: near, and moving with that vector */
-            const float tolm = 1.5 + 0.15 * length(bm);
-            int n = 0;
-            for (int j = 0; j < 9; ++j)
-            {
-                const ivec2 q = q0 + ivec2(j % 3 - 1, j / 3 - 1);
-                if (gdepth(q) >= lim && length(gmv(q) - bm) <= tolm)
-                    n++;
-            }
-            rec = gpack(bm, ok, smoothstep(3.0, 6.0, float(n)));
-        }
-        keys.k[GUARD_P + uint(q0.y) * RW + uint(q0.x)] = rec;
-        return;
     }
-    /* half_ 3: the generated frame at time pc.t */
-    const ivec2 o = ivec2(gl_GlobalInvocationID.xy);
-    const ivec2 osz = imageSize(outImg);
-    if (o.x >= osz.x || o.y >= osz.y)
-        return;
-    /* 2026-12-02: never over the HUD. The HUD has no depth of its own: with a wall or a roof near the camera behind
-     * it (near, upright, sky beside it: "her" by every test), the Guard wrote the real frame, moved by the wall's
-     * vector, over the compass - its letters and markers slid along with the wall between two real frames (13.00
-     * captures in a fast pan: the S 60 px beside its place in each generated frame, a marker cut in half). The
-     * compass bar (its letters and its line are see-through) is left to the generator; so is any opaque UI, by the
-     * game's alpha (below, 8-bit buffers) - the minimap's panel and the markers on its rim are that, so the player
-     * standing behind the minimap is still drawn right up to it. */
-    if (o.x >= 1320 && o.x < 2520 && o.y >= 30 && o.y < 170)
-        return;
-    const vec2 r = (vec2(o) + 0.5) / pc.s - 0.5; /* render coordinates */
-    const ivec2 ri = clamp(ivec2(round(r)), ivec2(0), ivec2(int(pc.rw) - 1, int(pc.rh) - 1));
-    if (keys.k[GUARD_K1 + uint(ri.y >> 3) * GUARD_BW + uint(ri.x >> 3)] == 0u)
-        return;
-    /* the record here: her vector, and "this is her" (near, upright, far background close by) */
-    const uint here = keys.k[GUARD_P + uint(ri.y) * RW + uint(ri.x)];
-    if ((here & GUARD_OK) == 0u)
-        return;
-    const vec2 bm = gvec(here);
-    /* where this point is in the current real frame (B): the same convention as the resolve's qB */
-    const vec2 src = r - bm * (1.0 - pc.t);
-    const ivec2 si = clamp(ivec2(round(src)), ivec2(0), ivec2(int(pc.rw) - 1, int(pc.rh) - 1));
-    if (keys.k[GUARD_K1 + uint(si.y >> 3) * GUARD_BW + uint(si.x >> 3)] == 0u)
-        return; /* no record there */
-    const uint there = keys.k[GUARD_P + uint(si.y) * RW + uint(si.x)];
-    const float a = float(there >> 25) / 127.0;
-    if (a <= 0.0)
-        return;
-    /* the point there must move with the vector this pixel was brought here by. The record there counts what moves
-     * with ITS vector; without this test a pixel of the background the player is about to cover (near, upright: a
-     * roof beam behind her head) was brought from the place in B where she already stands - her face a second time
-     * beside her, solid, in a fast pan (13.00 captures, the first build with the records step). */
-    if (length(gvec(there) - bm) > 1.5 + 0.15 * length(bm))
-        return;
-    const vec2 fsz = vec2(textureSize(frameB, 0));
-    const vec2 so = (src + 0.5) * pc.s; /* 4K position */
-    if (any(lessThan(so, vec2(1.0))) || any(greaterThanEqual(so, fsz - 1.0)))
-        return;
-    /* opaque UI at this pixel in either real frame (the generated pixel shows one of them), or where "her" pixel
-     * comes from: left alone. Texel reads: the alpha of a filtered sample is not the texels' on the console. */
-    if ((pc.hud_mask & 2u) == 0u &&
-        (texelFetch(frameA, o, 0).a >= 0.784 || texelFetch(frameB, o, 0).a >= 0.784 ||
-         texelFetch(frameB, clamp(ivec2(so), ivec2(0), osz - 1), 0).a >= 0.784))
-        return;
-    const vec4 her = textureLod(frameB, so / fsz, 0.0);
-    const vec4 gen = imageLoad(outImg, o);
-    imageStore(outImg, o, vec4(mix(gen.rgb, her.rgb, a), gen.a));
+    const float bd = uintBitsToFloat(bp.y);
+    const vec2 bm = unpackHalf2x16(bp.x);
+    uint rec = 0u;
+    if (bd >= lim)
+    {
+        /* how much of this pixel's neighbourhood is her: near, and moving with that vector */
+        const float tolm = 1.5 + 0.15 * length(bm);
+#define HER(p) int(uintBitsToFloat(p.y) >= lim && length(unpackHalf2x16(p.x) - bm) <= tolm)
+        const int n = HER(n0) + HER(n1) + HER(n2) + HER(n3) + HER(n4) + HER(n5) + HER(n6) + HER(n7) + HER(n8);
+#undef HER
+        /* upright: 3 % of the screen lower is not much nearer (on a floor every row down is nearer; on a body not) -
+         * and far background close by (a floor seen from above has none: that is not her) */
+        bool ok = !(gdepth(bq + ivec2(0, max(int(pc.rh) * 3 / 100, 8))) > bd * 1.07);
+        if (ok)
+        {
+            ok = gring(bq, 0, bd, bm);
+            if (!ok)
+                ok = gring(bq, 1, bd, bm);
+        }
+        rec = gpack(bm, ok, smoothstep(3.0, 6.0, float(n)));
+    }
+    keys.k[grecord(q0)] = rec;
 }
 #elif PASS == 9 // ---------------- the LSFG Guard (#153, Arctco): MOTION's Guard (PASS 8) with LPZ Framegen v1.2.1's head fix
 /* and HDR (LSFG's 10-bit views, the exact UI masks for the alpha mark). Dispatched for LSFG only (mvfg.inc
@@ -3081,30 +3112,37 @@ void main()
 layout(set = 0, binding = 0) uniform texture2D ui_tex; // the game's UI layer through its own descriptor (mvview's view)
 layout(std430, set = 0, binding = 1) writeonly buffer Masks { uint w[]; } masks;
 layout(std430, set = 0, binding = 2) buffer Tags { uint tag[TAGS]; } tags;
+/* v1.4.0: a workgroup is 32 x 8 pixels, 4 in a row an invocation (mvfg.inc: FG_MW * 8 wide) - one compact piece of the
+ * layer, its reads together; it was a mask word an invocation, 32 reads one after the other over 256 x 8 pixels a group.
+ * Each row's first invocation puts the row's two words together: no atomics, nothing to clear */
+shared uint s_run[64]; /* 4 pixels: bits 0..3 any UI, 16..19 opaque */
 void main()
 {
-    /* one invocation per 32 pixels of a row: one mask word, no atomics, nothing to clear */
-    const uvec2 g = gl_GlobalInvocationID.xy;
-    if (g.x >= MW || g.y >= OH)
-        return;
+    const uvec2 g = uvec2(gl_WorkGroupID.x, gl_GlobalInvocationID.y);
+    const uint lx = gl_LocalInvocationID.x, ly = gl_LocalInvocationID.y * 8u;
     /* not the 3840x2160 layer (a descriptor that is not the UI's): no mask, and the slot keeps its old tag */
     const ivec2 sz = textureSize(ui_tex, 0);
-    if (g.x == 0u && g.y == 0u)
+    if (gl_GlobalInvocationID.x == 0u && g.y == 0u)
     {
         tags.tag[19] = (uint(sz.x) << 16) | (uint(sz.y) & 0xffffu); /* diagnostics: what the view is */
         tags.tag[20] = pc.seq + 1u;                                 /* and that the pass ran on the GPU */
     }
-    if (sz != ivec2(int(OW), int(OH)))
-        return;
-    uint bits = 0u, opaque = 0u;
-    for (uint i = 0u; i < 32u; ++i)
+    const bool layer = sz == ivec2(int(OW), int(OH));
+    if (layer && g.y < OH)
     {
-        const float a = texelFetch(ui_tex, ivec2(int(g.x * 32u + i), int(g.y)), 0).a;
-        if (a > 0.5 / 255.0)
-            bits |= 1u << i;
-        if (a >= 250.0 / 255.0)
-            opaque |= 1u << i;
+        const ivec2 q = ivec2(int(g.x * 32u + lx * 4u), int(g.y));
+        const vec4 a = vec4(texelFetch(ui_tex, q, 0).a, texelFetch(ui_tex, q + ivec2(1, 0), 0).a,
+                            texelFetch(ui_tex, q + ivec2(2, 0), 0).a, texelFetch(ui_tex, q + ivec2(3, 0), 0).a);
+        const uvec4 any_ = uvec4(greaterThan(a, vec4(0.5 / 255.0))), full = uvec4(greaterThanEqual(a, vec4(250.0 / 255.0)));
+        s_run[ly + lx] = any_.x | (any_.y << 1) | (any_.z << 2) | (any_.w << 3) | (full.x << 16) | (full.y << 17) |
+                         (full.z << 18) | (full.w << 19);
     }
+    barrier();
+    if (!layer || lx != 0u || g.x >= MW || g.y >= OH)
+        return;
+    const uint lo = s_run[ly] | (s_run[ly + 1u] << 4) | (s_run[ly + 2u] << 8) | (s_run[ly + 3u] << 12);
+    const uint hi = s_run[ly + 4u] | (s_run[ly + 5u] << 4) | (s_run[ly + 6u] << 8) | (s_run[ly + 7u] << 12);
+    const uint bits = (lo & 0xffffu) | (hi << 16), opaque = (lo >> 16) | (hi & 0xffff0000u);
     const uint slot = slot_of(pc.seq + 1u);
     masks.w[slot * 2u * MN + g.y * MW + g.x] = bits;
     masks.w[(slot * 2u + 1u) * MN + g.y * MW + g.x] = opaque;

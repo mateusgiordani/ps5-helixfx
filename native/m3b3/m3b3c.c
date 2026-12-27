@@ -363,7 +363,7 @@ int main(void) {
         }
     }
 #else
-    out("using the Lossless.dll already in /data/ps5-lsfg (not embedded in this build)\n");
+    out("no embedded LSFG shaders in this build\n");
 #endif
 
     /* ---- parse the ELF header ---- */

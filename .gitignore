@@ -82,6 +82,7 @@ native/m3b3/fsr4/fsr4_f4_data.h
 /artifacts/
 helixsr_data.h
 helixsr_f4_data.h
+*.pack
 *.hxbin
 *.f4bin
 *.hxp

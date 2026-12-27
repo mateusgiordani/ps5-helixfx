@@ -619,12 +619,17 @@ static bool fg_pass(VkDevice device, int pass, const VkDescriptorType *types, ui
     pci.pPushConstantRanges = &range;
     if (vkCreatePipelineLayout(device, &pci, nullptr, &g_fg_playout[pass]) != VK_SUCCESS)
         return false;
+    VkShaderModule module = VK_NULL_HANDLE;
+#ifdef MVFG_SPV_PACKED
+    if (!spv_create_module(device, g_mvfg_spv_packed[pass], g_mvfg_spv_words[pass], &module))
+        return false;
+#else
     VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     smi.codeSize = g_mvfg_spv_words[pass] * 4;
     smi.pCode = g_mvfg_spv[pass];
-    VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(device, &smi, nullptr, &module) != VK_SUCCESS)
         return false;
+#endif
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -2423,7 +2428,10 @@ static void guard_dispatch(VkCommandBuffer cmd, fg_push pc, uint32_t r, uint32_t
             continue;
         pc.half_ = 3;
         pc.t = g == 0 ? pc.t0 : pc.t1;
-        fg_dispatch(cmd, gpass, fg_resolve_set(r, g, tgt), pc, FG_OW, FG_OH); /* her pixels from the frame the resolve read */
+        /* her pixels from the frame the resolve read. PASS 8 (MOTION): one invocation per 2x2 output pixels; PASS 9
+         * (LSFG): one per pixel */
+        const uint32_t px = gpass == 8 ? 2u : 1u;
+        fg_dispatch(cmd, gpass, fg_resolve_set(r, g, tgt), pc, FG_OW / px, FG_OH / px);
     }
     if (++g_fg_guard_blocks == 1)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "Guard: first block recorded (%s, frame %u, ring %u, %u generated, %s%s)\n",
@@ -2440,7 +2448,8 @@ static void mvfg_uimask_pass(VkCommandBuffer cmd, uint64_t seq)
     fg_push pc = {};
     pc.seq = (uint32_t)seq;
     ps5vk_ps5_set_raw_view(g_mv_views[2], g_mv_ui_words);
-    fg_dispatch(cmd, 11, g_fg_set_uimask, pc, FG_MW, FG_OH);
+    /* PASS 11's workgroup is 32x8 pixels (4x1 an invocation; one mask word per row of a group): FG_MW x FG_OH/8 groups */
+    fg_dispatch(cmd, 11, g_fg_set_uimask, pc, FG_MW * 8u, FG_OH);
     __atomic_store_n(&g_fg_uim_pass_rec[seq & 63u], seq + 1, __ATOMIC_RELEASE);
     if (g_fg_uim_passes++ == 0)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "uimask: the mask pass runs (block %llu, at the block's end)\n",

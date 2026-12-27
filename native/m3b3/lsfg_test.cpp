@@ -2036,7 +2036,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
      * post_rcas_init return at their first line (MOTION's 13 pipelines and ~225 MB, FSR 3.1, RCAS's ~96 MiB). On the
      * console the student chain's images found no direct memory left beside them (F4, 2026-12-04). */
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
-         "F4b: the LSFG backend and Lossless.dll's shaders are not made here (FSR4 builds); MOTION / FSR3 frame "
+         "F4b: LSFG shaders are deferred to the F4t worker when enabled (FSR4 builds); MOTION / FSR3 frame "
          "generation is built at module start when Frame gen is ON (fsr4 F4i; LSFG beside FSR4: F4t, private builds)\n");
 #else
     /* 3. the player's Lossless.dll -> SPIR-V shader modules */

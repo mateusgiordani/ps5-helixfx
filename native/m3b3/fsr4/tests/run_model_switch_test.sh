@@ -7,7 +7,9 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 tr -d '\r' < "$here/../fsr4_f4.inc" | awk '
 /^static void f4_tick\(void\)/ {tick=1}
-tick && /const int mode =/ {on=1}
+tick && /if \(hxk_requested_rg16 != hxk_rg16 && g_f4.phase == F4P_NONE\)/ {on=1}
+tick && /^#endif/ && !mode {on=0}
+tick && /const int mode =/ {mode=1;on=1}
 tick && /f4_key K;/ {on=0}
 tick && /^    int want = -1;/ {on=1}
 tick && /^}/ {exit}

@@ -596,21 +596,21 @@ static const char *const MD_GEN_F4_LSFG_HELP =
 #if G6_FSR4_LSFG
 /* F4t: LSFG offered in the Generator row (F8: always, unless /data/ps5-fg-f4t-off) - [F4S_MS_*, MD_F4T_MS_*] while it is picked */
 static const char *const MD_GEN_F4T_HELP[MD_F4T_MS_COUNT] = {
-    "Lossless Scaling’s LSFG 3.1: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
+    "Lossless Scaling’s LSFG: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
     "LSFG is being built: a few seconds without\ngenerated frames. MOTION runs until then.",
     "LSFG: no room to build it now. Leave it picked\nand restart the game. MOTION runs meanwhile.",
-    "Lossless Scaling’s LSFG 3.1: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
-    "LSFG could not start: is Lossless.dll in\n/data/ps5-lsfg? MOTION runs (the log says why).",
+    "Lossless Scaling’s LSFG: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
+    "LSFG could not start: is lsfg.pack in\n/data/ps5-lsfg? MOTION runs (the log says why).",
     "LSFG cannot run this session (the FSR4 log says\nwhy). MOTION runs.",
     "LSFG held at 1440P (/data/ps5-fg-f4t-no4k):\nMOTION runs at 4K, LSFG at 1440P.",
     "LSFG needs SDR on this console: its 10-bit path\nfailed. MOTION runs in HDR."};
 /* F4W S3: the same states in an LSFG session without MOTION (md_state.gen_lean): real frames where MOTION ran */
 static const char *const MD_GEN_F4T_LEAN_HELP[MD_F4T_MS_COUNT] = {
-    "Lossless Scaling’s LSFG 3.1: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
+    "Lossless Scaling’s LSFG: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
     "LSFG is being built: a few seconds without\ngenerated frames. Real frames only until then.",
     "LSFG: no room to build it this session. Restart\nthe game. Real frames only meanwhile.",
-    "Lossless Scaling’s LSFG 3.1: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
-    "LSFG could not start: is Lossless.dll in\n/data/ps5-lsfg? Real frames only this session.",
+    "Lossless Scaling’s LSFG: from the picture alone,\nno motion vectors. The HUD may smear. Live.",
+    "LSFG could not start: is lsfg.pack in\n/data/ps5-lsfg? Real frames only this session.",
     "LSFG cannot run this session (the FSR4 log says\nwhy). Real frames only: no MOTION this session.",
     "LSFG held at 1440P (/data/ps5-fg-f4t-no4k):\nreal frames only at 4K, LSFG at 1440P.",
     "LSFG needs SDR on this console: real frames only\nin HDR. Pick FSR3 or MOTION and restart."};

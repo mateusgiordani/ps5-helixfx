@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Host test of fsr4/shader_cache.h with the driver's own ps5vk_shader_cache.o (the PS5 object, linked on Linux).
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,13 +41,13 @@ static uint64_t fake_clock(void) { return ticks += 10; }
 static int compiles = 0;
 alignas(16) static char key_path[4096];
 // the driver's order (ps5vk_pipeline.c): key, load, else compile and store
-static std::string pipeline(const std::vector<uint32_t> &spv)
+static std::string pipeline(const std::vector<uint32_t> &spv, bool scoped = false)
 {
     alignas(16) static uint8_t options[65536];
     alignas(16) static char key[4096];
     memset(key, 0, sizeof(key));
     Output out = {};
-    f4sc_scope = 1;
+    if (!scoped) f4sc_scope = 1;
     const bool keyed = ps5vk_shader_cache_key(spv.data(), spv.size() * 4, options, key);
     memcpy(key_path, key, sizeof(key_path));
     if (!keyed || !ps5fg_shader_cache_load(key, &out))
@@ -60,7 +61,7 @@ static std::string pipeline(const std::vector<uint32_t> &spv)
         if (keyed)
             ps5fg_shader_cache_store(key, &out);
     }
-    f4sc_scope = 0;
+    if (!scoped) f4sc_scope = 0;
     const std::string isa((const char *)out.code, out.code_size);
     psbc_free_output(&out);
     return isa;
@@ -120,6 +121,57 @@ int main()
     CHECK(ps5fg_shader_cache_load(key_path, &external) && f4sc_n.hits == hits);
     psbc_free_output(&external);
 
+    // F4t can be the first user, nest inside an unproven neural load, or
+    // interrupt a bench. Its misses must not detach the driver's callback.
+    {
+        static int misses;
+        f4sc_missed = [] { ++misses; };
+        auto shader = k[0];
+        shader[8] ^= 33;
+        const auto a = f4sc_n;
+        {
+            f4sc_lsfg_scope guard;
+            CHECK(f4sc_scope && there("cache/loading") && dir == f4sc_dir);
+            auto cold = pipeline(shader, true);
+            CHECK(pipeline(shader, true) == cold);
+            CHECK(misses == 1 && f4sc_n.hits == a.hits + 1 && f4sc_n.misses == a.misses + 1);
+            CHECK(f4sc_n.load_ns > a.load_ns && f4sc_n.stored == a.stored + 1);
+        }
+        // Model an entire warm AttachDietChain using distinct synthetic keys.
+        const auto batch = [&] {
+            f4sc_lsfg_scope guard;
+            for (unsigned i = 0; i < 76; ++i) {
+                shader[7] = i;
+                (void)pipeline(shader, true);
+            }
+        };
+        batch();
+        const auto cold = f4sc_n;
+        const auto begin = std::chrono::steady_clock::now();
+        batch();
+        const auto elapsed = std::chrono::steady_clock::now() - begin;
+        CHECK(cold.misses == a.misses + 77 && misses == 77);
+        CHECK(f4sc_n.hits == cold.hits + 76 && f4sc_n.misses == cold.misses);
+        printf("F4t synthetic warm batch: 76 entries, %.3f ms (host cache only)\n",
+               std::chrono::duration<double, std::milli>(elapsed).count());
+        CHECK(!f4sc_scope && !there("cache/loading") && f4sc_missed);
+        f4sc_mark(true);
+        { f4sc_lsfg_scope guard; CHECK(there("cache/loading")); }
+        CHECK(f4sc_marked && there("cache/loading"));
+        f4sc_mark(false);
+        put("bench.warm", 1);
+        (void)f4sc_select();
+        f4sc_mark(true);
+        { f4sc_lsfg_scope guard; CHECK(dir == f4sc_dir && there("cache/loading") && there("bench/loading")); }
+        CHECK(!there("cache/loading") && there("bench/loading") && f4sc_marked);
+        unlink("bench.warm");
+        (void)f4sc_select();
+        CHECK(rmdir("bench/0123456789abcdef") == 0 && rmdir("bench") == 0);
+        put("off.flag", 1);
+        { f4sc_lsfg_scope guard; CHECK(!f4sc_scope && !there("cache/loading")); }
+        unlink("off.flag");
+        f4sc_missed = nullptr;
+    }
     // the marker: a clean session removes it, a session that ended in the window empties the cache
     f4sc_mark(true);  CHECK(there("cache/loading"));
     f4sc_mark(false); CHECK(!there("cache/loading"));

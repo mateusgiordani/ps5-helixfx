@@ -1020,6 +1020,9 @@ static void mgg_write_pending(void)
  * It changes on its own (DYNAMIC, the Mode's hold): the worker's menu poll redraws the rows when it does.
  * 5: MOTION / FSR3 refuse this render (above FG_RW x FG_RH, mvfg.inc fg_render_size): SET RENDER 1080P. LSFG is not
  * held by the render size, so never with the Generator row at LSFG */
+#if G6_FSR4_LSFG
+static volatile int g_f4fg_switch_note = 0; // worker publishes, menu owns the banner
+#endif
 static volatile bool g_f4fg_live_fail = false;
 static volatile bool g_f4fg_retrying = false;
 static volatile bool g_f4fg_low_memory = false;
@@ -2810,6 +2813,14 @@ static void *menu_thread(void *arg)
                 menu_note("CHANGE NOT APPLIED", "RESTART THE GAME", 6000);
                 ul_noted = false;
             }
+#if G6_FSR4_F4 && G6_FSR4_FG && G6_FSR4_LSFG
+            const int generator_note = __atomic_exchange_n(&g_f4fg_switch_note, 0, __ATOMIC_ACQ_REL);
+            if (g_menu_pick_t != 0 && fg_want && generator_note && !ul)
+            {
+                if (generator_note == 1) menu_note("SWITCHING GENERATOR...", "PLEASE WAIT", 2000);
+                else menu_note("LSFG UNAVAILABLE", "CHECK PACK AND MEMORY", 4000);
+            }
+#endif
             ul_was = ul;
         }
         const bool note = menu_note_on();

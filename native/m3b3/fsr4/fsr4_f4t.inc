@@ -1,6 +1,6 @@
 /* fsr4_f4t.inc - FSR4 fork, F4t (ps5-fsr4-lite/THIET-KE-F4T-LSFG.md, steps T0 + T1): Lossless Scaling's LSFG 3.1 as a
  * third generator beside FSR4 (MOTION / FSR3 / LSFG), built with G6_FSR4_LSFG=1 only - the owner's console, never a
- * release (its shaders are read from the owner's Lossless.dll at run time).
+ * release (its shaders are read from the owner's lsfg.pack at run time).
  *   - the chain: the performance set at flow 0.5 (/data/ps5-fg-f4t-flow38: 0.375), x2, on F4q's diet store with BORROWED
  *     frames (patch_lsfg_diet.py): the current frame is the game's display buffer through g_f4q_gview, the previous one P,
  *     the generated frame goes to the store's output [0][0]. Its 150 images and buffers are placed inside the blocks the
@@ -26,6 +26,7 @@
 #error "F4t needs G6_FSR3 (fsr4_f4s.inc's placement helpers)"
 #endif
 #include "f4t_pick.h"
+#include "lsfg_byof.inc"
 
 /* the same numbers as fsr4_f4s.inc's F4S_GEN_* and menu_draw.h's F4S_MS_* / MD_F4T_MS_* (separate enums: compared as int) */
 #define F4T_SAME(a, b) ((int)(a) == (int)(b))
@@ -327,13 +328,45 @@ static void f4t_flow_size(uint32_t *w, uint32_t *h)
     *h = e.height;
 }
 
+static int f4t_slots_held = 0;
+static bool f4t_guard_blocked;
+static bool f4t_views_returned() { return f4t_slots_held == 0; }
+static bool f4fg_measuring() { return g_f4s.ms || g_f4t.ms; }
+
+static bool f4t_preflight()
+{
+    if (f4t_guard_blocked || sw_on(F4T_FLAG_OFF) || (f5_out_4k() && !f4t_4k_asked()))
+        return false;
+    // Check every row before giving up a working store. The actual attach
+    // checks again on its own handle in case the owner replaced the file.
+    lsfg::ShaderPack pack;
+    size_t changed = 0;
+    if (!pack.verify()) return false;
+    // The probe must never consume the compiler's reserved 32 MiB block.
+    lsfg_heap_hold(1, F4T_HOLD_BUDGET);
+    const bool ok = pack.stream(false, changed,
+        [](uint32_t, const uint32_t *, size_t, const char *) { return true; });
+    lsfg_heap_hold(0, 0);
+    return ok;
+}
+
+static bool f4t_failed_live()
+{
+    return g_f4t.build < 0 || g_f4t.leak || g_f4t.slots_bad || g_f4t.no_room ||
+           (g_f4t.build == 1 && g_fg_hdr && !g_f4t.views_ok) ||
+           (f5_out_4k() && !g_f4t.allow4k);
+}
+
 static void f4t_free(void);
 static void f4t_live_teardown(void)
 {
     if (g_f4t.build == 1)
         f4t_free();
     g_f4t.build = -2;
-    g_f4t.offered = false;
+    g_f4t.t_first = 0;
+    g_f4t.wait_said[0] = 0;
+    g_f4t.live = g_f4t.no_room = false;
+    __atomic_store_n(&g_f4t.offered, false, __ATOMIC_RELEASE);
     g_f4t.want0 = false;
     g_f4t.gate_gave_up = false;
     g_f4t.slots_bad = false;
@@ -354,6 +387,7 @@ static void f4t_start(void)
         if (stat(m, &st) == 0 && rmdir(m) != 0)
             (void)unlink(m);
     const f4t_guard_out gd = f4t_guard(building, dryrun, live, true);
+    f4t_guard_blocked |= !gd.show;
     if (gd.clear_flag)
     {
         sw_set(F4T_LSFG_FLAG, false);
@@ -364,7 +398,7 @@ static void f4t_start(void)
             __atomic_add_fetch(&g_menu_change, 1u, __ATOMIC_RELEASE);
         }
     }
-    /* F8: LSFG is offered with no /data/ps5-fg-f4t-on (the player brings Lossless.dll; F4T_FLAG_OFF takes it away), and
+    /* F8: LSFG is offered with no /data/ps5-fg-f4t-on (the player brings lsfg.pack; F4T_FLAG_OFF takes it away), and
      * runs at Output 4K with no /data/ps5-fg-f4t-4k (F4T_FLAG_NO4K holds it at 1440P) */
     const bool off = sw_on(F4T_FLAG_OFF), ms = sw_on(F4T_FLAG_MS), on = f4t_on_switch();
     g_f4t.allow4k = !sw_on(F4T_FLAG_NO4K);
@@ -379,12 +413,12 @@ static void f4t_start(void)
                       : !g_backend     ? "no store"
                                        : nullptr;
     g_f4t.ms = !why && ms && gd.measure;
-    g_f4t.offered = !why && on && gd.show;
+    __atomic_store_n(&g_f4t.offered, !why && on && gd.show && !f4t_guard_blocked, __ATOMIC_RELEASE);
     g_f4t.build = why ? -2 : 0;
     g_f4t.want0 = g_f4t.offered && f4o_pick_row() == GEN_LSFG; /* F4W S2: this session's generator */
     __atomic_store_n(&g_f4t_menu, !g_f4t.offered ? -1 : g_f4t.want0 ? F4T_MS_WAIT : F4T_MS_NONE, __ATOMIC_RELEASE);
     __atomic_store_n(&g_f4t.started, true, __ATOMIC_RELEASE);
-    f4s_log(F4T_TAG ": built with G6_FSR4_LSFG=1 (the player's own Lossless.dll in /data/ps5-lsfg); offered, Output 4K "
+    f4s_log(F4T_TAG ": built with G6_FSR4_LSFG=1 (the player's own lsfg.pack in /data/ps5-lsfg); offered, Output 4K "
             "%s; switches %s%s%s\n",
             g_f4t.allow4k ? "open" : "held at 1440P (" F4T_FLAG_NO4K ")", ms ? F4T_FLAG_MS " " : "",
             off ? F4T_FLAG_OFF " " : "", g_f4t.rawcheck ? F4T_FLAG_RAWCHECK : "");
@@ -500,20 +534,19 @@ static void f4t_build(void)
     unsigned long long a_allocs = 0, a_full = 0;
     lsfg_heap_arena_stats(&a_size, &a0, &a_live, &a_peak, &a_allocs, &a_full);
     const uint64_t k0 = f4q_kfree();
-    uint64_t k1 = k0, dll_bytes = 0;
+    uint64_t k1 = k0, pack_bytes = 0;
     const uint64_t t0 = tsc();
     bool attached = false, placed = false;
     std::string err;
     f4t_heap_line("the build starts");
     lsfg_heap_scope(1); /* the compiler's small blocks from our own arena, not the game's heap (heap.cpp) */
     {
-        const std::string path = lsfg::FindLosslessDll(LSFG_FOLDER);
-        lsfg::ShaderModules modules;
-        const lsfg::LosslessStatus ls = path.empty() ? lsfg::LosslessStatus::Ok : lsfg::LoadShaderModules(path, modules,
-                                                                                                         &dll_bytes);
+        lsfg::ShaderPack pack;
+        const bool verified = pack.verify();
+        pack_bytes = pack.bytes;
         k1 = f4q_kfree();
-        if (path.empty() || ls != lsfg::LosslessStatus::Ok || modules.empty())
-            err = path.empty() ? "no Lossless.dll in " LSFG_FOLDER : "Lossless.dll could not be read";
+        if (!verified)
+            err = "missing or invalid /data/ps5-lsfg/lsfg.pack";
         else if (!f4t_place_before())
             err = "no host-visible memory type has unused room in the module's blocks";
         else
@@ -535,7 +568,19 @@ static void f4t_build(void)
             lsfg_heap_hold(1, F4T_HOLD_BUDGET);
             g_f4t_bc.on = true;
             g_f4t.typebits = 1u << g_f4t.type;
-            attached = g_backend->AttachDietChain(modules, g_f4t.flow, LSFG_FORMAT, g_f4q_gview, err);
+            f4_cache_start_once();
+            const f4sc_counts before = f4sc_n;
+            {
+                f4sc_lsfg_scope cache;
+                const int quiet = __atomic_load_n(&g_drv_quiet, __ATOMIC_ACQUIRE);
+                __atomic_store_n(&g_drv_quiet, f4sc_scope && !g_f4_drv_dbg, __ATOMIC_RELEASE);
+                attached = g_backend->AttachDietChain(pack, g_f4t.flow, LSFG_FORMAT, g_f4q_gview, err);
+                __atomic_store_n(&g_drv_quiet, quiet, __ATOMIC_RELEASE);
+            }
+            f4s_log("F4t cache: hits=%u misses=%u stored=%u bad=%u failed=%u load_ms=%.3f\n",
+                    f4sc_n.hits-before.hits, f4sc_n.misses-before.misses, f4sc_n.stored-before.stored,
+                    f4sc_n.bad-before.bad, f4sc_n.store_failed-before.store_failed,
+                    (double)(f4sc_n.load_ns-before.load_ns)/1e6);
             g_f4t.typebits = 0;
             g_f4t_bc.on = false;
             lsfg_heap_hold(0, 0);
@@ -546,7 +591,7 @@ static void f4t_build(void)
             if (attached && !placed)
                 g_backend->DetachDietChain();
         }
-    } /* Lossless.dll's bytes and the SPIR-V go back here */
+    } /* close the pack on every path */
     lsfg_heap_scope(-1);
     const uint64_t ms = TSC_NS(t0, tsc()) / 1000000ull;
     lsfg_heap_arena_stats(&a_size, &a1, &a_live, &a_peak, &a_allocs, &a_full);
@@ -554,16 +599,16 @@ static void f4t_build(void)
     g_f4t.leak = f4t_leak(k0, k2);
     if (rmdir(F4T_BUILDING) != 0)
         (void)unlink(F4T_BUILDING);
-    if (attached || dll_bytes)
+    if (attached || pack_bytes)
     {
         uint32_t fw = 0, fh = 0;
         f4t_flow_size(&fw, &fh);
         char leak[96] = "";
         if (g_f4t.leak)
             snprintf(leak, sizeof(leak), " - LEAK: the kernel did not get %.1f MiB back", f4s_mib(k0 - k2));
-        f4s_log("F4t: LSFG 3.1 beside FSR4: Lossless.dll %llu bytes read, performance set, flow %.3f (%ux%u), %s (%llu ms), "
+        f4s_log("F4t: LSFG beside FSR4: lsfg.pack %llu bytes read, performance set, flow %.3f (%ux%u), %s (%llu ms), "
                 "arena %zu -> %zu of %zu KiB; kernel free %.1f -> %.1f -> %.1f MiB (before / shaders loaded / built)%s\n",
-                (unsigned long long)dll_bytes, (double)g_f4t.flow, fw, fh,
+                (unsigned long long)pack_bytes, (double)g_f4t.flow, fw, fh,
                 attached ? "76 pipelines ok" : "the chain did not come up", (unsigned long long)ms, a0 >> 10, a1 >> 10,
                 a_size >> 10, f4s_mib(k0), f4s_mib(k1), f4s_mib(k2), leak);
         if (attached)
@@ -709,6 +754,7 @@ static void f4t_poll(void)
                      "chunk end %.1f MiB, %d chunks): a compile would take a new 64 MiB chunk from the kernel (%.1f MiB free)",
                      f4s_mib(room), f4s_mib(tail), chunks, f4s_mib(k));
     }
+    if (short_k && g_fg_nomotion) g_f4t.no_room = true;
     f4t_menu_note(short_k);
     if (why[0])
     {
@@ -725,7 +771,6 @@ static void f4t_poll(void)
 
 /* ================================================================ one LSFG block (the worker) */
 /* the raw-view table around LSFG's dispatches in 10-bit: the slots of g_mv_views[0..1] for P's and the output's words */
-static int f4t_slots_held = 0;
 static void f4t_slots_take(uint32_t fmt)
 {
     uint32_t pw[8], ow[8];

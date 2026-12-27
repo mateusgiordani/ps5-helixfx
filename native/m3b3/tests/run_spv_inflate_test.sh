@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for pair in 'mvfg_spv_f4i fsr3_spv_f4s' 'mvfg_spv fsr3_spv'; do
+    for name in $pair; do
+        python3 pack_spv.py "$name.h" "$tmp/$name.packed.h"
+    done
+    read -r mv fs <<< "$pair"
+    "${CXX:-g++}" -std=c++17 -O2 -Wall -Wextra -Werror -I. -I"$tmp" \
+        -DMV_HEADER="\"$mv.h\"" -DFS_HEADER="\"$fs.h\"" \
+        -DMV_PACKED="\"$mv.packed.h\"" -DFS_PACKED="\"$fs.packed.h\"" \
+        tests/spv_inflate_test.cpp -o "$tmp/test"
+    "$tmp/test"
+done

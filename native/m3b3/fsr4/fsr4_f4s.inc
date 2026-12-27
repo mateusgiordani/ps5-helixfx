@@ -105,7 +105,7 @@ static int f4o_menu_run(void)
 {
     if (!__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
         return -1;
-    const int base = g_f4o_live ? g_ival[IT_GEN] : f4o_row_of_one(g_f4o_gen);
+    const int base = g_f4o_live ? g_ival[IT_GEN] : f4o_row_of_one(__atomic_load_n(&g_f4o_gen, __ATOMIC_ACQUIRE));
     /* v1.3.1: report MOTION-X only when the MOTION backend is actually running with xrules active */
     if (base == GEN_MOTION && g_ival[IT_GEN] == GEN_XRS && g_fg_xrules)
         return GEN_XRS;
@@ -139,7 +139,7 @@ static void f4o_row_poll(void)
             snprintf(line, sizeof(line), "F4o: the Generator row is now %s (live on the MOTION backend)\n",
                      f4o_row_name(r));
         else
-            snprintf(line, sizeof(line), "F4o: the Generator row now reads %s, this session runs %s: at the next launch\n",
+            snprintf(line, sizeof(line), "F4o: the Generator row now reads %s, currently running %s\n",
                      f4o_row_name(r), on ? f4o_row_name(run) : "real frames only (no frame gen)");
         f4s_log("%s", line); /* the F4 log and ps5-worker.txt */
     }
@@ -151,6 +151,15 @@ static uint64_t f4o_settled_ms(void)
     return g_f4o.row_t == 0 ? ~0ull : TSC_NS(g_f4o.row_t, tsc()) / 1000000ull;
 }
 /* the GPU has run the last block that recorded generator i (the chain marker passed it), or there was none */
+#if G6_FSR4_LSFG
+static uint64_t f4fg_last_recorded()
+{
+    uint64_t last = 0;
+    for (uint64_t seq : g_f4o.used)
+        if (seq != ~0ull && seq > last) last = seq;
+    return last;
+}
+#endif
 static bool f4o_gpu_done(int i)
 {
     const uint64_t u = g_f4o.used[i];
@@ -238,11 +247,13 @@ static bool f4t_built(void)
 #define F4O_LIVE_FLAG "/data/ps5-fg-f4o-live"
 static const char *f4o_live_why(void)
 {
+#if !G6_FSR4_LSFG
 #if G6_HELIXSR_BYOF_ONLY
     return "BYOF live MOTION / FSR3";
 #endif
     if (sw_on(F4O_LIVE_FLAG))
         return F4O_LIVE_FLAG;
+#endif
     if (G6_FSR3 && sw_on(F4S_FLAG_MS))
         return F4S_FLAG_MS " (the measure needs FSR3 and MOTION built)";
     if (f4t_ms_asked())
@@ -482,7 +493,7 @@ static void f4s_live_teardown(void)
 static void f4s_start(void)
 {
     struct stat st;
-    g_f4s.crashed = stat(F4S_BUILDING, &st) == 0;
+    g_f4s.crashed |= stat(F4S_BUILDING, &st) == 0;
     if (g_f4s.crashed)
     {
         if (rmdir(F4S_BUILDING) != 0)

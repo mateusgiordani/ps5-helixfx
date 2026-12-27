@@ -5,7 +5,7 @@
 // build; checksummed; written to a temporary name, synced and renamed), but its default directory is /app0/..., which
 // a game cannot write: every load of a chain compiled all its kernels again. build-lsfg.sh points three symbols of a
 // copy of the driver here: the cache's getenv, and the load / store calls of the pipeline code (counted, then passed
-// on). Only while f4sc_scope is on (an FSR4 / HelixSR pipeline is being made) is a directory named; every other compile
+// on). Only while f4sc_scope is on (an FSR4 / HelixSR / LSFG pipeline is being made) is a directory named; every other compile
 // is as before.
 //
 //   <F4SC_ROOT>/<tag>/<key>.bin   tag: the hash of the driver archives this build links (F4SC_TAG, build-lsfg.sh)
@@ -258,6 +258,37 @@ static const char *f4sc_select(void)
     }
     return cold ? "bench cold" : crashed ? "bench warm, EMPTIED: the last load did not finish" : "bench warm";
 }
+
+// Worker-only. LSFG shares the player's cache even when the upscaler is
+// benchmarking. Leave a pre-existing marker (including a bench marker) alone.
+struct f4sc_lsfg_scope
+{
+    char saved[sizeof(f4sc_dir)];
+    const char *root = f4sc_root;
+    bool marked = f4sc_marked;
+    int prior = __atomic_load_n(&f4sc_scope, __ATOMIC_ACQUIRE);
+
+    f4sc_lsfg_scope()
+    {
+        memcpy(saved, f4sc_dir, sizeof saved);
+        struct stat st{};
+        memcpy(f4sc_dir, f4sc_home, sizeof f4sc_dir);
+        if (stat(F4SC_OFF_FLAG, &st) == 0) f4sc_dir[0] = 0;
+        f4sc_root = F4SC_ROOT;
+        f4sc_marked = marked && !strcmp(root, F4SC_ROOT);
+        f4sc_mark(true);
+        __atomic_store_n(&f4sc_scope, f4sc_dir[0] ? 1 : 0, __ATOMIC_RELEASE);
+    }
+    ~f4sc_lsfg_scope()
+    {
+        __atomic_store_n(&f4sc_scope, 0, __ATOMIC_RELEASE);
+        if (!marked || strcmp(root, F4SC_ROOT)) f4sc_mark(false);
+        f4sc_root = root;
+        f4sc_marked = marked;
+        memcpy(f4sc_dir, saved, sizeof saved);
+        __atomic_store_n(&f4sc_scope, prior, __ATOMIC_RELEASE);
+    }
+};
 
 /* ---- what the driver's objects call (build-lsfg.sh) ---- */
 extern "C" __attribute__((used, visibility("hidden"))) char *ps5fg_cache_getenv(const char *name)

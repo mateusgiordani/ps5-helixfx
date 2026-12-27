@@ -214,6 +214,7 @@ static const struct {
     {ST_G_DIAG, "earlysnap-late", "v1.3.1: force late motion snapshot even with TAA preset / earlysnap-taa (read once at start)"},
     {ST_G_DIAG, "xrs", "v1.3.1: MOTION-X side-by-side rules (FGNG hold 9 + car depth guard + lamp guard, live)"},
     {ST_G_DIAG, "noxrs", "v1.3.1: force MOTION-X side-by-side rules off (live)"},
+    {ST_G_DIAG, "fsr3-nospec", "v1.4.0: disable specialised FSR3 resolve pipelines (use general)"},
     {ST_G_DIAG, "patch-fx-lifetime-off", "L3+R3 effect: its images' lifetimes left as shipped (TAA mode, base PS5)"},
     {ST_G_DIAG, "nofxown", "L3+R3 effect at a lower render: no memory of its own (V0.9 TEST 6 fix off)"},
     {ST_G_DIAG, "nohazefix", "heat-haze input not zeroed after a live render change (#194 off, live)"},

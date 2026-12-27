@@ -141,6 +141,28 @@ static uint64_t g_fsr3_last_seq = ~0ull;
 static uint64_t g_fsr3_blocks = 0, g_fsr3_gen_blocks = 0, g_fsr3_switches = 0;
 
 static VkPipeline g_fsr3_pipe[FSR3_PASSES] = {};
+/* fi_resolve specialised as MOTION's PASS 6 (mvfg.inc g_fg_pipe6_spec): K_KNOWN = the flag bits fixed when the pipeline is
+ * made, K_VALUE = their values - the shipped defaults with the exact UI masks on, no debug and no opt-out. Bits left to the
+ * push: 0 (SW 10-bit), 9 (active), 10 (cut), 14 (UI motion). A block whose flags differ in any known bit (a live switch, a
+ * passthrough block, no optical flow, no masks yet) takes the general pipeline, as every block did before. Passes 15 / 16 /
+ * 25 -> [0] / [1] / [2]; live kill switch /data/ps5-fg-fsr3-nospec */
+static constexpr uint32_t FSR3_SPEC_ON = 4u | 32u | 4096u | 32768u | 262144u | 2097152u | 134217728u | 268435456u |
+                                         536870912u | 0x80000000u;
+static constexpr uint32_t FSR3_SPEC_OFF = 2u | 8u | 16u | 64u | 256u | 2048u | 8192u | 131072u | 524288u | 4194304u |
+                                          8388608u | 16777216u | 33554432u | 67108864u;
+static constexpr uint32_t FSR3_SPEC_KNOWN = FSR3_SPEC_ON | FSR3_SPEC_OFF | 128u; /* bit 7: HDR output */
+static_assert((FSR3_SPEC_ON & (FSR3_SPEC_OFF | 128u)) == 0u, "a specialised flag bit is either on or off");
+static VkPipeline g_fsr3_spec[3] = {};
+static bool g_fsr3_nospec = false;
+static uint32_t g_fsr3_spec_logged = 0;
+static int fsr3_spec_slot(int pass)
+{
+    return pass == FSR3_P_FI_RESOLVE_HW ? 0 : pass == FSR3_P_FI_RESOLVE_SW ? 1 : pass == FSR3_P_FI_RESOLVE_B10 ? 2 : -1;
+}
+static constexpr uint32_t fsr3_spec_value(int slot)
+{
+    return FSR3_SPEC_ON | (slot == 0 ? 0u : 128u);
+}
 static VkPipelineLayout g_fsr3_playout[FSR3_PASSES] = {};
 static VkDescriptorSetLayout g_fsr3_dsl[FSR3_PASSES] = {};
 static VkDescriptorPool g_fsr3_pool = VK_NULL_HANDLE;
@@ -375,6 +397,13 @@ static void fsr3_drop(VkDevice device)
     if (g_fsr3_sampler)
         vkDestroySampler(device, g_fsr3_sampler, nullptr);
     g_fsr3_sampler = VK_NULL_HANDLE;
+    for (VkPipeline &sp : g_fsr3_spec)
+    {
+        if (sp)
+            vkDestroyPipeline(device, sp, nullptr);
+        sp = VK_NULL_HANDLE;
+    }
+    __atomic_store_n(&g_fsr3_spec_logged, 0u, __ATOMIC_RELEASE);
     for (int p = 0; p < FSR3_PASSES; p++)
     {
         if (g_fsr3_pipe[p])
@@ -416,12 +445,17 @@ static bool fsr3_pass(VkDevice device, int pass, const VkDescriptorType *types, 
     pci.pPushConstantRanges = &range;
     if (vkCreatePipelineLayout(device, &pci, nullptr, &g_fsr3_playout[pass]) != VK_SUCCESS)
         return false;
+    VkShaderModule module = VK_NULL_HANDLE;
+#ifdef FSR3_SPV_PACKED
+    if (!spv_create_module(device, g_fsr3_spv_packed[pass], g_fsr3_spv_words[pass], &module))
+        return false;
+#else
     VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     smi.codeSize = g_fsr3_spv_words[pass] * 4u;
     smi.pCode = g_fsr3_spv[pass];
-    VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(device, &smi, nullptr, &module) != VK_SUCCESS)
         return false;
+#endif
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -429,6 +463,24 @@ static bool fsr3_pass(VkDevice device, int pass, const VkDescriptorType *types, 
     ci.stage.pName = "main";
     ci.layout = g_fsr3_playout[pass];
     const VkResult rc = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g_fsr3_pipe[pass]);
+    const int slot = fsr3_spec_slot(pass);
+    if (slot >= 0 && rc == VK_SUCCESS)
+    {
+        static_assert(sizeof(VkSpecializationMapEntry) == 16, "the specialization map's ABI: 16-byte entries");
+        const VkSpecializationMapEntry map[2] = {{0u, 0u, 4u}, {1u, 4u, 4u}};
+        const uint32_t data[2] = {FSR3_SPEC_KNOWN, fsr3_spec_value(slot)};
+        const VkSpecializationInfo spec = {2u, map, sizeof(data), data};
+        ci.stage.pSpecializationInfo = &spec;
+        if (g_fsr3_spec[slot])
+            vkDestroyPipeline(device, g_fsr3_spec[slot], nullptr);
+        g_fsr3_spec[slot] = VK_NULL_HANDLE;
+        VkPipeline sp = VK_NULL_HANDLE;
+        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &sp) == VK_SUCCESS)
+            g_fsr3_spec[slot] = sp;
+        ci.stage.pSpecializationInfo = nullptr;
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: pass %d specialised pipeline: %s\n", pass,
+             sp ? "ok" : "FAILED (the general one resolves)");
+    }
 #if FSR3_F4S
     /* F4o: the pipeline holds its compiled code - the module (a copy of the SPIR-V on the module's heap) is not needed
      * any more; a session that builds FSR3 again would otherwise keep every build's */
@@ -1327,6 +1379,11 @@ static void fsr3_poll_5s(void)
             flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: FSR3 %s %s (%s)\n", k5s[i].what, on ? "ON" : "OFF", k5s[i].sw);
         *k5s[i].on = on;
     }
+    const bool nospec = sw_on("/data/ps5-fg-fsr3-nospec");
+    if (nospec != __atomic_load_n(&g_fsr3_nospec, __ATOMIC_ACQUIRE) || !g_fsr3_5s_said)
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: FSR3 specialised resolve %s (/data/ps5-fg-fsr3-nospec)\n",
+             nospec ? "OFF (general pipeline)" : "ON");
+    __atomic_store_n(&g_fsr3_nospec, nospec, __ATOMIC_RELEASE);
     g_fsr3_5s_said = true;
 }
 #if FSR3_F4S
@@ -1440,6 +1497,22 @@ static void fsr3_poll(void)
               : "off");
 }
 
+/* the pipeline for this dispatch: fi_resolve's specialised one when every flag bit it fixes has its value and the block
+ * before recorded frame seq's UI mask (frame seq-1 borrows it: bit 31). The specialised one shows the nearer real frame when
+ * there is no mask at all, so the first block after a cut or a restart (no mask yet) keeps the general one. */
+static VkPipeline fsr3_pipe_for(int pass, const fsr3_push &pc)
+{
+    const int slot = fsr3_spec_slot(pass);
+    if (slot < 0 || g_fsr3_spec[slot] == VK_NULL_HANDLE || __atomic_load_n(&g_fsr3_nospec, __ATOMIC_ACQUIRE) ||
+        (pc.flags & FSR3_SPEC_KNOWN) != fsr3_spec_value(slot) ||
+        (uint32_t)__atomic_load_n(&g_fg_uim_pass_rec[(pc.seq - 1u) & 63u], __ATOMIC_ACQUIRE) != pc.seq)
+        return g_fsr3_pipe[pass];
+    const uint32_t bit = 1u << slot;
+    if ((__atomic_fetch_or(&g_fsr3_spec_logged, bit, __ATOMIC_ACQ_REL) & bit) == 0u)
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: pass %d using its specialised pipeline\n", pass);
+    return g_fsr3_spec[slot];
+}
+
 /* Dispatch helper with selective per-group barrier emission: independent dispatches write disjoint images/buffers
  * with CS_PARTIAL_FLUSH only, while the group's final dispatch emits the full EOP + GLV_INV|GL1_INV barrier. */
 static void fsr3_dispatch_ex(VkCommandBuffer cmd, int pass, VkDescriptorSet set, const fsr3_push &pc,
@@ -1448,7 +1521,7 @@ static void fsr3_dispatch_ex(VkCommandBuffer cmd, int pass, VkDescriptorSet set,
     const bool suppress = !barrier && !g_fsr3_allbarriers && g_vkdevice != VK_NULL_HANDLE && (g_driver_flags & 2u) == 0u;
     if (suppress)
         ps5vk_ps5_set_flags(g_vkdevice, g_driver_flags | 2u);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_fsr3_pipe[pass]);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fsr3_pipe_for(pass, pc));
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_fsr3_playout[pass], 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd, g_fsr3_playout[pass], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, gx, gy, gz);
