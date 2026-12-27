@@ -1,0 +1,50 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-only
+// Model K Hybrid finish: separable Lanczos-2 over 4x4 texels, clamped to the central 2x2 (anti-ringing).
+// texelFetch only, so either sampler does.
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D src;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D dst;
+layout(push_constant,std430) uniform Params { // hxk_easu_4k.comp's block, the last two unused here
+    ivec2 inSize;
+    ivec2 outSize;
+    float sharpness;
+    float antiRing;
+} pc;
+
+// Bounded, invertible c/(1+|Y|): bright pixels weigh less, so they ring less.
+float Y(vec3 c) { return dot(c,vec3(.2126,.7152,.0722)); }
+vec4 sampleAt(ivec2 p) {
+    vec4 s=texelFetch(src,clamp(p,ivec2(0),pc.inSize-1),0);
+    s.rgb/=1.+abs(Y(s.rgb));
+    return s;
+}
+vec3 decode(vec3 c) { return clamp(c/max(1.-abs(Y(c)),.000001),-65504.,65504.); }
+float sinc(float x) { float t=3.14159265359*x; return abs(t)<.00001?1.:sin(t)/t; }
+float L(float x) { return sinc(x)*sinc(x/2.); }
+vec4 scale(ivec2 q) {
+    vec2 p=(vec2(q)+.5)*(vec2(pc.inSize)/vec2(pc.outSize))-.5;
+    ivec2 b=ivec2(floor(p));
+    vec2 f=fract(p);
+    vec3 lo=vec3(1e10),hi=-lo,sum=vec3(0);
+    float norm=0.,alpha=0.;
+    for(int j=-1;j<=2;j++) for(int i=-1;i<=2;i++) {
+        vec2 d=vec2(i,j)-f;
+        vec4 s=sampleAt(b+ivec2(i,j));
+        if(i>=0&&i<=1&&j>=0&&j<=1) { // central 2x2: the bounds, and alpha bilinear on its own
+            lo=min(lo,s.rgb);
+            hi=max(hi,s.rgb);
+            alpha+=s.a*(1.-abs(d.x))*(1.-abs(d.y));
+        }
+        float w=L(d.x)*L(d.y);
+        sum+=s.rgb*w;
+        norm+=w;
+    }
+    return vec4(clamp(sum/norm,lo,hi),alpha);
+}
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(q,pc.outSize))) return;
+    vec4 v=scale(q);
+    imageStore(dst,q,vec4(decode(v.rgb),v.a));
+}

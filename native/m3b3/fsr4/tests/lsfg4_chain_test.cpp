@@ -115,7 +115,114 @@ static void vkCmdDispatch(VkCommandBuffer,unsigned x,unsigned y,unsigned z) {
     assert(x && y && z==1 && live.count(selected)); ++dispatches;
 }
 static void ps5vk_flush_cpu_cache(const void *,size_t) {}
+static bool f4_is_barrier(const uint32_t *w) {
+    return w[0]==0xc0064900 && w[1]==0xc52d && w[2]==0x20000000 && w[8]==0xc0079300 &&
+           (w[9]|0x100)==0x06000115 && w[10]==w[3] && w[11]==w[4] && w[12]==w[5] && !w[13];
+}
 #include "../lsfg4_chain.inc"
+
+using namespace lsfg::v2;
+static void verifySchedule(lsfg::ShaderPackV2 &pack,unsigned profile) {
+    Plan plan;
+    Planner planner;
+    uint8_t *data=nullptr;
+    assert(pack.graph(profile,plan,&data,&planner));
+    auto g=record<Graph>(data);
+    auto passes=reinterpret_cast<Pass *>(data+sizeof(Graph)+g.images*sizeof(Image));
+    auto binds=reinterpret_cast<Bind *>(passes+g.passes);
+    std::vector<Bind> serialBind(binds,binds+g.binds);
+    auto conflict=[&](Bind a, Bind b) {
+        if (a.kind!=2 && b.kind!=2) return false;
+        auto i=a.image,j=b.image;
+        return i==j || (plan.sizes[i] && plan.sizes[j] &&
+            plan.offsets[i]<plan.offsets[j]+plan.sizes[j] &&
+            plan.offsets[j]<plan.offsets[i]+plan.sizes[i]);
+    };
+    const unsigned count=g.passes/2;
+    std::vector<unsigned> expected(g.binds);
+    for (unsigned state=0; state<2; ++state) {
+        unsigned groups=0,writer[maxImages]{};
+        std::vector<Bind> open;
+        for (unsigned t=state*count;t<(state+1)*count;++t) {
+            auto p=passes[t];
+            bool split=open.empty() || (p.list&1);
+            for (unsigned j=p.first;j<p.first+p.count;++j) if (binds[j].kind) {
+                for (auto a:open) split |= conflict(a,binds[j]);
+                if (binds[j].kind==2) writer[binds[j].image]=j+1;
+                expected[j]=writer[binds[j].image];
+            }
+            if (split) { ++groups; open.clear(); }
+            for (unsigned j=p.first;j<p.first+p.count;++j) if (binds[j].kind) open.push_back(binds[j]);
+        }
+        assert(groups==(profile==2?315u:285u));
+    }
+    assert(planner.schedule(g,plan,passes,binds));
+    for (unsigned state=0; state<2; ++state) {
+        unsigned level=0,writer[maxImages]{},last=0;
+        std::set<unsigned> seen;
+        std::vector<Bind> open;
+        for (unsigned t=state*count;t<(state+1)*count;++t) {
+            auto p=passes[t];
+            assert(p.list/2==state && seen.insert(p.first).second);
+            if (p.level!=level) { assert(p.level==level+1); level=p.level; open.clear(); }
+            else assert(p.first>last);
+            last=p.first;
+            for (unsigned j=p.first;j<p.first+p.count;++j) if (binds[j].kind) {
+                auto b=binds[j];
+                assert(b.image<g.images && b.kind==serialBind[j].kind);
+                for (auto a:open) assert(!conflict(a,b));
+                if (b.kind==2) {
+                    for (unsigned k=0;k<g.images;++k)
+                        if (conflict(b,Bind{1,0,uint16_t(k)})) writer[k]=~0u;
+                    writer[b.image]=j+1;
+                }
+                assert(writer[b.image]==expected[j]);
+            }
+            for (unsigned j=p.first;j<p.first+p.count;++j) if (binds[j].kind) open.push_back(binds[j]);
+        }
+        assert(level==(profile==2?79u:72u));
+    }
+    free(data);
+}
+
+static void verifyExport(Chain &c,unsigned seq,unsigned groups) {
+    auto &d=c.drains;
+    assert(d.automatic && d.count==dispatches && d.barriers==groups);
+    unsigned first=(c.state^1)*(c.graph.passes/2);
+    for (unsigned i=0;i<d.count;++i)
+        assert(d.keep[i]==(c.noBatch || i+1==d.count ||
+               c.steps[first+i].pass.level!=c.steps[first+i+1].pass.level));
+    std::vector<uint32_t> buf(9+3,0xaaaa);
+    buf[0]=0xc0079300;
+    for (unsigned i=0;i<d.count;++i)
+        buf.insert(buf.end(),{0xc0017600,1,i,0xc0031500,1,1,1,0x41,0xc0004600,0x407,
+            0xc0064900,0xc52d,0x20000000,8,1,i+1,0,0,0xc0079300,0x06000015,8,1,i+1,0,~0u,~0u,64});
+    buf.resize(buf.size()+24,0xdead);
+    uint32_t marks[]={3,3+27*d.count,3+27*d.count+8};
+    const auto n=buf.size();
+    auto saved=buf;
+    assert(d.compact(buf.data(),n,seq+1,marks,3)==n && buf==saved);
+    buf[n-24-17]=0;
+    auto corrupt=buf;
+    assert(d.compact(buf.data(),n,seq,marks,3)==n && buf==corrupt);
+    buf=saved;
+    unsigned size=d.compact(buf.data(),n,seq,marks,3);
+    if (!c.noBatch && d.count==301) {
+        assert((d.count-groups)*17==3893 && n-size==4351);
+    }
+    assert(size==n-19*(d.count-groups) && marks[0]==3 && marks[1]==size-24-9 && marks[2]==marks[1]+8);
+    unsigned at=12;
+    for (unsigned i=0;i<d.count;++i) {
+        assert(buf[at+2]==i && buf[at+3]==0xc0031500);
+        at+=8;
+        if (d.keep[i]) {
+            assert(buf[at]==0xc0004600 && buf[at+1]==0x407 && f4_is_barrier(&buf[at+2]) && buf[at+7]==i+1);
+            at+=19;
+        }
+    }
+    assert(at==size-24 && buf[at]==0xdead);
+    if (d.barriers==d.count) assert(saved==buf);
+}
 
 static void run(const char *path,unsigned profile,unsigned fail=0) {
     lsfg::ShaderPackV2 pack;
@@ -123,13 +230,14 @@ static void run(const char *path,unsigned profile,unsigned fail=0) {
     lsfg::v2::Chain c{};
     capacity=f5_lsfg4_pool(profile);
     assert(capacity==size_t(profile==0?12:profile==1?18:36)*1024*1024);
+    if (!fail) verifySchedule(pack,profile);
     checks=0; stop=fail; pipes.clear();
     bool ok=c.attach(pack,profile,nullptr,1,1,capacity,(VkImageView)1,(VkImageView)2,(VkImageView)3);
     assert(ok==!fail && !modules && checks==(fail==17?17:33));
     if (ok) {
         const unsigned count=profile==2?333:301;
-        const unsigned heaps[]={8449792,14413056,32641536};
-        assert(c.graph.heap==heaps[profile] && c.owned==(profile==2?253:228));
+        const unsigned heaps[]={8451072,14209280,32469504};
+        assert(c.graph.heap==heaps[profile] && c.owned==(profile==2?427:388));
         unsigned dummy=0;
         for (unsigned j=0;j<c.graph.images;++j) if (c.images[j]) {
             if (!c.plan.sizes[j]) ++dummy;
@@ -139,14 +247,16 @@ static void run(const char *path,unsigned profile,unsigned fail=0) {
         assert(pipes.size()==33 && sets.size()==2*count);
         unsigned expectedState=0;
         for (unsigned i=0;i<12;++i) {
-            bool hdr=i>=5, reset=i==0 || i==5, skip=i==3 || i==10;
+            bool hdr=i>=5, reset=i==0 || i==5, skip=i==4 || i==10;
             if (reset) { memset(mapping,1,c.plan.persistent); expectedState=0; }
             bool added=!skip && ((i>=2 && i<5) || i>=7);
+            c.noBatch=i>=8;
             dispatches=updates=0;
             unsigned marks=0;
             assert(c.record(nullptr,i,0.5f,hdr,reset,skip,[&](bool g) {
                 assert(g==added && dispatches==count-1); ++marks;
-            })==added);
+            },3)==added);
+            verifyExport(c,i,c.noBatch?dispatches:(profile==2?78:71)+added);
             assert(marks==1 && dispatches==count-1+added && updates==1u+added);
             assert(selected==sets.at(expectedState*count+dispatches-1));
             expectedState^=1;
@@ -157,7 +267,7 @@ static void run(const char *path,unsigned profile,unsigned fail=0) {
             assert(!memcmp(c.mapped+ubo,&expect,32));
             if (reset) for (unsigned j=0;j<c.plan.persistent;++j) assert(!c.mapped[j]);
         }
-        printf("PASS profile %u, %u dispatches, %u heap bytes\n",profile,count,c.graph.heap);
+        printf("PASS profile %u, %u dispatches, %u barriers, %u heap bytes\n",profile,count,c.steps[count-1].pass.level,c.graph.heap);
     }
     c.destroy();
     assert(!mapping && live.empty() && sizes.empty() && sets.empty());

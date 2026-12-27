@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 enum { IT_UPSCALER, UPS_HELIXSR_K = 5, UPS_HELIXSR_K_HYBRID, OUT_1440, OUT_4K };
@@ -15,6 +16,10 @@ using VkCommandBuffer = int;
 using VkDescriptorSet = int;
 using VkPipelineLayout = int;
 enum { F4_RING = 8, HXK_PIPE_PAR = 33, HXK_PIPE_EASU, VK_PIPELINE_BIND_POINT_COMPUTE, VK_SHADER_STAGE_COMPUTE_BIT };
+#include "enum.inc"
+static_assert(HXK_FIN_EASU == 0 && HXK_FIN_LANCZOS2_AR == 1 && HXK_FIN_CATMULL_ROM == 2 && HXK_FIN_JINC2_AR == 3 &&
+              HXK_FIN_LS1 == 4 && HXK_FIN_COUNT == 5 && HXK_SPATIAL == 3);
+static int hxk_finish;
 struct f4_slot { unsigned hx_phase; bool hxk_reset, hxk_origin; };
 namespace hxk { struct Push { uint32_t words[24]; }; }
 struct HxkLayout { uint32_t expo, in_x, in_y, grid[8][28][2]; };
@@ -22,38 +27,44 @@ static struct {
     uint64_t origin, reset_seq;
     unsigned need_reset;
     bool hybrid, ls1;
-    struct { int pl, pipe, set; } ls1_pass[3];
+    struct { int pl, pipe, set; } spatial[HXK_SPATIAL], ls1_pass[3];
     struct { struct { HxkLayout layout; } h; hxk::Push push[28]; } model;
     struct { bool has_push; } meta[33];
     int set_par[8], set_expo[3], set_input[8][4], set_out[4], set_net[27], set_keep, easu;
 } hxk_live;
 static struct { int pipe[35], pl[35]; } g_f4;
-static int current, count, tail, combo;
+static int current, count, tail, combo, tail_pipe;
 static void vkCmdBindPipeline(int, int, int p) { current = p; }
 static void vkCmdBindDescriptorSets(int, int, int pl, int, int, const int *set, int, void *)
 {
     assert(pl == current);
-    if (pl >= 40) assert(*set == pl + 10);
+    if (pl >= 40) assert(*set == pl + 100);
     if (pl == 32) assert(*set == combo);
     if (pl == 34) assert(*set == 99);
 }
 static void vkCmdPushConstants(int, int pl, int, int, unsigned size, const void *pc)
 {
-    if (pl != 34) { assert(size == 96); return; }
+    if (pl != 34 && pl < 60) { assert(size == 96); return; }
     const struct { int32_t dims[4]; float sharp, anti; } expected = {{2560,1440,3840,2160},0.65f,1.f};
     assert(size == 24 && !memcmp(pc, &expected, size));
 }
 static void vkCmdDispatch(int, unsigned x, unsigned y, unsigned z)
 {
     static const unsigned ls1_groups[3][2] = {{320, 180}, {160, 90}, {480, 270}};
+    if (current >= 60) { // a spatial finish: EASU's groups
+        assert(!tail && x == 480 && y == 270 && z == 1);
+        ++count; ++tail; tail_pipe = current;
+        return;
+    }
     if (current >= 40) {
+        tail_pipe = 40;
         assert(tail == current - 40 && x == ls1_groups[tail][0] && y == ls1_groups[tail][1] && z == 1);
         ++count; ++tail;
         return;
     }
     assert(!tail && z == 1);
     ++count;
-    if (current == 34) { assert(x == 480 && y == 270); ++tail; }
+    if (current == 34) { assert(x == 480 && y == 270); ++tail; tail_pipe = 34; }
 }
 #include "record.inc"
 
@@ -65,14 +76,20 @@ namespace ls1 { enum { SHARPNESS = 5 }; }
 static std::set<std::string> flags;
 static bool sw_on(const char *p) { assert(strlen(p) < 64); return flags.count(p) != 0; }
 static struct { uint32_t scratch; } f4_var_tab[F4_NVAR];
-static struct { bool hybrid, ls1; int ls1_built; } hxk_live;
+static struct { bool hybrid, ls1; int spatial_built, ls1_built; } hxk_live;
 static struct { int step; bool pipe[35]; } g_f4;
 static uint32_t hxk_hybrid_bytes;
-static int logs, fail_at, easu, passes;
+static int logs, fail_at, easu, passes, spatials, fail_spatial = -1;
 #define F4L(...) (++logs, (void)snprintf(nullptr, 0, __VA_ARGS__))
 #include "pick.inc"
 #include "drop.inc"
 static bool hxk_ls1_compile(int pass) { assert(pass == passes); ++passes; return pass != fail_at; }
+static bool hxk_spatial_compile(int i)
+{
+    assert(g_f4.pipe[34] && !passes && i == spatials); // after EASU, before LS1, one each
+    ++spatials;
+    return i != fail_spatial;
+}
 static bool compile_easu(int k) { ++easu; return g_f4.pipe[k] = fail_at != -2; }
 static bool stage(int k)
 {
@@ -87,40 +104,143 @@ static int build(bool with_ls1, int fail) // steps taken for stage 34, 0: the ch
 {
     hxk_ls1_ready = with_ls1;
     hxk_hybrid_bytes = 1000 + (with_ls1 ? HXK_LS1_BYTES : 0);
-    hxk_live = {true, with_ls1, 0};
+    hxk_live = {true, with_ls1, 0, 0};
     g_f4 = {34, {}};
-    logs = easu = passes = 0;
+    logs = easu = passes = spatials = 0;
     fail_at = fail;
     int n = 0;
     while (g_f4.step == 34 && ++n < 10)
         if (!stage(g_f4.step++)) return 0;
-    assert(easu == 1 && g_f4.step == 35);
+    assert(easu == 1 && spatials == 3 && g_f4.step == 35);
     return n;
 }
 static void test()
 {
-    (void)hxk_ls1, (void)hxk_requested_ls1;
-    const std::string f = HXK_LS1_FLAG;
-    assert(hxk_ls1_pick() == 0);
-    flags = {f + "-sharp4"};
-    assert(hxk_ls1_pick() == 0); // no opt-in
-    flags = {f};
+    const std::string f = HXK_LS1_FLAG, pack = HXK_LS1_PACK;
+    assert(hxk_ls1_pick() == 0 && hxk_finish_pick() == HXK_FIN_EASU && hxk_ls1_menu() == 0);
+    flags = {pack, f + "-sharp4"};
+    assert(hxk_ls1_pick() == 0 && hxk_ls1_menu() == 1); // no opt-in
+    flags = {pack, f};
     assert(hxk_ls1_pick() == 3); // sharpness 2
-    for (int i = 0; i < 5; ++i) { flags = {f, f + "-sharp" + char('0' + i)}; assert(hxk_ls1_pick() == i + 1); }
-    assert(build(false, -1) == 1 && passes == 0 && logs == 0);
-    assert(build(true, -1) == 4 && passes == 3 && hxk_live.ls1 && hxk_live.ls1_built == 3);
+    for (int i = 0; i < 5; ++i) {
+        flags = {pack, f, f + "-sharp" + char('0' + i)};
+        assert(hxk_ls1_pick() == i + 1 && hxk_finish_pick() == HXK_FIN_LS1);
+    }
+    // Every finish by the menu's switches, live, and what a poll asks of the chain: only LS1 asks for a rebuild.
+    const char *const sw[HXK_FIN_COUNT] = {nullptr, "/data/ps5-fg-hxk-finish-lanczos", "/data/ps5-fg-hxk-finish-catmull",
+                                           "/data/ps5-fg-hxk-finish-jinc", "/data/ps5-fg-hxk-ls1"};
+    logs = 0;
+    int changes = 0;
+    for (int from = 0; from < HXK_FIN_COUNT; ++from)
+        for (int to = 0; to < HXK_FIN_COUNT; ++to)
+            for (int k : {from, to}) {
+                flags = {pack};
+                if (sw[k]) flags.insert(sw[k]);
+                changes += k != hxk_finish;
+                hxk_finish_poll();
+                hxk_finish_poll(); // no second line
+                assert(hxk_finish == k && hxk_requested_ls1 == (k == HXK_FIN_LS1 ? 3 : 0) && logs == changes);
+            }
+    // LS1's switch wins a mix. Its pack gone: EASU, no rebuild asked for, not the other switch
+    flags = {pack, f, sw[1], sw[3]};
+    assert(hxk_finish_pick() == HXK_FIN_LS1);
+    flags.erase(pack);
+    hxk_finish_poll();
+    assert(hxk_finish == HXK_FIN_EASU && !hxk_requested_ls1 && hxk_ls1_menu() == 0);
+    // The menu's state: picked and applied but not ready is refused, not yet applied is not
+    flags = {pack, f};
+    hxk_finish_poll();
+    hxk_ls1 = 0, hxk_ls1_ready = false;
+    assert(hxk_ls1_menu() == 1);
+    hxk_ls1 = 3;
+    assert(hxk_ls1_menu() == 2);
+    hxk_ls1_ready = true;
+    assert(hxk_ls1_menu() == 1);
+    flags.clear();
+    assert(build(false, -1) == 4 && passes == 0 && logs == 0);
+    for (fail_spatial = 0; fail_spatial < 3; ++fail_spatial) // one line each, the chain goes on
+        for (int with : {0, 1})
+            assert(build(with != 0, -1) == (with ? 7 : 4) && logs == 1 && passes == 3 * with && hxk_live.ls1 == (with != 0));
+    fail_spatial = -1;
+    assert(build(true, -1) == 7 && passes == 3 && hxk_live.ls1 && hxk_live.ls1_built == 3);
     for (int i = 0; i < 3; ++i) { // any LS1 pipeline fails: EASU, its smaller size, one log line, no failed chain
-        assert(build(true, i) == i + 2 && passes == i + 1 && logs == 1);
+        assert(build(true, i) == i + 5 && passes == i + 1 && logs == 1);
         assert(!hxk_live.ls1 && !hxk_ls1_ready && hxk_hybrid_bytes == 1000 && f4_var_tab[6].scratch == 1000);
     }
     assert(!hxk_ls1_drop("again") && hxk_hybrid_bytes == 1000);
     assert(build(true, -2) == 0); // EASU itself failed, as before
 }
-#undef F4L
 } // namespace finish
+
+// The finish's descriptor sets, from the same source: every one reads K's 1440p image and writes the TAA output, and
+// Catmull-Rom alone gets the linear sampler.
+namespace sets {
+enum { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER = 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER };
+using VkDescriptorType = int;
+enum { MID = 100, OUT = 103, POINT = 200, LINEAR = 201 };
+struct Pass { int dsl, pipe, set; };
+static struct {
+    bool hybrid, ls1;
+    int easu, mid_view, point, linear, const_ubo, ls1_view[2];
+    Pass spatial[HXK_SPATIAL], ls1_pass[3];
+} hxk_live;
+static struct { int dview[4]; } g_f4;
+struct Bind { int type, view, sampler; };
+static std::map<int, std::map<int, Bind>> written;
+static int next, fail_set, logs;
+static bool hxk_f4_alloc_set(int, int *out) { return (*out = ++next) != fail_set; }
+static bool hxk_f4_alloc_set(const int *, int *out) { return (*out = ++next) != fail_set; }
+static void hxk_f4_wimg(int set, int b, int type, int view, int sampler = 0)
+{
+    assert(set && !written[set].count(b));
+    written[set][b] = {type, view, sampler};
+}
+static void hxk_f4_wbuf(int set, int b, int type, int, int, int) { written[set][b] = {type, 0, 0}; }
+static void hxk_ls1_drop(const char *) { hxk_live.ls1 = false; }
+static const char *const HXK_FIN_NAMES[HXK_FIN_COUNT] = {"EASU", "Lanczos2-AR", "Catmull-Rom", "Jinc2-AR", "LS1"};
+static bool run()
+{
+#include "sets.inc"
+    return true;
+}
+static void one(int set, int sampler)
+{
+    const auto &w = written.at(set);
+    assert(w.size() == 2);
+    assert(w.at(0).type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && w.at(0).view == MID && w.at(0).sampler == sampler);
+    assert(w.at(1).type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && w.at(1).view == OUT);
+}
+static void test()
+{
+    for (int ls1 : {0, 1})
+        for (int missing = -1; missing < HXK_SPATIAL; ++missing) {
+            written.clear();
+            next = logs = 0;
+            hxk_live = {true, ls1 != 0, 0, MID, POINT, LINEAR, 1, {101, 102}, {}, {}};
+            g_f4.dview[3] = OUT;
+            for (int i = 0; i < HXK_SPATIAL; ++i) hxk_live.spatial[i].pipe = i != missing;
+            assert(run() && logs == 1);
+            one(hxk_live.easu, POINT);
+            for (int i = 0; i < HXK_SPATIAL; ++i)
+                if (i == missing) assert(!hxk_live.spatial[i].set);
+                else one(hxk_live.spatial[i].set, i + 1 == HXK_FIN_CATMULL_ROM ? LINEAR : POINT);
+            assert(next == 1 + 3 - (missing >= 0) + 3 * ls1);
+            int combined = 0; // f4_dpool_make has 8
+            for (const auto &s : written)
+                for (const auto &b : s.second) combined += b.second.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            assert(combined == 4 - (missing >= 0) + 4 * ls1);
+        }
+    fail_set = 3;
+    next = 0;
+    written.clear();
+    assert(!run());
+}
+#undef F4L
+} // namespace sets
 int main()
 {
     finish::test();
+    sets::test();
     g_ival[0] = UPS_HELIXSR_K_HYBRID;
     assert(menu_k_sizes() && g_render_size == 2 && g_out_pick == OUT_4K);
     g_ival[0] = UPS_HELIXSR_K;
@@ -131,9 +251,12 @@ int main()
     for (int i=0; i<35; ++i) g_f4.pipe[i] = g_f4.pl[i] = i;
     for (int i=0; i<4; ++i) hxk_live.set_out[i] = i;
     hxk_live.easu = 99;
-    for (int i=0; i<3; ++i) hxk_live.ls1_pass[i] = {40+i, 40+i, 50+i};
-    for (int finish=0; finish<4; ++finish) { // K, K with a stale LS1 bit, Hybrid EASU, Hybrid LS1
+    for (int i=0; i<3; ++i) hxk_live.ls1_pass[i] = {40+i, 40+i, 140+i}, hxk_live.spatial[i] = {60+i, 60+i, 160+i};
+    for (int pick=0; pick<HXK_FIN_COUNT; ++pick) // LS1 picked with ls1 false: its pack was refused, EASU
+    for (int finish=0; finish<4; ++finish) { // K, K with a stale LS1 bit, Hybrid, Hybrid built with LS1
         const int hybrid = finish >= 2, tails = finish == 3 ? 3 : hybrid;
+        hxk_finish = pick;
+        const int want = !hybrid ? 0 : finish == 3 ? 40 : pick >= 1 && pick <= 3 ? 59 + pick : 34;
         hxk_live.hybrid = hybrid;
         hxk_live.ls1 = finish & 1;
         hxk_live.reset_seq = 0;
@@ -141,12 +264,27 @@ int main()
             f4_slot slot{};
             hxk_live.need_reset = i == 9;
             combo = 2*(i%2) + (i == 0 || i == 9);
-            count = tail = 0;
+            count = tail = tail_pipe = 0;
             int recorded = hxk_f4_record_slot(0, i, slot);
-            assert(recorded == count && count == (i%2 ? 31 : 34) + tails && tail == tails);
+            assert(recorded == count && count == (i%2 ? 31 : 34) + tails && tail == tails && tail_pipe == want);
             assert(slot.hxk_reset == (i == 0 || i == 9) && slot.hxk_origin == (i == 0));
             assert(slot.hx_phase == (i >= 9 ? i-9 : i%8));
         }
     }
-    puts("K and Hybrid (EASU, LS1) PASS: sizes, native diagnostic, parity, reset, phase, push ABI, dispatch counts, finish switches and fallback");
+    // Switched between two blocks: the very next one has it, nothing else about the block changes. No pipeline: EASU
+    hxk_live.hybrid = true;
+    hxk_live.ls1 = false;
+    for (unsigned i=0; i<40; ++i) {
+        const int pick = int(i*3 % 5);
+        const bool gone = i >= 20 && pick == 2;
+        hxk_live.spatial[1].pipe = gone ? 0 : 61;
+        __atomic_store_n(&hxk_finish, pick, __ATOMIC_RELEASE);
+        f4_slot slot{};
+        combo = 2*(i%2) + (i == 0);
+        hxk_live.reset_seq = 0;
+        count = tail = tail_pipe = 0;
+        assert(hxk_f4_record_slot(0, i, slot) == (i%2 ? 32 : 35) && slot.hx_phase == i%8);
+        assert(tail_pipe == (pick >= 1 && pick <= 3 && !gone ? 59 + pick : 34));
+    }
+    puts("K and Hybrid (EASU, Lanczos2-AR, Catmull-Rom, Jinc2-AR, LS1) PASS: samplers, live switch, sizes, native diagnostic, parity, reset, phase, push ABI, dispatch counts, finish switches and fallback");
 }

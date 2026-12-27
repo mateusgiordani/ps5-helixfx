@@ -65,7 +65,11 @@ static const struct {
     const char *name, *desc;
 } ST_KNOWN[] = {
     /* m3b3/menu.inc (Generator, Mode), loop_label_inline.inc, lsfg_test.cpp, lsfg_hdr.inc */
-    {ST_G_MODE, "lsfg", "Generator: LSFG (Lossless Scaling) in place of the motion-vector generator"},
+    {ST_G_MODE, "lsfg", "Generator: LSFG 3.1 (Lossless Scaling) in place of the motion-vector generator"},
+    {ST_G_MODE, "lsfg4", "Generator: LSFG 4.0 (Lossless Scaling ABI 2 BYOF pack) in place of MOTION"},
+    {ST_G_MODE, "lsfg4-flow33", "LSFG 4.0 4K optical-flow scale 0.33 (read once, at start; 18 MiB pool)"},
+    {ST_G_MODE, "lsfg4-flow50", "LSFG 4.0 4K optical-flow scale 0.50 diagnostic (read once, at start; 36 MiB pool)"},
+    {ST_G_DIAG, "lsfg4-nobatch", "LSFG 4.0: keep all per-dispatch barriers instead of dependency-level batching (A/B)"},
     {ST_G_MODE, "f4t-off", "F8: no LSFG beside FSR4 (the Generator row skips it)"},
     {ST_G_MODE, "f4t-no4k", "F8: LSFG beside FSR4 holds Output at 1440P (frees FSR4's 4K pairs)"},
     {ST_G_MODE, "fsr3", "Generator: FSR3 (AMD FSR 3.1 optical flow + frame interpolation)"},
@@ -130,6 +134,10 @@ static const struct {
     {ST_G_DIAG, "hxk-native-4k", "Enable experimental native Model K 4K at launch"},
     {ST_G_SIZE, "upscaler-helixsr-k", "HelixSR Model K"},
     {ST_G_SIZE, "upscaler-helixsr-k-hybrid", "HelixSR Model K Hybrid (720p via 1440p to 4K)"},
+    {ST_G_PICTURE, "hxk-finish-lanczos", "Hybrid finish: Lanczos2-AR compact (1440p to 4K, live)"},
+    {ST_G_PICTURE, "hxk-finish-catmull", "Hybrid finish: 5-tap Catmull-Rom + bilinear alpha (1440p to 4K, live)"},
+    {ST_G_PICTURE, "hxk-finish-jinc", "Hybrid finish: Jinc2-AR compact (1440p to 4K, live)"},
+    {ST_G_PICTURE, "hxk-ls1", "Hybrid finish: LS1 Performance BYOF pack (/data/ps5-lsfg/ls1.pack)"},
     {ST_G_DIAG, "hxk-rg16f", "Model K history compatibility format (RG16F)"},
     {ST_G_DIAG, "hxk-tiled", "Model K histories as tiled images (A/B timing test)"},
     {ST_G_PICTURE, "fsr4-rcas-dark-off", "FSR4 Sharpness without the low-light back-off of 12-14 (more grain at night)"},

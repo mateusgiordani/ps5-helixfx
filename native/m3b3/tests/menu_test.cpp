@@ -3159,6 +3159,84 @@ static int dump_main(const char *path)
     return 0;
 }
 
+#if G6_HELIXSR_K_BYOF
+/* the Hybrid finish row: there with K HYBRID's pack only, right under the Upscaler; what it offers with and without
+ * ls1.pack; every help; the press; and the pages untouched without the pack */
+static void test_hybrid_finish(md_state s)
+{
+    static const char *const names[] = {"EASU", "LANCZOS2-AR", "CATMULL-ROM", "JINC2-AR", "LS1"};
+    CHECK(MD_IT[IT_HXK_FINISH].nvals == 5, "five finishes");
+    for (int i = 0; i < 5; i++)
+        CHECK(!strcmp(MD_IT[IT_HXK_FINISH].vals[i], names[i]), "finish %d", i);
+    for (int ups = UPS_OFF; ups <= UPS_HELIXSR_K_HYBRID; ups++)
+        for (int pro = 0; pro < 2; pro++)
+        {
+            s.v[IT_UPSCALER] = ups;
+            s.pro = s.pro_taa = pro != 0;
+            s.hxk_hybrid = false;
+            s.ls1_pack = true;
+            s.v[IT_HXK_FINISH] = 4;
+            md_build_pages(s);
+            CHECK(md_row_of(4, IT_HXK_FINISH) < 0, "no pack: no row");
+            int was[MD_MAX_ITEMS];
+            const int n = g_md_rcount[4];
+            memcpy(was, g_md_rowid[4], sizeof(was));
+            CHECK(n == MD_MAX_ITEMS && (md_row_of(4, IT_F4K_FG) >= 0) == !pro, "the page as before");
+            s.hxk_hybrid = true;
+            md_build_pages(s);
+            const int at = md_row_of(4, IT_UPSCALER);
+            CHECK(md_row_of(4, IT_HXK_FINISH) == at + 1 && g_md_rcount[4] == MD_MAX_ITEMS, "under the Upscaler");
+            for (int i = 0; i < n - 1; i++) /* the last row made room, the others keep their order */
+                CHECK(g_md_rowid[4][i <= at ? i : i + 1] == was[i], "row %d", i);
+            CHECK(md_row_of(4, IT_F4TAA) >= 0 && md_row_of(4, IT_GAMEGFX) >= 0, "Game TAA and Game graphics kept");
+        }
+    s.pro = s.pro_taa = false;
+    const float room = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Hybrid finish", 0.f);
+    const char *seen[8];
+    int nseen = 0;
+    for (int ups : {(int)UPS_HELIXSR_K_HYBRID, (int)UPS_HELIXSR_K, (int)UPS_OFF})
+        for (int pack = 0; pack < 2; pack++)
+            for (int refused = 0; refused <= pack; refused++)
+                for (int v = 0; v < 5; v++)
+                {
+                    s.v[IT_UPSCALER] = ups;
+                    s.ls1_pack = pack, s.ls1_refused = refused, s.v[IT_HXK_FINISH] = v;
+                    md_build_pages(s);
+                    const int r = md_row_of(4, IT_HXK_FINISH);
+                    const md_item &it = g_md_rows[4][r];
+                    CHECK(it.nvals == 4 + pack && !it.greyed, "values offered");
+                    CHECK(!strcmp(it.vals[v], v == 4 && !pack ? "EASU" : names[v]), "finish %d shown", v);
+                    for (int i = 0; i < 5; i++)
+                        CHECK(md_text_w(MF_PILL, it.vals[i], 2.f) < room, "pill %s", it.vals[i]);
+                    check_help(it.help, "Hybrid finish");
+                    if (ups != UPS_HELIXSR_K_HYBRID)
+                        continue;
+                    {
+                        bool known = false;
+                        for (int i = 0; i < nseen; i++)
+                            known |= seen[i] == it.help;
+                        if (!known && nseen < 8)
+                            seen[nseen++] = it.help;
+                    }
+                    md_view view = {};
+                    view.page = 4, view.sel = r;
+                    for (int i = 0; i < g_md_rcount[4]; i++)
+                        view.vals[i] = s.v[g_md_rowid[4][i]];
+                    memset(g_cv, 0, sizeof(g_cv));
+                    md_render(g_cv, view);
+                }
+    CHECK(nseen == 7, "a help of its own for each finish, no pack and refused: %d", nseen);
+    for (int n : {4, 5}) /* the press: a full circle each way; LS1 picked with no pack leaves as from EASU */
+        for (int d : {1, -1})
+            for (int v = 0, k = 0; k < n; k++)
+            {
+                const int next = md_fin_next(v, d, n);
+                CHECK(next == (v + d + n) % n, "press");
+                v = next;
+            }
+    CHECK(md_fin_next(4, 1, 4) == 1 && md_fin_next(4, -1, 4) == 3, "from LS1 with no pack");
+}
+#endif
 int main(int argc, char **argv)
 {
 #if G6_HELIXSR_K_BYOF
@@ -3173,6 +3251,7 @@ int main(int argc, char **argv)
     CHECK(!strcmp(g_md_rows[4][0].vals[6], "HELIXSR K HYBRID"), "independent hybrid choice");
     CHECK(g_md_rows[4][1].greyed && !g_md_rows[4][2].greyed, "fixed input and live TAA control");
     check_help(MD_UPS_HELP[UPS_HELIXSR_K_HYBRID], "K Hybrid");
+    test_hybrid_finish(hybrid);
 #endif
     if (argc == 3 && strcmp(argv[1], "--dump") == 0)
         return dump_main(argv[2]);

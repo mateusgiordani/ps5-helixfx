@@ -20,6 +20,7 @@ sed -n '/^static volatile bool g_es_live_block/,/^static void es_live_resume/{ /
 grep -q F4P_DRAINING "$t/select.inc"
 grep -q 'hxk_tiled = hxk_requested_tiled' "$t/select.inc"
 grep -q 'hxk_ls1 = hxk_requested_ls1' "$t/select.inc"
+sed -n '/^enum HxkHybridFinish/,/^};/p' "$here/../helixsr_k_f4.inc" > "$t/finish.inc"
 sed -n '/^static bool hxk_format_changed(/,/^}/p' "$here/../helixsr_k_f4.inc" > "$t/format.inc"
 tr -d '\r' < "$here/../fsr4_f4.inc" | awk '
 /^static bool f4_load_note\(int family,.*\)$/ {on=1}

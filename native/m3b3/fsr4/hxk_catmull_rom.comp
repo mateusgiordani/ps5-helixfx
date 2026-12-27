@@ -1,0 +1,27 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-only
+// Model K Hybrid finish: Catmull-Rom as a cross of five bilinear taps (corners dropped, renormalised), alpha from a
+// sixth tap of its own. The fastest finish; no anti-ringing.
+// binding 0 MUST be a linear clamp-to-edge sampler: the tap positions carry the weights.
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D src;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D dst;
+layout(push_constant,std430) uniform Params { // hxk_easu_4k.comp's block, the last two unused here
+    ivec2 inSize;
+    ivec2 outSize;
+    float sharpness;
+    float antiRing;
+} pc;
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(q,pc.outSize))) return;
+    vec2 z=vec2(pc.inSize),p=(vec2(q)+.5)/vec2(pc.outSize)*z,c=floor(p-.5)+.5,f=p-c;
+    vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w12=w1+w2;
+    vec2 a=(c-1.)/z,b=(c+w2/w12)/z,e=(c+2.)/z;
+    float t0=w12.x*w0.y,t1=w0.x*w12.y,t2=w12.x*w12.y,t3=w3.x*w12.y,t4=w12.x*w3.y;
+    vec3 r=textureLod(src,vec2(b.x,a.y),0).rgb*t0+textureLod(src,vec2(a.x,b.y),0).rgb*t1+
+           textureLod(src,b,0).rgb*t2+textureLod(src,vec2(e.x,b.y),0).rgb*t3+textureLod(src,vec2(b.x,e.y),0).rgb*t4;
+    // The negative lobes can go below black beside a light, and tone mapping expects no negative colour.
+    r=clamp(r/(t0+t1+t2+t3+t4),0.,65504.);
+    imageStore(dst,q,vec4(r,textureLod(src,p/z,0).a));
+}

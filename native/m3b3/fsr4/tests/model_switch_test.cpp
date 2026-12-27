@@ -55,6 +55,8 @@ static uint32_t es_marker, *g_es_marker=&es_marker;
 enum { F4_FSR4_NVAR=1, HX_BYOF_PAIRS=1, HXK_BYOF_PAIRS=1 };
 static bool hxk_requested_rg16, hxk_rg16, hxk_requested_tiled, hxk_tiled;
 static int hxk_requested_ls1, hxk_ls1;
+#include "finish.inc"
+static int hxk_finish;
 #include "format.inc"
 #define G6_HELIXSR_K_BYOF 1 /* the K lines of f4_tick are part of what is tested */
 static bool hxk_f4_dump_hold(void) { return false; }
@@ -193,5 +195,17 @@ int main(){
     tick();assert(hxk_ls1==3 && !hxk_format_changed(5) && f4_var_tab[3].scratch==280);
     hxk_requested_ls1=5;assert(hxk_format_changed(5));tick();assert(hxk_ls1==5 && f4_var_tab[3].scratch==280);
     hxk_requested_ls1=0;tick();assert(!hxk_ls1 && f4_var_tab[3].scratch==236);
-    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images, LS1 finish and 4K hold passed");
+    // EASU, Lanczos2-AR, Catmull-Rom and Jinc2-AR: the READY chain stays live and nothing is freed or built.
+    g_f4_flag=5;g_f4.phase=F4P_READY;g_f4.var=3;tick();assert(g_f4_live_var==3);
+    {
+        const int freed0=freed,steps0=steps;
+        for(int f=HXK_FIN_EASU;f<HXK_FIN_LS1;++f){
+            hxk_finish=f;
+            assert(!hxk_format_changed(5));
+            tick();assert(g_f4_live_var==3 && g_f4.phase==F4P_READY && freed==freed0 && steps==steps0);
+        }
+        hxk_finish=HXK_FIN_LS1;hxk_requested_ls1=3;now+=2000000000ull;g_f4c.calls+=100;
+        tick();assert(g_f4_live_var==-1 && g_f4.phase==F4P_DRAINING);
+    }
+    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images, LS1 finish, live finishes and 4K hold passed");
 }

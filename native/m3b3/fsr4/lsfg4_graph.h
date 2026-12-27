@@ -35,7 +35,7 @@ class Planner {
         return life[0][i].overlaps(life[0][j]) || life[1][i].overlaps(life[1][j]);
     }
 
-    bool layout(const Graph &g, Plan &out)
+    bool layout(const Graph &g, Plan &out, bool packed = true)
     {
         // Place history in image order. For transient images use decreasing
         // size (ties by index), first fit against both inclusive timelines.
@@ -71,7 +71,7 @@ class Planner {
                 uint64_t end = uint64_t(out.offsets[j]) + out.sizes[j];
                 if (start < end && conflicts(i, j)) start = end;
             }
-            if (start != images[i].offset) return false;
+            if (start > UINT32_MAX || (packed && start != images[i].offset)) return false;
             out.offsets[i] = uint32_t(start);
             uint64_t end = start + out.sizes[i];
             if (end > peak) peak = end;
@@ -82,12 +82,115 @@ class Planner {
             }
             placed[k] = i;
         }
-        if (peak != g.heap) return false;
+        if (peak > UINT32_MAX || (packed && peak != g.heap)) return false;
         out.transient = uint32_t(peak-base);
         return true;
     }
 
+    // A transient name in GRPH is a reusable scratch target. Each storage
+    // write defines a new value. Track its actual consumers before assigning
+    // physical images, otherwise false WAW/WAR edges serialize the graph.
+    struct Version {
+        uint16_t first, last, image;
+    } versions[maxPasses*maxBinds];
+    uint16_t current[maxImages], source[maxImages];
+    unsigned access[maxImages];
+
 public:
+    // Only on an already validated, privately owned snapshot. The pack's
+    // offsets, serial levels and checksums are still checked unmodified.
+    bool schedule(Graph &g, Plan &out, Pass *passes, Bind *binds)
+    {
+        const unsigned original = g.images;
+        for (unsigned i=0; i<original; ++i) {
+            source[i] = i;
+            life[0][i] = life[1][i] = Lifetime{};
+        }
+        unsigned t = 0;
+        for (unsigned state=0; state<2; ++state) {
+            memset(current, 0xff, sizeof current);
+            memset(access, 0, sizeof access);
+            unsigned begin = t, count = 0, peak = 0;
+            for (; t<g.passes && passes[t].list/2 == state; ++t) {
+                auto &p = passes[t];
+                // Generation is optional and always follows ALL shared work.
+                unsigned after = p.list & 1 ? peak : 0;
+                for (unsigned j=p.first; j<p.first+p.count; ++j) {
+                    auto b = binds[j];
+                    if (!b.kind) continue;
+                    const auto i = b.image;
+                    const bool fixed = history[i] || images[i].role;
+                    unsigned dep = 0;
+                    if (fixed) dep = b.kind == 2 ? access[i] : life[state][i].last;
+                    else if (b.kind == 1) {
+                        if (current[i] == UINT16_MAX) return false;
+                        dep = versions[current[i]].first;
+                    }
+                    if (dep > after) after = dep;
+                }
+                p.level = after+1;
+                if (p.level > peak) peak = p.level;
+                for (unsigned j=p.first; j<p.first+p.count; ++j) {
+                    auto &b = binds[j];
+                    if (!b.kind) continue;
+                    const auto i = b.image;
+                    if (history[i] || images[i].role) {
+                        if (p.level > access[i]) access[i] = p.level;
+                        auto &l = life[state][i];
+                        l.first = 0; // dedicated, last tracks most recent writer
+                        if (b.kind == 2) l.last = p.level;
+                    } else {
+                        if (b.kind == 2) {
+                            if (count >= maxPasses*maxBinds) return false;
+                            current[i] = count++;
+                            versions[current[i]] = {p.level,p.level,i};
+                        }
+                        auto &v = versions[current[i]];
+                        if (p.level > v.last) v.last = p.level;
+                        b.image = maxImages + current[i];
+                    }
+                }
+            }
+            // Reuse a view only for disjoint versions of the same image.
+            // The enclosing lifetime is conservative across gaps.
+            for (unsigned k=0; k<count; ++k) {
+                auto &v = versions[k];
+                unsigned i = v.image;
+                while (i < g.images && (source[i] != v.image || life[state][i].overlaps({v.first,v.last,true}))) ++i;
+                if (i == g.images) {
+                    if (i == maxImages) return false;
+                    ++g.images;
+                    source[i] = v.image;
+                    images[i] = images[v.image];
+                    history[i] = false;
+                    out.sizes[i] = out.sizes[v.image];
+                    life[0][i] = life[1][i] = Lifetime{};
+                }
+                auto &l = life[state][i];
+                if (v.first < l.first) l.first = v.first;
+                if (v.last > l.last) l.last = v.last;
+                v.image = i;
+            }
+            for (unsigned k=begin; k<t; ++k) {
+                auto p = passes[k];
+                for (unsigned j=p.first; j<p.first+p.count; ++j) {
+                    auto &b = binds[j];
+                    if (b.kind && b.image >= maxImages) b.image = versions[b.image-maxImages].image;
+                }
+                unsigned pos = k;
+                while (pos > begin && passes[pos-1].level > p.level) {
+                    passes[pos] = passes[pos-1];
+                    --pos;
+                }
+                passes[pos] = p;
+            }
+        }
+        if (!layout(g,out,false)) return false;
+        g.heap = out.persistent + out.transient;
+        return true;
+    }
+    const Image *scheduledImages() const { return images; }
+
     bool validate(const uint8_t *data, size_t bytes, Profile profile, Plan &out)
     {
         if (!data || bytes < sizeof(Graph) || bytes > maxGraph) return false;

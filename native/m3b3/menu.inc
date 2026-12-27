@@ -415,6 +415,7 @@ struct mp_key
 static const mp_key MP_KEYS[] = {
 #if G6_HELIXSR_K_BYOF
     {"upscaler", IT_UPSCALER, {"off", "taa", "fsr4", "fsr4full", "helixsr", "helixsr-k", "helixsr-k-hybrid"}},
+    {"hybrid-finish", IT_HXK_FINISH, {"easu", "lanczos2-ar", "catmull-rom", "jinc2-ar", "ls1"}},
 #endif
     {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off", "lock60-fg"}},
     {"generator", IT_GEN, {"motion", "lsfg", "fsr3", "motion-x", "lsfg4", nullptr}},
@@ -578,6 +579,7 @@ static int g_out_pick = OUT_1440;   /* the Output picked (OUT_1440 / OUT_4K) */
 #define MENU_UPS_LIVE(v) ((v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR || (v) == UPS_HELIXSR_K || (v) == UPS_HELIXSR_K_HYBRID)
 static bool hxk_f4_any_present(void);
 static bool hxk_hybrid_present(void);
+static int hxk_ls1_menu(void); /* 0 no ls1.pack, 1 it is there, 2 and LS1 was refused */
 static bool menu_k_native_4k;
 static bool menu_k_sizes()
 {
@@ -1116,6 +1118,11 @@ static void menu_refresh(void)
             : "K runs at 1440P. Choose K HYBRID for 4K.";
     }
 #endif
+#if G6_HELIXSR_K_BYOF
+    s.hxk_hybrid = hxk_hybrid_present();
+    s.ls1_pack = hxk_ls1_menu() != 0;
+    s.ls1_refused = hxk_ls1_menu() == 2;
+#endif
     s.f4fg_now = __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE); /* F4i */
     s.f5_x3 = s.f4fg_now && g_f5_x3;                            /* F5: on the x3 layout */
     s.f5_x4 = s.f4fg_now && g_f5_x4;                            /* F5d: on the x4 layout */
@@ -1559,6 +1566,12 @@ static void menu_read_values(void)
 #if G6_FSR4_F4
 #if G6_HELIXSR_K_BYOF
     menu_k_native_4k = flag_on("hxk-native-4k");
+    /* the order hxk_finish_pick reads them in; the pick stays LS1 while its pack is away (menu_draw.h shows EASU) */
+    g_ival[IT_HXK_FINISH] = flag_on("hxk-ls1")              ? 4
+                            : flag_on("hxk-finish-lanczos") ? 1
+                            : flag_on("hxk-finish-catmull") ? 2
+                            : flag_on("hxk-finish-jinc")    ? 3
+                                                            : 0;
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k-hybrid"))
         g_ival[IT_UPSCALER] = UPS_HELIXSR_K_HYBRID;
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k"))
@@ -1819,6 +1832,12 @@ static void menu_write_switches(void)
 #endif
     }
     menu_render_write(); /* live: upscale_live.inc asks for the game's reset */
+#if G6_HELIXSR_K_BYOF
+    flag_set("hxk-finish-lanczos", g_ival[IT_HXK_FINISH] == 1); /* live: hxk_finish_poll (fsr4/helixsr_k_f4.inc) */
+    flag_set("hxk-finish-catmull", g_ival[IT_HXK_FINISH] == 2);
+    flag_set("hxk-finish-jinc", g_ival[IT_HXK_FINISH] == 3);
+    flag_set("hxk-ls1", g_ival[IT_HXK_FINISH] == 4);
+#endif
     flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1); /* live: lod_bias.inc */
     if (g_ival[IT_OVLPOS] != OVLPOS_CORNER) /* live (menu_bar_kind, 5 s); the corner set by hand is left alone */
     {
@@ -2202,6 +2221,10 @@ static void menu_input(uint32_t b, uint64_t now)
             g_f4fg_last_on = cur;
         next = md_f4fg_press(cur, g_f4fg_last_on);
     }
+#endif
+#if G6_HELIXSR_K_BYOF
+    if (id == IT_HXK_FINISH)
+        next = md_fin_next(cur, d, n);
 #endif
     if (id == IT_PRESET)
         mp_apply(next);
@@ -3303,6 +3326,9 @@ static void menu_poll(void)
                          ^ ((uint32_t)menu_f4fg_mult() << 20) /* F6g: the Frame gen row's live ON X2 / X3 / X4 */
                          ^ ((uint32_t)(f4t_menu_gen() + 1) << 24) /* F4t: LSFG's state (the Generator row) */
                          ^ (f4_load_key() * 2654435761u) /* a chain's load: the Upscaler row's help */
+#if G6_HELIXSR_K_BYOF
+                         ^ ((uint32_t)(hxk_ls1_menu() + (hxk_hybrid_present() ? 4 : 0)) << 28) /* the Hybrid finish row */
+#endif
         ;
 #else
     const uint32_t f4k = 0, f4k_seen = 0;

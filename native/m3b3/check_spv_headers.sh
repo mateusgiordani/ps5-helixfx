@@ -38,4 +38,6 @@ check POST post_spv.h gen_post_spv_h.sh post_rcas.comp
 check FG_COPY fg_copy_spv.h gen_fg_copy_spv_h.sh fg_copy.comp # F6g: the copy into P in its own pipeline
 check HXK_EASU fsr4/hxk_easu_spv.h fsr4/gen_hxk_easu.sh fsr4/hxk_easu_4k.comp
 check HXK_LS1 fsr4/hxk_ls1_spv.h fsr4/gen_hxk_ls1.sh fsr4/hxk_ls1_pre.comp fsr4/hxk_ls1_post.comp
+check HXK_SPATIAL fsr4/hxk_spatial_spv.h fsr4/gen_hxk_spatial.sh \
+    fsr4/hxk_lanczos2_ar.comp fsr4/hxk_catmull_rom.comp fsr4/hxk_jinc2_ar.comp
 exit $fail

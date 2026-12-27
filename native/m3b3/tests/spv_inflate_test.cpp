@@ -51,6 +51,8 @@ static VkResult create(VkDevice, const VkShaderModuleCreateInfo *info,
 #include FS_PACKED
 #include "fsr4/hxk_easu_spv.h"
 #include "easu_raw.h"
+#include "fsr4/hxk_spatial_spv.h"
+#include "spatial_raw.h"
 #undef vkCreateShaderModule
 #undef malloc
 #undef free
@@ -94,5 +96,9 @@ int main()
     const uint32_t *const easu[] = {easu_raw};
     assert(sizeof(easu_raw) == g_hxk_easu_spv_words[0] * 4);
     check(easu, g_hxk_easu_spv_words, g_hxk_easu_spv_packed);
-    printf("%s + %s + hxk_easu PASS 14+26+1 modules, %u -> %u bytes, peak %u\n", MV_HEADER, FS_HEADER, total, packed, peak);
+    const uint32_t *const spatial[] = {lanczos2_ar_raw, catmull_rom_raw, jinc2_ar_raw};
+    assert(sizeof lanczos2_ar_raw == g_hxk_spatial_spv_words[0] * 4 && sizeof catmull_rom_raw == g_hxk_spatial_spv_words[1] * 4 &&
+           sizeof jinc2_ar_raw == g_hxk_spatial_spv_words[2] * 4);
+    check(spatial, g_hxk_spatial_spv_words, g_hxk_spatial_spv_packed);
+    printf("%s + %s + hxk_easu + hxk_spatial PASS 14+26+1+3 modules, %u -> %u bytes, peak %u\n", MV_HEADER, FS_HEADER, total, packed, peak);
 }

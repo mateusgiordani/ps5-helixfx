@@ -631,6 +631,7 @@ static void f4t_build(void)
                         g_f4t_pool, f5_lsfg4_pool(f4t_v2), g_f4q_gview, g_backend->FrameView(0),
                         g_backend->OutputView(0, 0));
                     if (attached) {
+                        lsfg4_chain->noBatch = sw_on(F4T_FLAG_V2 "-nobatch");
                         g_f4t.made_img = lsfg4_chain->owned;
                         g_f4t.made_buf = 1;
                         g_f4t.made_bytes = g_f4t.largest = lsfg4_chain->arenaBytes;
@@ -907,8 +908,12 @@ static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip
             f4s_mark(cmd, F4S_MARK_RES, false);
         } else {
             g_f4t.resets += reset;
+            // Snapshot the exact prefix (e.g. post RCAS), even without stamps.
+            const unsigned before = lsfg4_chain->noBatch ? 0 :
+                ps5vk_ps5_build_inline(cmd,g_f4s_rec.scratch,INLINE_MAX_WORDS,nullptr,0,
+                                       (uint32_t *)g_chain_marker,0);
             made = lsfg4_chain->record(cmd, seq, 0.5f, hdr, reset, skip_gen,
-                [&](bool active) { f4s_mark(cmd, F4S_MARK_RES, active); });
+                [&](bool active) { f4s_mark(cmd, F4S_MARK_RES, active); }, before-F4S_END_WORDS);
             n = lsfg4_chain->frames;
         }
     } else {
@@ -1071,5 +1076,25 @@ static void f4t_report(void)
     if (L.n)
         f4t_write_ms(L);
 }
+
+// loop_label_inline.inc calls f4s_rec_end once after building the final
+// inline stream. Interpose here, after the original definition, so that
+// timestamp insertion and word accounting see the compacted stream.
+static uint32_t f4t_rec_end(uint32_t *buf, uint32_t n, uint64_t seq, bool shown)
+{
+    if (lsfg4_chain && f4s_gen_lsfg(g_f4s_rec.gen)) {
+        auto &d = lsfg4_chain->drains;
+        if (d.sequence == seq && d.count) {
+            const auto old = n;
+            n = d.compact(buf,n,seq,g_f4s_rec.at,F4S_MARKS);
+            if (lsfg4_chain->frames <= 3)
+                f4s_log("F4t: LSFG beside FSR4: lsfg4.pack (%u barriers across %u dispatches) saved %u words\n",
+                        d.count-(old-n)/19,d.count,old-n);
+            d.count = 0;
+        }
+    }
+    return f4s_rec_end(buf,n,seq,shown);
+}
+#define f4s_rec_end f4t_rec_end
 
 #endif /* G6_FSR4_FG && G6_FSR4_LSFG */

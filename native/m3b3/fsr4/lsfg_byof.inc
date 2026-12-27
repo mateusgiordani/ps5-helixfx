@@ -300,16 +300,17 @@ class ShaderPackV2 {
         return !sha || crc == sections[0].crc;
     }
 
-    bool readGraph(unsigned i, v2::Plan &plan, PackSha256 *sha, uint8_t **keep = nullptr)
+    bool readGraph(unsigned i, v2::Plan &plan, PackSha256 *sha, uint8_t **keep = nullptr,
+                   v2::Planner *scratch = nullptr)
     {
         auto &s = sections[i+1];
         auto data = static_cast<uint8_t *>(malloc(s.bytes));
-        auto planner = static_cast<v2::Planner *>(calloc(1, sizeof(v2::Planner)));
+        auto planner = scratch ? scratch : static_cast<v2::Planner *>(calloc(1, sizeof(v2::Planner)));
         bool ok = data && planner && file.exact(data, s.bytes) &&
                   ShaderPack::crc(data, s.bytes) == s.crc &&
                   planner->validate(data, s.bytes, v2::profiles[i], plan);
         if (ok && sha) sha->update(data, s.bytes);
-        free(planner);
+        if (!scratch) free(planner);
         if (ok && keep) *keep = data; // Caller owns this exact validated snapshot.
         else free(data);
         return ok;
@@ -367,9 +368,9 @@ public:
         return ready;
     }
 
-    bool graph(unsigned i, v2::Plan &plan, uint8_t **keep = nullptr)
+    bool graph(unsigned i, v2::Plan &plan, uint8_t **keep = nullptr, v2::Planner *scratch = nullptr)
     {
-        return ready && i < 4 && seek(sections[i+1].offset) && readGraph(i, plan, nullptr, keep);
+        return ready && i < 4 && seek(sections[i+1].offset) && readGraph(i, plan, nullptr, keep, scratch);
     }
 
     template<class Sink>

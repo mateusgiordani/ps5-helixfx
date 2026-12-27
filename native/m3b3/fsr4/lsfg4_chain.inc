@@ -1,6 +1,76 @@
 // SPDX-License-Identifier: GPL-3.0-or-late
 // ps5vk inline compute only. The driver snapshots descriptors at dispatch
-// and drains compute between dispatches, including transitions between aliases.
+// and by default drains after each one. Select only level ends on export.
+
+
+// The canonical module links a prebuilt ps5vk. Select drains at inline
+// export, before timestamps are inserted. Never change device flags or the
+// original recording. Keep each selected driver's fence value and poll mode.
+template<unsigned Max>
+struct ps5vk_inline_barriers {
+    VkCommandBuffer owner;
+    uint64_t sequence;
+    unsigned prefix, count, barriers;
+    bool automatic, keep[Max];
+
+    void begin(VkCommandBuffer cmd, uint64_t seq, unsigned before) {
+        owner = cmd;
+        sequence = seq;
+        prefix = before;
+        automatic = true;
+        count = barriers = 0;
+    }
+    void ps5vk_ps5_set_dispatch_barrier(VkCommandBuffer cmd, int enable) {
+        if (cmd == owner) automatic = enable != 0;
+    }
+    void ps5vk_ps5_emit_compute_barrier(VkCommandBuffer cmd) {
+        if (cmd == owner && count && !keep[count-1]) {
+            keep[count-1] = true;
+            ++barriers;
+        }
+    }
+    void dispatch(VkCommandBuffer cmd) {
+        keep[count++] = false;
+        if (automatic) ps5vk_ps5_emit_compute_barrier(cmd);
+    }
+
+    // Validate the entire requested span before moving any words. Unknown
+    // packets leave all automatic barriers and timestamp positions intact.
+    unsigned compact(uint32_t *buf, unsigned n, uint64_t seq, uint32_t *marks, unsigned markCount) {
+        if (sequence != seq || !count || barriers == count || !keep[count-1] ||
+            n < 9+16 || prefix > n-9-16 || buf[0] != 0xc0079300u) return n;
+        unsigned ends[Max];
+        unsigned at = 9+prefix;
+        for (unsigned i=0; i<count; ++i) {
+            const unsigned end = n-16;
+            while (at < end && (buf[at] & 0xc000ffffu) == 0xc0007600u) {
+                unsigned size = 2+((buf[at] >> 16) & 0x3fff);
+                if (size > end-at) return n;
+                at += size;
+            }
+            if (end-at < 24 || buf[at] != 0xc0031500u || buf[at+5] != 0xc0004600u ||
+                buf[at+6] != 0x407u || !f4_is_barrier(buf+at+7)) return n;
+            at += 24;
+            ends[i] = at;
+        }
+        unsigned src = 9+prefix, dst = src;
+        for (unsigned i=0; i<count; ++i) {
+            const unsigned length = ends[i]-src-(keep[i] ? 0 : 19);
+            if (dst != src) memmove(buf+dst,buf+src,length*sizeof(*buf));
+            dst += length;
+            src = ends[i];
+        }
+        for (unsigned j=0; j<markCount; ++j) {
+            unsigned removed = 0;
+            for (unsigned i=0; i<count && ends[i]-9 <= marks[j]; ++i)
+                if (!keep[i]) removed += 19;
+            marks[j] -= removed;
+        }
+        memmove(buf+dst,buf+src,(n-src)*sizeof(*buf));
+        return dst+n-src;
+    }
+};
+
 namespace lsfg::v2 {
 struct Chain {
     struct Params {
@@ -33,6 +103,8 @@ struct Chain {
     uint32_t arenaBytes{}, owned{}, state{}, frames{};
     bool wasHdr{};
     static constexpr unsigned maxDispatches = 333;
+    ps5vk_inline_barriers<maxDispatches> drains{};
+    bool noBatch{};
     static constexpr unsigned stride = 256;
     uint32_t uniformOffset(unsigned slot) const { return graph.heap + stride*(1+slot); }
 
@@ -55,7 +127,7 @@ struct Chain {
         // The owner deletes this object immediately after destroy().
     }
 
-    bool resources(VmaPool block, uint64_t limit, const uint8_t *ims, VkImageView newer,
+    bool resources(VmaPool block, uint64_t limit, const Image *ims, VkImageView newer,
                    VkImageView older, VkImageView added)
     {
         if (!block || !newer || !older || !added ||
@@ -72,7 +144,7 @@ struct Chain {
             !info.pMappedData || info.size < arenaBytes) return false;
         mapped = static_cast<uint8_t *>(info.pMappedData);
         for (unsigned i=0; i<graph.images; ++i) {
-            const auto im = v2::record<Image>(ims, i);
+            const auto im = ims[i];
             const bool dummy = im.role == Scratch;
             if (im.role && !dummy) {
                 views[i] = im.role == Newer ? newer : im.role == Older ? older : added;
@@ -181,12 +253,18 @@ struct Chain {
         dev = device;
         va = allocator;
         uint8_t *data = nullptr;
-        if (profile >= 3 || !pack.graph(profile,plan,&data)) return false;
+        auto planner = static_cast<Planner *>(calloc(1,sizeof(Planner)));
+        if (!planner || profile >= 3 || !pack.graph(profile,plan,&data,planner)) {
+            free(planner);
+            return false;
+        }
         graph = v2::record<Graph>(data);
-        const auto ims = data+sizeof(Graph);
-        const auto passes = ims+graph.images*sizeof(Image);
-        const bool ok = resources(block,limit,ims,newer,older,added) &&
-                        descriptors(passes,passes+graph.passes*sizeof(Pass));
+        auto ims = data+sizeof(Graph);
+        auto passes = ims+graph.images*sizeof(Image);
+        auto binds = passes+graph.passes*sizeof(Pass);
+        const bool ok = planner->schedule(graph,plan,reinterpret_cast<Pass *>(passes),reinterpret_cast<Bind *>(binds)) &&
+            resources(block,limit,planner->scheduledImages(),newer,older,added) && descriptors(passes,binds);
+        free(planner);
         free(data);
         if (!ok) return false;
         return pack.stream([&](uint32_t id, uint32_t flags, const uint32_t *code, size_t words, const char *entry) {
@@ -212,7 +290,7 @@ struct Chain {
     }
 
     template<class Mark>
-    bool record(VkCommandBuffer cmd, uint64_t seq, float phase, bool hdr, bool reset, bool skip, Mark mark)
+    bool record(VkCommandBuffer cmd, uint64_t seq, float phase, bool hdr, bool reset, bool skip, Mark mark, unsigned prefix = 0)
     {
         if (reset || !frames || hdr != wasHdr) {
             wasHdr = hdr;
@@ -228,6 +306,13 @@ struct Chain {
         const Params params{0,0,0,uint32_t(hdr),65536.f/graph.scale,phase,{}};
         memcpy(mapped+off,&params,sizeof params);
         ps5vk_flush_cpu_cache(mapped+off,sizeof params);
+        drains.begin(cmd,seq,prefix);
+        struct Restore {
+            decltype(drains) &control;
+            VkCommandBuffer cmd;
+            ~Restore() { control.ps5vk_ps5_set_dispatch_barrier(cmd,1); }
+        } restore{drains,cmd};
+        if (!noBatch) drains.ps5vk_ps5_set_dispatch_barrier(cmd,0);
         VkDescriptorBufferInfo ub{arena,off,sizeof params};
         for (unsigned t=0; t<graph.passes; ++t) {
             const auto &step = steps[t];
@@ -250,6 +335,10 @@ struct Chain {
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipe);
             vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&step.set,0,nullptr);
             vkCmdDispatch(cmd,p.x,p.y,1);
+            drains.dispatch(cmd);
+            if (t+1 == graph.passes || steps[t+1].pass.list != p.list ||
+                steps[t+1].pass.level != p.level)
+                drains.ps5vk_ps5_emit_compute_barrier(cmd);
         }
         state ^= 1;
         return generate;

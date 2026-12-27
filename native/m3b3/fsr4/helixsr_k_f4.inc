@@ -7,6 +7,7 @@
 #include "hxk_par_copy_spv.h"
 #include "hxk_easu_spv.h"
 #include "hxk_ls1_spv.h"
+#include "hxk_spatial_spv.h"
 #include "ls1_byof.h"
 
 #define HXK_NATIVE_4K_FLAG "/data/ps5-fg-hxk-native-4k"
@@ -15,9 +16,29 @@ static constexpr int HXK_PIPE_EASU = 34;
 static bool hxk_native_4k;
 static uint32_t hxk_hybrid_bytes;
 
-/* Hybrid's finish. EASU is the default. LS1 Performance runs only with this flag and the user's own HXLS1001 pack
- * (tools/helixsr-byof/pack_ls1.py); any problem on the way logs its reason and leaves EASU. A new or changed pack is read
- * when the flag goes off and on again, or at the next launch. */
+/* Hybrid's 1440p to 4K finish, the menu's Hybrid finish row (menu.inc writes one switch at the most, no switch: EASU).
+ * The first four read the same 1440p image and need no memory of their own: a Hybrid chain has all four pipelines, and a
+ * pick runs from the next block that is built. LS1 needs 42 MiB more, so going to it or leaving it drains and rebuilds
+ * the chain. Row order, MD_IT[IT_HXK_FINISH] (menu_draw.h). */
+enum HxkHybridFinish
+{
+    HXK_FIN_EASU,
+    HXK_FIN_LANCZOS2_AR,
+    HXK_FIN_CATMULL_ROM,
+    HXK_FIN_JINC2_AR,
+    HXK_FIN_LS1,
+    HXK_FIN_COUNT
+};
+static constexpr int HXK_SPATIAL = HXK_FIN_LS1 - 1; /* hxk_spatial_spv.h's: LANCZOS2_AR .. JINC2_AR */
+static const char *const HXK_FIN_NAMES[HXK_FIN_COUNT] = {"EASU", "Lanczos2-AR", "Catmull-Rom", "Jinc2-AR", "LS1"};
+#define HXK_FIN_LANCZOS_FLAG "/data/ps5-fg-hxk-finish-lanczos"
+#define HXK_FIN_CATMULL_FLAG "/data/ps5-fg-hxk-finish-catmull"
+#define HXK_FIN_JINC_FLAG "/data/ps5-fg-hxk-finish-jinc"
+static int hxk_finish; /* HXK_FIN_*, what is picked: atomic, f4_poll writes it and the recorder reads it a block */
+
+/* LS1 Performance runs only with its switch and the user's own HXLS1001 pack (tools/helixsr-byof/pack_ls1.py). Any
+ * problem on the way logs its reason and leaves EASU, and so does taking the pack away. A changed pack is read when LS1
+ * is picked again, or at the next launch. */
 #define HXK_LS1_FLAG "/data/ps5-fg-hxk-ls1"
 #define HXK_LS1_PACK "/data/ps5-lsfg/ls1.pack"
 static int hxk_ls1, hxk_requested_ls1; /* 0 EASU, else 1 + sharpness */
@@ -26,12 +47,41 @@ static int hxk_ls1_pick(void)
 {
     static const char *const sharp[ls1::SHARPNESS] = {HXK_LS1_FLAG "-sharp0", HXK_LS1_FLAG "-sharp1", HXK_LS1_FLAG "-sharp2",
                                                       HXK_LS1_FLAG "-sharp3", HXK_LS1_FLAG "-sharp4"};
-    if (!sw_on(HXK_LS1_FLAG))
+    if (!sw_on(HXK_LS1_FLAG) || !sw_on(HXK_LS1_PACK))
         return 0;
     for (int i = 0; i < (int)ls1::SHARPNESS; i++)
         if (sw_on(sharp[i]))
             return i + 1;
     return 3;
+}
+/* LS1's switch wins over the others, as before there were any */
+static int hxk_finish_pick(void)
+{
+    if (sw_on(HXK_LS1_FLAG))
+        return hxk_ls1_pick() ? HXK_FIN_LS1 : HXK_FIN_EASU;
+    return sw_on(HXK_FIN_LANCZOS_FLAG)   ? HXK_FIN_LANCZOS2_AR
+           : sw_on(HXK_FIN_CATMULL_FLAG) ? HXK_FIN_CATMULL_ROM
+           : sw_on(HXK_FIN_JINC_FLAG)    ? HXK_FIN_JINC2_AR
+                                         : HXK_FIN_EASU;
+}
+/* f4_defer, then f4_poll */
+static void hxk_finish_poll(void)
+{
+    hxk_requested_ls1 = hxk_ls1_pick();
+    const int f = hxk_finish_pick();
+    if (f == __atomic_load_n(&hxk_finish, __ATOMIC_ACQUIRE))
+        return;
+    __atomic_store_n(&hxk_finish, f, __ATOMIC_RELEASE);
+    F4L("K Hybrid finish: %s picked\n", HXK_FIN_NAMES[f]);
+}
+/* for the menu (menu.inc): 0 no pack, 1 the pack is there, 2 and LS1 was picked and applied, but EASU runs in its place */
+static int hxk_ls1_menu(void)
+{
+    if (!sw_on(HXK_LS1_PACK))
+        return 0;
+    const int want = __atomic_load_n(&hxk_requested_ls1, __ATOMIC_ACQUIRE);
+    return want && want == __atomic_load_n(&hxk_ls1, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&hxk_ls1_ready, __ATOMIC_ACQUIRE) ? 2 : 1;
 }
 
 #define HXK_BYOF_FLAG "/data/ps5-fg-upscaler-helixsr-k"
@@ -108,6 +158,15 @@ static struct
     VmaAllocation mid_a;
     VkImageView mid_view;
     VkDescriptorSet easu;
+    /* HXK_FIN_LANCZOS2_AR - 1 .. : a pipeline that did not compile stays null, and EASU runs for it */
+    int spatial_built;
+    struct
+    {
+        VkDescriptorSetLayout dsl;
+        VkPipelineLayout pl;
+        VkPipeline pipe;
+        VkDescriptorSet set;
+    } spatial[HXK_SPATIAL];
     /* LS1 finish: 0 tone map to RGBA8, 1 the user's network, 2 residual composite. EASU is always built as well */
     bool ls1;
     int ls1_built;
@@ -121,7 +180,7 @@ static struct
     VkImage ls1_img[2]; /* RGBA8 2560x1440, R16F residual 5120x2880 */
     VmaAllocation ls1_img_a[2];
     VkImageView ls1_view[2];
-    /* Descriptor sets (total = 75, fits well inside f4_dpool_make maxSets=256). Storage buffers at the most:
+    /* Descriptor sets (total = 82 at the most, fits well inside f4_dpool_make maxSets=256). Storage buffers at the most:
      * exposure 5, input 32, network 27 x 3 (bindings 12, 13, 14), output 4, parameter copy 16 */
     VkDescriptorSet set_expo[3];         /* stages 0, 1, 2 */
     VkDescriptorSet set_keep;            /* stage 4 */
@@ -358,6 +417,8 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
                 (double)HXK_LS1_BYTES / 1048576.0);
         }
     }
+    else if (hxk_hybrid_bytes && sw_on(HXK_LS1_FLAG))
+        F4L("K Hybrid finish: LS1 picked, no " HXK_LS1_PACK " - EASU\n");
     __atomic_store_n(&hxk_present_mask, mask, __ATOMIC_RELEASE);
     if (!mask)
         F4L("HelixSR K BYOF: no model-k-*.hxbin ready in %s (maxImageDimension2D=%u)\n", HX_BYOF_DIR, max_extent_2d);
@@ -409,12 +470,13 @@ static void hxk_f4_release(void)
 {
     hxk_f4_free_file();
     hxk_ls1_free_images();
-    for (auto &p : hxk_live.ls1_pass)
-    {
+    const auto free_pass = [](const auto &p) {
         if (p.pipe) vkDestroyPipeline(g_f4.dev, p.pipe, nullptr);
         if (p.pl) vkDestroyPipelineLayout(g_f4.dev, p.pl, nullptr);
         if (p.dsl) vkDestroyDescriptorSetLayout(g_f4.dev, p.dsl, nullptr);
-    }
+    };
+    for (const auto &p : hxk_live.ls1_pass) free_pass(p);
+    for (const auto &p : hxk_live.spatial) free_pass(p);
     if (hxk_live.mid_view) vkDestroyImageView(g_f4.dev, hxk_live.mid_view, nullptr);
     if (hxk_live.mid) vmaDestroyImage(g_f4.va, hxk_live.mid, hxk_live.mid_a);
     for (unsigned i = 0; i < 7; i++)
@@ -445,7 +507,7 @@ static bool hxk_f4_load_header(int pair_idx, bool hybrid)
 {
     hxk_live.hybrid = hybrid;
     hxk_live.ls1 = hybrid && hxk_ls1_ready;
-    hxk_live.ls1_built = 0;
+    hxk_live.ls1_built = hxk_live.spatial_built = 0;
     hxk_f4_free_file();
     hxk_live.model.ready = false;
     hxk_live.last_err[0] = 0;
@@ -621,12 +683,44 @@ static bool hxk_ls1_compile(int pass)
     return ok;
 }
 
+/* EASU's bindings and push constants */
+static bool hxk_spatial_compile(int i)
+{
+    static const char *const names[HXK_SPATIAL] = {"lanczos2ar", "catmullrom", "jinc2ar"};
+    HxkStageMeta meta = {};
+    meta.nb = 2;
+    meta.b[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    meta.b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+    meta.has_push = true;
+    const uint32_t words = g_hxk_spatial_spv_words[i];
+    uint32_t *code = (uint32_t *)malloc(words * 4u);
+    if (!code) return false;
+    bool ok = spv_inflate::unpack(g_hxk_spatial_spv_packed[i], (uint8_t *)code, words * 4u);
+    if (ok)
+    {
+        if (hxk_live.wave32) code[2] = 0x4832u;
+        auto &p = hxk_live.spatial[i];
+        ok = hxk_f4_compile_to(&p.dsl, &p.pl, &p.pipe, names[i], code, words, meta, 24u);
+    }
+    free(code);
+    return ok;
+}
+
 static bool hxk_f4_compile_stage(int k)
 {
     char label[24];
     if (k == HXK_PIPE_EASU && hxk_live.hybrid)
     {
-        if (hxk_live.ls1 && g_f4.pipe[k]) /* EASU is there: one LS1 pipeline a step */
+        if (g_f4.pipe[k] && hxk_live.spatial_built < HXK_SPATIAL) /* EASU is there: the other finishes, one a step */
+        {
+            const int i = hxk_live.spatial_built++;
+            if (!hxk_spatial_compile(i))
+                F4L("K Hybrid finish: %s did not compile - EASU in its place\n", HXK_FIN_NAMES[i + 1]);
+            if (hxk_live.spatial_built < HXK_SPATIAL || hxk_live.ls1)
+                --g_f4.step;
+            return true;
+        }
+        if (hxk_live.ls1 && g_f4.pipe[k]) /* then one LS1 pipeline a step */
         {
             if (!hxk_ls1_compile(hxk_live.ls1_built))
                 hxk_ls1_drop("its pack or a pipeline failed");
@@ -649,8 +743,8 @@ static bool hxk_f4_compile_stage(int k)
             ok = hxk_f4_compile_one(k, "easu_4k_fp32", code, words, meta);
         }
         free(code);
-        if (ok && hxk_live.ls1)
-            --g_f4.step; /* the same step again, for LS1 */
+        if (ok)
+            --g_f4.step; /* the same step again, for the other finishes */
         return ok;
     }
     if (k == HXK_PIPE_PAR)
@@ -1055,6 +1149,16 @@ static bool hxk_f4_descriptors(void)
         if (!hxk_f4_alloc_set(HXK_PIPE_EASU, &hxk_live.easu)) return false;
         hxk_f4_wimg(hxk_live.easu, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, hxk_live.mid_view, hxk_live.point);
         hxk_f4_wimg(hxk_live.easu, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, g_f4.dview[3]);
+        for (int i = 0; i < HXK_SPATIAL; i++)
+        {
+            auto &p = hxk_live.spatial[i];
+            if (!p.pipe) continue;
+            if (!hxk_f4_alloc_set(&p.dsl, &p.set)) return false;
+            /* Catmull-Rom's taps sit between texels: with the point sampler it is a wrong picture, not a sharper one */
+            hxk_f4_wimg(p.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, hxk_live.mid_view,
+                        i + 1 == HXK_FIN_CATMULL_ROM ? hxk_live.linear : hxk_live.point);
+            hxk_f4_wimg(p.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, g_f4.dview[3]);
+        }
         for (auto &p : hxk_live.ls1_pass)
             if (hxk_live.ls1 && !hxk_f4_alloc_set(&p.dsl, &p.set))
                 hxk_ls1_drop("descriptor sets");
@@ -1071,7 +1175,10 @@ static bool hxk_f4_descriptors(void)
             hxk_f4_wimg(p[2].set, 1, tex, hxk_live.ls1_view[1], hxk_live.linear);
             hxk_f4_wimg(p[2].set, 2, img, g_f4.dview[3]);
         }
-        F4L("K Hybrid finish: %s\n", hxk_live.ls1 ? "LS1 Performance (3 dispatches)" : "EASU");
+        const int f = __atomic_load_n(&hxk_finish, __ATOMIC_ACQUIRE);
+        F4L("K Hybrid finish: %s\n", hxk_live.ls1 ? "LS1 Performance (3 dispatches)"
+                                     : f > HXK_FIN_EASU && f < HXK_FIN_LS1 && hxk_live.spatial[f - 1].pipe
+                                         ? HXK_FIN_NAMES[f] : "EASU");
     }
 
     /* Stage 33 (hxk_par_copy): [slot] copy g_f4.ubo[slot]+512 (3328 B) -> arena[role[4].offset] */
@@ -1312,9 +1419,14 @@ static int hxk_f4_record_slot(VkCommandBuffer cmd, uint64_t seq, f4_slot &s)
         const struct { int32_t iw, ih, ow, oh; float sharp, anti_ring; } pc =
             {2560, 1440, 3840, 2160, 0.65f, 1.0f};
         static_assert(sizeof(pc) == 24, "EASU push ABI");
-        VkPipelineLayout pl = g_f4.pl[HXK_PIPE_EASU];
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_f4.pipe[HXK_PIPE_EASU]);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &hxk_live.easu, 0, nullptr);
+        /* Read once a block. LS1 picked but not in this chain, or a finish without a pipeline: EASU */
+        const int f = __atomic_load_n(&hxk_finish, __ATOMIC_ACQUIRE);
+        const bool spatial = f > HXK_FIN_EASU && f < HXK_FIN_LS1 && hxk_live.spatial[f - 1].pipe;
+        VkPipelineLayout pl = spatial ? hxk_live.spatial[f - 1].pl : g_f4.pl[HXK_PIPE_EASU];
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          spatial ? hxk_live.spatial[f - 1].pipe : g_f4.pipe[HXK_PIPE_EASU]);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1,
+                                spatial ? &hxk_live.spatial[f - 1].set : &hxk_live.easu, 0, nullptr);
         vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cmd, 480, 270, 1);
         ++ndisp;

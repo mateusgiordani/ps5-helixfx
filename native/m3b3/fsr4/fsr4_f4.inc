@@ -1778,7 +1778,8 @@ static void hx_byof_init_variants(void)
     static_assert(HXK_BYOF_NVAR == HXK_BYOF_PAIRS + 1, "K variant count");
     hxk_requested_rg16 = hxk_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_requested_tiled = hxk_tiled = sw_on(HXK_TILED_FLAG);
-    hxk_requested_ls1 = hxk_ls1 = hxk_ls1_pick();
+    hxk_finish_poll();
+    hxk_ls1 = hxk_requested_ls1;
     hxk_native_4k = sw_on(HXK_NATIVE_4K_FLAG);
     hxk_f4_probe(g_f4.max_extent_2d);
     for (int i = 0; i < HXK_BYOF_PAIRS; i++)
@@ -1996,7 +1997,7 @@ static VkResult f4_dpool_make(void)
 #if G6_HELIXSR_BYOF
     VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1024}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 257}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 512},
-                                  {VK_DESCRIPTOR_TYPE_SAMPLER, 256}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5}};
+                                  {VK_DESCRIPTOR_TYPE_SAMPLER, 256}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8}};
     VkDescriptorPoolCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dci.maxSets = 257;
 #else
@@ -5315,7 +5316,7 @@ static void f4_poll(void)
 #if G6_HELIXSR_K_BYOF
     hxk_requested_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_requested_tiled = sw_on(HXK_TILED_FLAG);
-    hxk_requested_ls1 = hxk_ls1_pick();
+    hxk_finish_poll();
     const bool changing_k = hxk_format_changed(selected);
 #else
     const bool changing_k = false;

@@ -137,6 +137,10 @@ enum
 #if G6_HX_STABILITY
     IT_HX_FILTER,
 #endif
+#if G6_HELIXSR_K_BYOF
+    IT_HXK_FINISH, /* upscaling, with HELIXSR K HYBRID's pack: its 1440p to 4K step - EASU / LANCZOS2-AR / CATMULL-ROM /
+                    * JINC2-AR / LS1, live (HxkHybridFinish, fsr4/helixsr_k_f4.inc; /data/ps5-fg-hxk-finish-*, -hxk-ls1) */
+#endif
     IT_COUNT
 };
 /* IT_OVLPOS's values (the last one shown only) */
@@ -286,6 +290,26 @@ static const char *const MD_UPS_HELP[UPS_COUNT] = {
     "Model K Hybrid: 720P to 1440P, then 4K.\nNeeds the 720P to 1440P Model K pack.",
 #endif
     "PSSR, kept on this PS5 Pro (/data/ps5-fg-keep-pssr).\nShown only: it cannot be changed here."};
+#if G6_HELIXSR_K_BYOF
+/* the Hybrid finish row (IT_HXK_FINISH), in HxkHybridFinish's order */
+#define MD_FIN_LS1 4
+static const char *const MD_FIN_HELP[MD_FIN_LS1 + 1] = {
+    "K HYBRID’s 1440P to 4K step. EASU: the default,\ncleanest around bright lights. Applies at once.",
+    "Closer to true 4K than EASU in tests, same GPU time.\nBright lights are less exact. Applies at once.",
+    "The fastest: a third of EASU’s GPU time. Can ring\naround bright edges. Applies at once.",
+    "A round filter close to LANCZOS2-AR, a little slower.\nLowest peak ringing. Applies at once.",
+    "The most detail, from your ls1.pack: +42 MiB. GAME\nTAA shows for a moment while the chain reloads."};
+static const char *const MD_FIN_NOPACK_HELP = "LS1 is picked, but its pack is gone: EASU runs.\nPut ls1.pack back in /data/ps5-lsfg for LS1.";
+static const char *const MD_FIN_REFUSED_HELP = "LS1 could not start: EASU runs. Check ls1.pack and\nfree memory, then pick LS1 again.";
+static const char *const MD_FIN_IDLE_HELP = "The 1440P to 4K step of HELIXSR K HYBRID.\nPick K HYBRID above to use it.";
+/* the row's press: picked LS1 with no pack reads EASU, so a press leaves from there. n: the values offered */
+static inline int md_fin_next(int cur, int d, int n)
+{
+    if (cur < 0 || cur >= n)
+        cur = 0;
+    return (cur + n + d) % n;
+}
+#endif
 /* a Pro's Upscaler row (IT_TAAMODE shown as "Upscaler"): PSSR 35% or GAME TAA, changed at the next launch */
 static const char *const MD_UPS_PRO_NEXT_HELP[2] = {
     "PSSR 35% at the next launch: restart the game to apply.\nGAME TAA runs until then.",
@@ -457,6 +481,9 @@ static const md_item MD_IT[IT_COUNT] = {
 #if G6_HX_STABILITY
     {"~", "HelixSR stability", 3, {"OFF", "LIGHT", "STRONG"},
      "Filter grain at 720P to 1440P only.\nOFF keeps the original input."},
+#endif
+#if G6_HELIXSR_K_BYOF
+    {"◈", "Hybrid finish", MD_FIN_LS1 + 1, {"EASU", "LANCZOS2-AR", "CATMULL-ROM", "JINC2-AR", "LS1"}, ""}, /* help: MD_FIN_HELP */
 #endif
 };
 static_assert(FAN_NVALS == 6, "the Fan row's values are k_fan_names");
@@ -739,6 +766,11 @@ struct md_state
      * change switched a VI-Patch pick off, and that row's help saying so; -1 none */
     int vp_note_item = -1;
     const char *vp_note_help = nullptr;
+#if G6_HELIXSR_K_BYOF
+    bool hxk_hybrid = false;  /* K HYBRID's pack is there: the Hybrid finish row */
+    bool ls1_pack = false;    /* the player's ls1.pack is there: the row offers LS1 */
+    bool ls1_refused = false; /* LS1 is picked, but its pack or memory did not do: EASU runs */
+#endif
 };
 /* F4W S2: the generator the Multiplier row follows - the one this session runs; with none (or no rule), the pick */
 static inline int md_gen_mult(const md_state &s)
@@ -972,6 +1004,23 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             else if (s.render_help)
                 it.help = s.render_help;
         }
+#if G6_HELIXSR_K_BYOF
+        else if (id == IT_HXK_FINISH)
+        {
+            it.help = MD_FIN_HELP[v >= 0 && v <= MD_FIN_LS1 ? v : 0];
+            if (!s.ls1_pack) /* LS1 is not offered. Picked before the pack went away: EASU runs, and is shown */
+            {
+                it.nvals = MD_FIN_LS1;
+                it.vals[MD_FIN_LS1] = it.vals[0];
+                if (v == MD_FIN_LS1)
+                    it.help = MD_FIN_NOPACK_HELP;
+            }
+            else if (v == MD_FIN_LS1 && s.ls1_refused)
+                it.help = MD_FIN_REFUSED_HELP;
+            if (s.v[IT_UPSCALER] != UPS_HELIXSR_K_HYBRID && it.help != MD_FIN_NOPACK_HELP)
+                it.help = MD_FIN_IDLE_HELP;
+        }
+#endif
         else if (id == IT_F4TAA)
         {
             const int up = s.v[IT_UPSCALER];
@@ -1082,6 +1131,16 @@ static void md_build_pages(const md_state &s)
         up[m++] = IT_TAAMODE;
     if (!s.pro || s.pro_taa || s.v[IT_UPSCALER] != UPS_PSSR)
         up[m++] = IT_UPSCALER;
+#if G6_HELIXSR_K_BYOF
+    /* takes the room of the page's last action row (IT_F4K_FG, a developer capture); not from HelixSR E's own test row,
+     * which some builds have there */
+    bool finish = s.hxk_hybrid;
+#if G6_HX_STABILITY || G6_HELIXSR_BYOF_ONLY
+    finish = finish && s.v[IT_UPSCALER] != UPS_HELIXSR;
+#endif
+    if (finish)
+        up[m++] = IT_HXK_FINISH;
+#endif
     up[m++] = IT_OUTPUT;
     if (s.render_top >= 0)
         up[m++] = IT_RENDER, up[m++] = IT_LODBIAS; /* #195: texture detail, with the live render only */
