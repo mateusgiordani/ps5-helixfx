@@ -135,7 +135,7 @@ static const char *f4k_ups_label(int u)
     if (u == UPS_HELIXSR_K_HYBRID) return "K HYBRID";
     if (u == UPS_HELIXSR_K) return "HELIXSR K";
 #endif
-    return u == UPS_TAA ? "GAME TAA" : u == UPS_FSR4 ? "FSR4-SOLIZ" : u == UPS_FSR4FULL ? "FSR4" : u == UPS_HELIXSR ? "HELIXSR E" : "OFF";
+    return u == UPS_TAA ? "GAME TAA" : u == UPS_FSR4 ? "FSR4-SOLIZ" : u == UPS_FSR4FULL ? "FSR4" : u == UPS_HELIXSR ? "HELIXSR E" : "ROCKSTAR NATIVE";
 }
 /* one raw line appended to the set's manifest (no time prefix: the PC parses key=value words) */
 static void f4k_mf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

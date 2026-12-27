@@ -3113,7 +3113,8 @@ static void f4_log_profile(const char *when, uint32_t lw, uint32_t lh, uint32_t 
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4d: %s\n", s);
 }
 
-static int f4_selected_mode()
+/* the Upscaler row's pick, from its switches: what Frame gen's memory is sized for */
+static int f4_picked_mode()
 {
     if (!sw_on(UL_FLAG_TAA)) return 0;
 #if G6_HELIXSR_K_BYOF
@@ -3124,6 +3125,11 @@ static int f4_selected_mode()
     if (sw_on(HX_BYOF_FLAG)) return 3;
 #endif
     return sw_on(F4_FLAG_FULL) ? 2 : sw_on(F4_FLAG) ? 1 : 0;
+}
+/* ... and what shows: GAME TAA (0) while the menu's R1 compares (v1.4.3b), the chain kept warm below it */
+static int f4_selected_mode()
+{
+    return ab_compare_on(g_ab) ? 0 : f4_picked_mode();
 }
 /* F4m: FSR4's reservation with its 1440p-output pairs only (f4_defer) - what it keeps beside a frame generator */
 static uint64_t g_f4m_need_1440 = 0;
@@ -3632,7 +3638,7 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
 
 static uint64_t f4_selected_bytes(unsigned render, unsigned output)
 {
-    const int family = f4_selected_mode() - 1;
+    const int family = f4_picked_mode() - 1;
     for (int v = 0; v < F4_NVAR; ++v)
     {
         const f4_variant &V = f4_var_tab[v];
@@ -4154,7 +4160,7 @@ static uint64_t f4fg_failed_sizes;
 static void f4fg_failure_snapshot()
 {
     f4fg_failed_size = g_ul_applied;
-    f4fg_failed_mode = f4_selected_mode();
+    f4fg_failed_mode = f4_picked_mode();
     f4fg_failed_sizes = f4fg_sizes();
     fg_retry.at = tsc();
     fg_retry.memory = __atomic_load_n(&g_f4fg_low_memory, __ATOMIC_ACQUIRE);
@@ -4193,7 +4199,7 @@ static void f4fg_live_poll(void)
         const bool retry = __atomic_load_n(&g_f4fg_live_fail, __ATOMIC_ACQUIRE) ||
                            __atomic_load_n(&g_f4fg_retrying, __ATOMIC_ACQUIRE);
         const bool same = retry && g_ul_applied == f4fg_failed_size &&
-                          f4fg_sizes() == f4fg_failed_sizes && f4_selected_mode() == f4fg_failed_mode;
+                          f4fg_sizes() == f4fg_failed_sizes && f4_picked_mode() == f4fg_failed_mode;
         if (same && !fg_retry.due()) return;
         uint64_t big0 = 0, sum0 = 0;
         f4fg_free(&big0, &sum0);
@@ -5189,7 +5195,7 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
             decide();
 #if G6_HELIXSR_K_BYOF
             /* Frame gen beside Hybrid does not fit with LS1's 42 MiB: once more with EASU */
-            if (out4k && (!g_f4q_diet || g_f4o_lsfg) && f4_selected_mode() == 5 && hxk_ls1_drop("Frame gen needs its memory"))
+            if (out4k && (!g_f4q_diet || g_f4o_lsfg) && f4_picked_mode() == 5 && hxk_ls1_drop("Frame gen needs its memory"))
                 decide();
 #endif
         }
@@ -5309,6 +5315,59 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
                          : "ON (F4i: MOTION x2 beside FSR4)",
          (double)g_f4.pool_bytes / 1048576.0, F4_WEIGHTS, F4_TEACHER, rc);
 }
+/* the worker: the selected mode to the render side. A chain hands the picture back to the game's TAA only once that has
+ * run beside it again for more than 8 calls (with SKIP its history is old). True: on its way still, call again */
+static bool f4_handoff(int selected)
+{
+#if G6_HELIXSR_K_BYOF
+    const bool changing_k = hxk_format_changed(selected);
+#else
+    const bool changing_k = false;
+#endif
+    const bool handing_back = selected != g_f4_flag || changing_k;
+    if (!handing_back || !f4_taa_warming())
+        __atomic_store_n(&g_f4_flag, selected, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_skiptaa, !handing_back && !g_f4_reset_pending && !sw_on(F4_FLAG_RUN_TAA),
+                     __ATOMIC_RELEASE);
+    return handing_back;
+}
+/* menu.inc: R1 can compare - the picked model's chain is the one being inserted */
+static bool f4_compare_ready(void)
+{
+    const int v = __atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE);
+    return v >= 0 && v < F4_NVAR && f4_var_tab[v].family + 1 == f4_picked_mode();
+}
+static bool f4_compare_chain(void)
+{
+    return g_f4.phase == F4P_READY && __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE);
+}
+/* the worker, after each frame's work: R1 pressed, or the comparison over - handed over in a few frames instead of two
+ * polls. No file is looked at (the switch cache) and nothing is waited for */
+static void f4_compare_tick(void)
+{
+    static bool on = false, busy = false;
+    menu_compare_poll();
+    const bool now = ab_compare_on(g_ab);
+    if (now != on)
+        on = now, busy = true;
+    if (busy)
+        busy = f4_handoff(f4_selected_mode());
+}
+#if G6_FSR4_FG
+/* a chain kept warm under GAME TAA is in the way: Frame gen is asked and its store or its generator is not there yet
+ * (being built, waiting for memory, refused and trying again, switching) */
+static bool f4_hold_fg_waits(void)
+{
+    if (!sw_on(F4FG_FLAG) || __atomic_load_n(&g_f4n_gave, __ATOMIC_ACQUIRE))
+        return false; /* not asked, or given up for Output 4K this session */
+    if (!__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE) || g_f4fg_live_state != F4FG_LIVE_ON ||
+        __atomic_load_n(&g_f4fg_retrying, __ATOMIC_ACQUIRE) || __atomic_load_n(&g_f4fg_low_memory, __ATOMIC_ACQUIRE))
+        return true;
+    const int run = f4o_menu_run();
+    const int st = md_is_lsfg(run) ? f4t_menu_gen() : run == GEN_FSR3 ? f4s_menu_state() : (int)F4S_MS_LIVE;
+    return st == F4S_MS_WAIT || st == F4S_MS_WAIT4K;
+}
+#endif
 /* twice a second, with the other switches */
 static void f4_poll(void)
 {
@@ -5317,13 +5376,8 @@ static void f4_poll(void)
     hxk_requested_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_requested_tiled = sw_on(HXK_TILED_FLAG);
     hxk_finish_poll();
-    const bool changing_k = hxk_format_changed(selected);
-#else
-    const bool changing_k = false;
 #endif
-    const bool handing_back = selected != g_f4_flag || changing_k;
-    if (!handing_back || !f4_taa_warming())
-        __atomic_store_n(&g_f4_flag, selected, __ATOMIC_RELEASE);
+    (void)f4_handoff(selected);
     for (int v = 0; v < F4_NVAR; ++v)
     {
         f4_retry &retry = f4_wait[v];
@@ -5353,8 +5407,6 @@ static void f4_poll(void)
     __atomic_store_n(&g_f4_rcashdr_off, sw_on(F4_FLAG_RCAS_HDR_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2c */
     __atomic_store_n(&g_f4_rcasdark_off, sw_on(F4_FLAG_RCAS_DARK_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2e */
     __atomic_store_n(&g_f4_hist_off, sw_on(F4_FLAG_HIST_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2b */
-    __atomic_store_n(&g_f4_skiptaa, !handing_back && !g_f4_reset_pending && !sw_on(F4_FLAG_RUN_TAA),
-                     __ATOMIC_RELEASE);
     {
         /* F4r (P3): the motion factor's file (opened only while the switch cache says it is there) */
         const int k = sw_on(F4R_MVK_FILE) ? f4r_read_int(F4R_MVK_FILE, 1000) : 1000;
@@ -5498,18 +5550,22 @@ static void f4_poll(void)
 #endif
         f4s_poll();
     }
-    /* Dynamic pool reclaim on GAME TAA: if user stays in TAA (g_f4_flag == 0) for >= 2 s while a chain sits warm,
-     * drain via F4e and release g_f4.pool (160-280 MiB) back to the kernel. Short toggles keep instant switch. */
+    /* Dynamic pool reclaim on GAME TAA (g_f4_flag == 0) while a chain sits warm: drained via F4e, g_f4.pool (160-280 MiB)
+     * back to the kernel. v1.4.3b: after 60 s (it was 2 s), so going back to the model at the same sizes needs no load;
+     * after 2 s when frame generation waits for memory or the kernel is short (ab_compare.h). Another family or size
+     * drains it at once (f4_tick) */
     {
-        static uint64_t s_taa_t0 = 0;
+        static ab_hold hold = {};
         const bool taa_idle = __atomic_load_n(&g_f4_flag, __ATOMIC_ACQUIRE) == 0 && g_f4.phase == F4P_READY;
-        if (!taa_idle)
-            s_taa_t0 = 0;
-        else if (!s_taa_t0)
-            s_taa_t0 = tsc();
-        else if (TSC_NS(s_taa_t0, tsc()) >= 2000000000ull && !f4v_staged())
+        const bool comparing = ab_compare_on(g_ab);
+        uint64_t big = 0, room = 0;
+        if (taa_idle && !comparing)
+            f4_device_free(&big, &room);
+        const int why = ab_hold_step(hold, taa_idle, comparing, taa_idle && f4_hold_fg_waits(), room, tsc(),
+                                     NS_TO_TSC(AB_GRACE_NS), NS_TO_TSC(AB_HOLD_NS));
+        if (why != AB_HOLD_KEEP && !f4v_staged())
         {
-            s_taa_t0 = 0;
+            hold.run = false;
             __atomic_store_n(&g_f4_live_var, -1, __ATOMIC_SEQ_CST);
             g_f4.said_inflight = false;
             for (uint32_t i = 0; i < F4_RING; i++)
@@ -5522,8 +5578,11 @@ static void f4_poll(void)
             g_f4.drain_t0 = tsc();
             g_f4.drain_calls = __atomic_load_n(&g_f4c.calls, __ATOMIC_ACQUIRE);
             g_f4.phase = F4P_DRAINING;
-            F4L("pool: GAME TAA idle >= 2 s - draining warm chain %s to release pool back to kernel\n",
-                f4_var_tab[g_f4.var].name);
+            F4L("pool: GAME TAA: %s - draining warm chain %s to release pool back to kernel (%.1f MiB free)\n",
+                why == AB_HOLD_TIME ? "idle for 60 s"
+                : why == AB_HOLD_FG ? "frame generation waits for memory"
+                                    : "less than 80 MiB free",
+                f4_var_tab[g_f4.var].name, (double)room / 1048576.0);
         }
         else if (!taa_idle && g_f4.phase == F4P_NONE && g_f4.pool && !f4v_staged())
             f4_pool_release("idle pool");
@@ -5601,9 +5660,23 @@ static bool f4_pool_ensure(int v)
 #endif
     if (big < need || sum < need + guard)
     {
+        const size_t reclaimed = lsfg_heap_reclaim();
+        if (reclaimed > 0)
+        {
+            f4_device_free(&big, &sum);
+            F4L("pool: reclaimed %.1f MiB idle heap before retry (kernel free %.1f MiB, largest %.1f MiB)\n",
+                (double)reclaimed / 1048576.0, (double)sum / 1048576.0, (double)big / 1048576.0);
+        }
+    }
+    if (big < need || sum < need + guard)
+    {
         F4L("pool: REFUSED %.1f MiB for %s (kernel free %.1f MiB, largest %.1f MiB, %.0f MiB headroom guard)\n",
             (double)need / 1048576.0, f4_var_tab[v].name, (double)sum / 1048576.0, (double)big / 1048576.0,
             (double)guard / 1048576.0);
+        flog("/data/ps5-framegen-logs/ps5-worker.txt",
+             "fsr4 pool: REFUSED %.1f MiB for %s (kernel free %.1f MiB, largest %.1f MiB, %.0f MiB guard)\n",
+             (double)need / 1048576.0, f4_var_tab[v].name, (double)sum / 1048576.0, (double)big / 1048576.0,
+             (double)guard / 1048576.0);
         return false;
     }
     VmaAllocationCreateInfo aci = {};
@@ -5751,7 +5824,7 @@ static void f4_tick(void)
     switch (g_f4.phase)
     {
     case F4P_NONE:
-        if (want < 0 || !have)
+        if (want < 0 || !have || ul_reset_open())
         {
             if (!flag || g_f4.dead || have) f4sc_mark(false);
             break;

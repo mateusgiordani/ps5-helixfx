@@ -28,6 +28,7 @@
  * module's own direct-memory heap gets no chunks late in the game (2026-11-30: 79 tries, 0 chunks); direct memory at the
  * first opening is only the fallback. */
 #include "menu_draw.h"
+#include "ab_compare.h" /* fsr4/ab_compare.h (setup.sh puts it here): the compare button, the Upscaler row's wait */
 #define G6_HAS_MENU 1 /* lsfg_test.cpp: give the menu its memory at bring-up */
 
 #define MENU_PAD_GOT (GAME_BASE + 0xa3ea780ull) /* scePadReadState */
@@ -64,6 +65,13 @@ static char g_f4k_last[3][160] = {"", "", ""}; /* the rows' last results: compar
 /* F6g: the Frame gen row's layout before a press turned it OFF (1 ON, 2 ON X3, 3 ON X4): ON comes back at it */
 static int g_f4fg_last_on = 1;
 static uint32_t f5_gens_cap(void); /* fsr4/fsr4_f4s.inc (F5): the generated frames a real one may carry */
+/* v1.4.3b: R1 on the Upscaling page - GAME TAA in place of the picked model, at its sizes, with the pick and every switch
+ * as they are (fsr4_f4.inc f4_selected_mode). Written under the pad lock */
+static ab_compare g_ab = {};
+static bool g_ab_refused = false;         /* the last R1 had nothing to compare: the help says so until the next press */
+static bool f4_compare_ready(void);       /* fsr4/fsr4_f4.inc: the picked model's chain is live */
+static bool f4_compare_chain(void);       /* ... and still loaded, while GAME TAA shows */
+static volatile uint64_t g_ups_press_t = 0; /* tsc of the last press on the Upscaler row, until its switches are written */
 #endif
 static bool g_menu_was_open = false;
 static uint64_t g_menu_orig_pad = 0;
@@ -572,7 +580,7 @@ static bool g_taa_launched = false;
 static int g_render_size = 0;       /* the Render resolution picked: MD_RENDER_VALS' index (0 1440P, 1 1080P, 2 720P) */
 static int g_render_top_shown = -1; /* the Render row's first value (MD_RENDER_VALS) when its row was last built */
 static int g_out_pick = OUT_1440;   /* the Output picked (OUT_1440 / OUT_4K) */
-/* the Upscaler row: OFF / GAME TAA from /data/ps5-fg-upscaler-taa (upscale_live.inc puts its slot-10 hook in or
+/* the Upscaler row: ROCKSTAR NATIVE (UPS_OFF) / GAME TAA from /data/ps5-fg-upscaler-taa (upscale_live.inc puts its slot-10 hook in or
  * out); PSSR, when the game runs it (mvview.inc hooked its apply), is shown only */
 /* GAME TAA's machinery runs (the live render / output rows apply): GAME TAA itself, or FSR4 on top of it (F4) */
 #if G6_HELIXSR_K_BYOF
@@ -645,6 +653,51 @@ static int f4t_menu_gen(void)
 }
 #endif
 #endif
+#if G6_FSR4_F4
+/* a model's chain can be compared now: live, no pick or reset on its way, no capture running (the pad, the worker) */
+static bool menu_compare_ready(void)
+{
+    return !g_ups_press_t && g_menu_values == g_menu_values_applied && ul_menu_state() == 0 && !g_ul_req_open &&
+           !f4k_busy() && f4_compare_ready();
+}
+static bool menu_compare_over(void)
+{
+    const bool resetting = ul_menu_state() != 0 || g_ul_req_open ||
+                           *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING != 0 ||
+                           *(volatile uint8_t *)(uintptr_t)UL_IN_RESET != 0;
+    return ab_compare_over(g_ab, g_menu_open && g_menu_page == 4, resetting,
+                           __atomic_load_n(&g_ul_resets_done, __ATOMIC_ACQUIRE), f4_compare_chain(), tsc(),
+                           NS_TO_TSC(AB_COMPARE_NS));
+}
+static void menu_refresh(void);
+/* the worker, every frame: the comparison ends by itself (the menu closed or on another page, a reset, 60 s) */
+static void menu_compare_poll(void)
+{
+    if (!menu_compare_over())
+        return;
+    bool ended = false;
+    mpad_lock();
+    if (menu_compare_over()) /* R1 may have ended it, or begun another, meanwhile */
+    {
+        ab_compare_end(g_ab);
+        menu_refresh();
+        ended = true;
+    }
+    mpad_unlock();
+    if (ended)
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: comparison over: the picked upscaler again\n");
+}
+/* the Upscaler row was pressed less than 0.6 s ago: passing over a value must not reset the game or load a model */
+static bool menu_ups_waits(void)
+{
+    return ab_press_waits(g_ups_press_t, tsc(), NS_TO_TSC(AB_PRESS_NS));
+}
+/* its wait is over: the worker polls the switches now, not at the next half second */
+static bool menu_ups_due(void)
+{
+    return g_ups_press_t != 0 && !menu_ups_waits();
+}
+#endif
 static bool menu_ups_sizes(uint32_t sz[4]);
 static int menu_upscaler_now(void)
 {
@@ -654,7 +707,7 @@ static int menu_upscaler_now(void)
 #endif
     return MENU_UPS_LIVE(g_ival[IT_UPSCALER]) ? g_ival[IT_UPSCALER] : UPS_OFF;
 }
-/* OFF picked, but the hook stays in until the next launch (the launch render did not come back) */
+/* ROCKSTAR NATIVE picked, but the hook stays in until the next launch (the launch render did not come back) */
 static bool menu_upscaler_stuck(void)
 {
 #if G6_MVVIEW
@@ -744,7 +797,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
     const bool known = menu_ups_sizes(sz);
     const int st = menu_ups_state();
     char now[96] = "";
-    if (known && sz[0] == sz[2] && sz[1] == sz[3])
+    if (known)
     {
 #if G6_FSR4_F4
         /* F4m: FSR4-SOLIZ / FSR4 at render = output run as native AA when the table has the pair */
@@ -753,12 +806,13 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
 #else
         const bool naa = false;
 #endif
-        snprintf(now, sizeof(now), "Now: %ux%u, %s.%s", sz[0], sz[1], naa ? "native AA" : "no upscaling",
-                 st == 1 ? " Switching..." : "");
+#if G6_FSR4_F4
+        const char *const hint = menu_compare_ready() ? MD_UPS_R1_HINT : "";
+#else
+        const char *const hint = "";
+#endif
+        md_ups_now(now, sizeof(now), sz, naa, st == 1 ? MD_UPS_SWITCHING : hint);
     }
-    else if (known)
-        snprintf(now, sizeof(now), "Now: %ux%u → %ux%u.%s", sz[0], sz[1], sz[2], sz[3],
-                 st == 1 ? " Switching..." : "");
     const char *l1, *l2_over = nullptr;
     char lock1[96];
     if (greyed && G6_FSR4_F4 && menu_ul_ready() && known)
@@ -777,8 +831,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
                                            : "Needs the game's own 1440p launch: restart the game.")
                              : "Not available yet: the game’s upscaler is not hooked.";
     else if (st == 2)
-        l1 = MENU_UPS_LIVE(ups) ? "Applies at the game’s next reset, or a restart."
-                                : "OFF applies at the game’s next reset, or a restart.";
+        l1 = MENU_UPS_LIVE(ups) ? MD_UPS_WAIT_L1 : MD_UPS_NATIVE_WAIT_L1;
     else if (ups == UPS_FSR4 || ups == UPS_FSR4FULL || ups == UPS_HELIXSR
 #if G6_HELIXSR_K_BYOF
              || ups == UPS_HELIXSR_K || ups == UPS_HELIXSR_K_HYBRID
@@ -810,9 +863,8 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
 #endif
     }
     else
-        l1 = ups == UPS_TAA ? "The game’s own TAA upscales from the render below."
-                            : "The game’s upscaler as shipped, nothing changed in it.";
-    const char *l2 = l2_over ? l2_over : known ? now : MENU_UPS_LIVE(ups) ? "OFF: native at once." : "Every launch starts here (native 1440p).";
+        l1 = ups == UPS_TAA ? MD_UPS_TAA_L1 : MD_UPS_NATIVE_L1;
+    const char *l2 = l2_over ? l2_over : known ? now : MENU_UPS_LIVE(ups) ? MD_UPS_LIVE_L2 : MD_UPS_NATIVE_L2;
     g_ups_help_i ^= 1;
     char *u = g_ups_help[0][g_ups_help_i], *r = g_ups_help[1][g_ups_help_i];
     snprintf(u, sizeof(g_ups_help[0][0]), "%s\n%s", l1, l2);
@@ -1038,7 +1090,9 @@ static void mgg_write_pending(void)
 /* F6g: what the Frame gen row shows while ON - the status line's gens (fsr4_f4.inc) + 1; 0 with none generated now.
  * It changes on its own (DYNAMIC, the Mode's hold): the worker's menu poll redraws the rows when it does.
  * 5: MOTION / FSR3 refuse this render (above FG_RW x FG_RH, mvfg.inc fg_render_size): SET RENDER 1080P. LSFG is not
- * held by the render size, so never with the Generator row at LSFG */
+ * held by the render size, so never while LSFG is the generator that RUNS (the row's pick may not be: LSFG refused, or
+ * on its way). 8, NEEDS LSFG: the same at a 1440p render while LSFG can be picked - not while it is the pick already,
+ * which it then could not take */
 #if G6_FSR4_LSFG
 static volatile int g_f4fg_switch_note = 0; // worker publishes, menu owns the banner
 #endif
@@ -1052,8 +1106,11 @@ static int menu_f4fg_mult(void)
             __atomic_load_n(&g_f4fg_retrying, __ATOMIC_ACQUIRE) ? 6 : 0;
     const uint32_t c = f5_gens_cap(), cap = c > 1u ? c : 1u, g = __atomic_load_n(&g_gens, __ATOMIC_RELAXED);
     const uint32_t gn = g > cap ? cap : g;
-    if (gn >= 1u && g_fg_size_blocked && !md_is_lsfg(g_ival[IT_GEN]))
-        return 5;
+    if (gn >= 1u && g_fg_size_blocked && !md_is_lsfg(f4o_menu_run()))
+    {
+        uint32_t sz[4];
+        return menu_ups_sizes(sz) && sz[1] == 1440u && !md_is_lsfg(g_ival[IT_GEN]) && f4t_offered() ? 8 : 5;
+    }
     return gn >= 1u ? (int)gn + 1 : 0;
 }
 #endif
@@ -1105,6 +1162,22 @@ static void menu_refresh(void)
     s.ups_stuck = menu_upscaler_stuck();
     s.ups_greyed = menu_upscaler_greyed();
     menu_ups_helps(g_ival[IT_UPSCALER], s.ups_greyed, &s.ups_help, &s.render_help);
+#if G6_FSR4_F4
+    if (ab_compare_on(g_ab)) /* the sizes are the picked mode's: only the network is left out */
+    {
+        static char cmp[2][160];
+        static int ci = 0;
+        uint32_t sz[4];
+        if (menu_ups_sizes(sz))
+        {
+            ci ^= 1;
+            md_compare_help(cmp[ci], sizeof(cmp[ci]), sz);
+            s.compare_help = cmp[ci];
+        }
+    }
+    else if (g_ab_refused)
+        s.compare_help = MD_COMPARE_REFUSED_HELP;
+#endif
     s.out_off_help = !out_off                                 ? nullptr
                      : g_ival[IT_UPSCALER] == UPS_PSSR        ? MD_OUT_PSSR_HELP
                      : menu_ul_ready() && !menu_out_live() ? MD_OUT_NOLIVE_HELP
@@ -1254,6 +1327,8 @@ static bool mp_parse(const char *file, mp_preset &p)
                 vi = GEN_FSR3; /* the hybrid is gone (2026-12-03): its presets run FSR3 */
             if (vi < 0 && MP_KEYS[ki].id == IT_UIMASK && strcmp(lv, "debug") == 0)
                 vi = UIM_SHOW; /* v1.3: accept uimask=debug alias alongside show */
+            if (vi < 0 && MP_KEYS[ki].id == IT_UPSCALER && strcmp(lv, "native") == 0)
+                vi = UPS_OFF; /* v1.4.3b: the row's name; "off" is what is written, so older builds read it too */
         }
         const int id = ki >= 0 ? MP_KEYS[ki].id : -1;
         if (id == IT_UPSCALER && vi == MP_AUTO_VAL) vi = -1;
@@ -1562,7 +1637,7 @@ static void menu_read_values(void)
     g_ival[IT_AUTO] = flag_on("noauto") ? 1 : 0; /* ON unless /data/ps5-fg-noauto (native/auto) */
     /* the output: 4K only with GAME TAA and /data/ps5-fg-output-4k (upscale_live.inc switches it through the game's
      * reset); otherwise the game's own 1440p */
-    g_ival[IT_UPSCALER] = flag_on("upscaler-taa") ? UPS_TAA : UPS_OFF; /* OFF unless picked */
+    g_ival[IT_UPSCALER] = flag_on("upscaler-taa") ? UPS_TAA : UPS_OFF; /* ROCKSTAR NATIVE unless picked */
 #if G6_FSR4_F4
 #if G6_HELIXSR_K_BYOF
     menu_k_native_4k = flag_on("hxk-native-4k");
@@ -1918,7 +1993,7 @@ typedef int32_t (*pad_read_fn)(int32_t, void *);
 static bool g_mbtn_down[31];
 static uint64_t g_mbtn_up_t[31]; /* the first read it was up at, since it was down (0: none) */
 static uint8_t g_mbtn_up_n[31];  /* up reads in a row since it was down */
-/* a pick that goes through the game's reset (Render, Output, Upscaler OFF) takes our loop off the screen for 0.5 to
+/* a pick that goes through the game's reset (Render, Output, ROCKSTAR NATIVE) takes our loop off the screen for 0.5 to
  * 1.1 s, and the menu closed itself on every one (2026-12-03, TEST 3 on the Pro: 7 of 7). It stays open through such
  * a gap: within 4 s of the last frame it was on, while a pick of the last 4 s or an Upscaling change still waits for
  * its reset. The game still gets no buttons and presses still count; the menu is drawn again when our loop is back.
@@ -1991,6 +2066,17 @@ static void menu_input(uint32_t b, uint64_t now)
     }
     if (!g_menu_open || g_mk.hold)
         return;
+#if G6_FSR4_F4
+    if (g_ab_refused && pressed) /* the refusal was for the press before this one */
+        g_ab_refused = false, menu_refresh();
+    if (g_menu_page == 4 && ab_compare_button(pressed, recent, MB_R1, MB_L1 | MB_TOUCHPAD | MB_L3 | MB_R3))
+    {
+        g_ab_refused = ab_compare_press(g_ab, menu_compare_ready(),
+                                        __atomic_load_n(&g_ul_resets_done, __ATOMIC_ACQUIRE), now) == AB_CMP_REFUSED;
+        menu_refresh(); /* the worker takes it after its next frame (f4_compare_tick) */
+        return;
+    }
+#endif
     uint32_t nav = pressed;
     if (recent & (MB_UP | MB_DOWN)) /* held up / down repeats: after 250 ms, then every 70 ms (was 350 / 120) */
     {
@@ -2225,6 +2311,11 @@ static void menu_input(uint32_t b, uint64_t now)
 #if G6_HELIXSR_K_BYOF
     if (id == IT_HXK_FINISH)
         next = md_fin_next(cur, d, n);
+#endif
+#if G6_FSR4_F4
+    ab_compare_end(g_ab); /* a pick changed: what is picked shows */
+    if (id == IT_UPSCALER)
+        g_ups_press_t = now; /* before g_menu_values: the worker waits for the row to settle */
 #endif
     if (id == IT_PRESET)
         mp_apply(next);
@@ -3316,8 +3407,14 @@ static void menu_poll(void)
     static int render_top_seen = -1, upscaler_seen = -1, state_seen = 0, out_seen = -2;
     static uint32_t sizes_seen = 0;
     const int render_top = menu_render_top(), upscaler = menu_upscaler_now(), state = menu_ups_state();
+#if G6_FSR4_F4
+    menu_compare_poll(); /* also while no frames flow */
+    const int can_compare = menu_compare_ready() ? 2048 : 0; /* the "R1: compare." hint */
+#else
+    const int can_compare = 0;
+#endif
     const int out = menu_out_now() + (menu_out_live() ? 8 : 0) + 16 * g_f4n_yield + 128 * g_f4q_gate +
-                    (g_f4q_step_fail ? 1024 : 0); /* the live output, as it switches; F4n: Frame gen giving way; F4q:
+                    (g_f4q_step_fail ? 1024 : 0) + can_compare; /* the live output, as it switches; F4n: Frame gen giving way; F4q:
                                                    * the 4K gate's state */
     const uint32_t sizes = menu_ups_sizes_key(); /* the render / output running now (the rows' "Now:" help) */
 #if G6_FSR4_F4
@@ -3355,6 +3452,13 @@ static void menu_poll(void)
     const uint32_t v = g_menu_values;
     if (v == g_menu_values_applied)
         return;
+#if G6_FSR4_F4
+    uint64_t press = g_ups_press_t;
+    if (menu_ups_waits())
+        return; /* the Upscaler row is still being pressed: every pick goes together once it settles */
+    /* a press since keeps its own wait (its value may go now, as before v1.4.3b) */
+    (void)__atomic_compare_exchange_n(&g_ups_press_t, &press, (uint64_t)0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+#endif
     g_menu_values_applied = v;
     menu_write_switches();
     mk_log("picked in the menu, at once");

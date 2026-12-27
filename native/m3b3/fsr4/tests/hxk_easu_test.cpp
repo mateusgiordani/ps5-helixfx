@@ -81,6 +81,7 @@ static struct { int step; bool pipe[35]; } g_f4;
 static uint32_t hxk_hybrid_bytes;
 static int logs, fail_at, easu, passes, spatials, fail_spatial = -1;
 #define F4L(...) (++logs, (void)snprintf(nullptr, 0, __VA_ARGS__))
+#define flog(p, ...) ((void)(p), (void)snprintf(nullptr, 0, __VA_ARGS__))
 #include "pick.inc"
 #include "drop.inc"
 static bool hxk_ls1_compile(int pass) { assert(pass == passes); ++passes; return pass != fail_at; }

@@ -4,7 +4,7 @@
  * The console case (2026-12-10, F4z on the owner's base PS5): the bar switched on before the first sensor readings and
  * before rstat's first frame, so CPU / GPU / FAN / DRAW / PRIM / APU had no value. A field without a value is left out,
  * and the PERF fields around them (FRAME, REAL, GEN, RENDER, UPS, OUT) then joined one cell: 12 pieces in a cell of 8.
- * The 10th piece's width (UPS "OFF 1080p -> 1440p", 288.5 px) landed on the cell's count, and the next write went to
+ * The 10th piece's width (UPS "OFF 1080p -> 1440p", now NATIVE, 288.5 px) landed on the cell's count, and the next write went to
  * 0x318c103ac: SIGSEGV in menu_thread. This test draws the bar with every mix of fields present and absent (F5f: GPU %
  * too - three values in the GPU cell). */
 #include <stdio.h>
@@ -75,7 +75,7 @@ static md_stats_view view(unsigned m, int bottom)
     if (m & B_PRIM)
         v.prims = 2354000, v.papx = 7;
     if (m & B_UPS)
-        v.ups = 0, v.rout_w = 2560, v.rout_h = 1440, v.ul = 2; /* "OFF 1080p -> 1440p (NOT APPLIED)": the longest */
+        v.ups = 0, v.rout_w = 2560, v.rout_h = 1440, v.ul = 2; /* "NATIVE 1080p -> 1440p (NOT APPLIED)" */
     if (m & B_APU)
         v.power_w = 131;
     if (m & B_OUT)
@@ -88,6 +88,22 @@ static md_stats_view view(unsigned m, int bottom)
 
 int main()
 {
+    /* v1.4.3b: ups=0 reads NATIVE, and every upscaler's longest text is whole */
+    for (int ups = 0; ups < MD_UPS_PICK; ups++)
+        for (int ul = 0; ul < 3; ul++)
+        {
+            md_stats_view v = view(B_RENDER | B_UPS, 0);
+            v.ups = ups, v.ul = ul, v.rin_w = 2240, v.rin_h = 1260, v.rout_w = 3840, v.rout_h = 2160;
+            char b[96];
+            const char *end = ul == 1 ? " (APPLYING)" : ul == 2 ? " (NOT APPLIED)" : "2160p";
+            check(mb_ups(b, sizeof(b), v) && strlen(b) > strlen(end) && !strcmp(b + strlen(b) - strlen(end), end),
+                  "UPS text whole", (unsigned)ups, ul);
+            check((strncmp(b, "NATIVE ", 7) == 0) == (ups == 0), "UPS 0 reads NATIVE", (unsigned)ups, ul);
+            const int rows = md_render_bar(g_cv, v);
+            check(rows >= 1 && rows <= 3, "UPS's longest text draws", (unsigned)ups, ul);
+            v.rin_w = v.rin_h = 0;
+            check(mb_ups(b, sizeof(b), v) && (ups || !strncmp(b, "NATIVE", 6)), "UPS with no render size", 0, ul);
+        }
     /* 1. the console's case first, by itself */
     {
         const unsigned m = B_FRAME | B_REAL | B_RENDER | B_UPS | B_OUT;

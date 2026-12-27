@@ -42,7 +42,9 @@ static void f4_fill(uint64_t,Key){filled++;}
 static uint64_t g_f4_last_skip, g_flip_seq;
 static uint32_t g_ul_resets_done, g_ul_applied, g_ul_mode, g_f4q_fg_hold;
 static bool g_ul_ready = true;
-static int f4_selected_mode() { return g_f4_flag; }
+static bool g_ul_req_open_mock = false;
+static bool ul_reset_open(void) { return g_ul_req_open_mock; }
+static int f4_picked_mode() { return g_f4_flag; }
 using f4_variant = Variant;
 static uint64_t f4_variant_pool_bytes(int v) { return v==3 ? 236 : v==1 ? 256 : 320; }
 #include "policy.inc"
@@ -207,5 +209,9 @@ int main(){
         hxk_finish=HXK_FIN_LS1;hxk_requested_ls1=3;now+=2000000000ull;g_f4c.calls+=100;
         tick();assert(g_f4_live_var==-1 && g_f4.phase==F4P_DRAINING);
     }
-    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images, LS1 finish, live finishes and 4K hold passed");
+    // Reset-in-progress guard: F4P_NONE defers starting a new build while ul_reset_open() is true.
+    g_f4.phase=F4P_NONE;g_f4.var=-1;hxk_requested_ls1=hxk_ls1=0;g_f4_flag=5;K.lw=1280;K.lh=720;K.ow=3840;K.oh=2160;
+    g_ul_req_open_mock=true;tick();assert(g_f4.phase==F4P_NONE);
+    g_ul_req_open_mock=false;tick();assert(g_f4.phase==F4P_BUILDING);
+    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images, LS1 finish, live finishes, reset guard and 4K hold passed");
 }

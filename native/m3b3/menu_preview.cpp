@@ -187,26 +187,31 @@ static void page_samples(const int *v, bool hdr, int out_now, int render_top)
     s.render_top = render_top;
     s.pro = getenv("MD_PRO") != nullptr;         /* MD_PRO=1: a PS5 Pro (the Upscaling page's first row) */
     s.pro_taa = getenv("MD_PRO_TAA") != nullptr; /* MD_PRO_TAA=1: launched in the Pro's TAA mode */
-    s.render_off = !(v[IT_UPSCALER] == UPS_TAA || v[IT_UPSCALER] == UPS_FSR4 || v[IT_UPSCALER] == UPS_FSR4FULL); /* the Render resolution row greyed while the Upscaler is OFF */
-    s.out_off = !(v[IT_UPSCALER] == UPS_TAA || v[IT_UPSCALER] == UPS_FSR4 || v[IT_UPSCALER] == UPS_FSR4FULL); /* the Output row greyed while the Upscaler is OFF */
+    const bool live_ups = v[IT_UPSCALER] > UPS_OFF && v[IT_UPSCALER] < MD_UPS_PICK; /* menu.inc MENU_UPS_LIVE */
+    s.render_off = s.out_off = !live_ups; /* the Render and Output rows greyed at ROCKSTAR NATIVE */
     s.ups_stuck = false;
     /* the Upscaling rows' live help (menu.inc menu_ups_helps builds it from the sizes running now): samples */
-    if (v[IT_UPSCALER] == UPS_TAA || v[IT_UPSCALER] == UPS_FSR4 || v[IT_UPSCALER] == UPS_FSR4FULL)
+    if (live_ups)
     {
         /* "Now:" follows the Render and Output rows' values */
         static const char *const RENDER[3] = {"2560x1440", "1920x1080", "1280x720"};
         static char ups[128], ren[128];
         const char *r = RENDER[v[IT_RENDER] >= 0 && v[IT_RENDER] <= 2 ? v[IT_RENDER] : 1];
         const char *o = v[IT_OUTPUT] == 1 ? "3840x2160" : "2560x1440";
-        snprintf(ups, sizeof(ups), "The game’s own TAA upscales from the render below.\nNow: %s → %s.", r, o);
+        snprintf(ups, sizeof(ups), "%s\nNow: %s → %s.", MD_UPS_TAA_L1, r, o);
         snprintf(ren, sizeof(ren), "Below the output: more fps, a softer picture.\nNow: %s → %s.", r, o);
         s.ups_help = ups;
         s.render_help = ren;
     }
     else if (v[IT_UPSCALER] == UPS_OFF)
     {
-        s.ups_help = "The game’s upscaler as shipped, nothing changed in it.\nNow: 2560x1440, no upscaling.";
-        s.render_help = "Below the output: more fps, a softer picture.\nNow: 2560x1440, no upscaling.";
+        static const uint32_t SZ[4] = {2560, 1440, 2560, 1440};
+        static char now[96], ups[200], ren[200];
+        md_ups_now(now, sizeof(now), SZ, false, "");
+        snprintf(ups, sizeof(ups), "%s\n%s", MD_UPS_NATIVE_L1, now);
+        snprintf(ren, sizeof(ren), "Below the output: more fps, a softer picture.\n%s", now);
+        s.ups_help = ups;
+        s.render_help = ren;
     }
     /* MD_UPS_HELP="line 1|line 2": a live help text (menu.inc menu_ups_helps) to check and look at */
     static char env_help[256];
@@ -221,7 +226,14 @@ static void page_samples(const int *v, bool hdr, int out_now, int render_top)
     }
     s.f4fg_now = getenv("MD_F4FG_NOW") != nullptr; /* F4i/F4j: MOTION runs beside FSR4 (the Mode row's FG names) */
     s.f5_x3 = s.f4fg_now && getenv("MD_F5_X3") != nullptr; /* F5: on the x3 layout (the first slot is 40→120) */
-    /* F6g: MD_F4FG_MULT=2..4 - what the Frame gen row shows while ON (menu.inc: the status line's gens + 1) */
+    if (getenv("MD_COMPARE")) /* MD_COMPARE=1: R1's comparison runs */
+    {
+        static const uint32_t SZ[4] = {1280, 720, 3840, 2160};
+        static char cmp[160];
+        md_compare_help(cmp, sizeof(cmp), SZ);
+        s.compare_help = cmp;
+    }
+    /* F6g: MD_F4FG_MULT=2..8 - what the Frame gen row shows while ON (menu.inc: the status line's gens + 1) */
     s.f4fg_mult = s.f4fg_now && getenv("MD_F4FG_MULT") ? atoi(getenv("MD_F4FG_MULT")) : 0;
     /* F4n: MD_OUT_YIELD=1..4 - Frame gen giving way to Output 4K (1 can, 2 stopping, 3 done, 4 failed: row greyed) */
     if (const char *e = getenv("MD_OUT_YIELD"))
@@ -309,6 +321,9 @@ int main(int argc, char **argv)
     for (int i = 0; i < UPS_COUNT; i++)
         check("upscaler", i, MD_UPS_HELP[i]);
     check("upscaler stuck", 0, MD_UPS_STUCK_HELP);
+    check("compare refused", 0, MD_COMPARE_REFUSED_HELP);
+    for (int i = 0; i < 4; i++)
+        check("frame gen size", i, MD_F4FG_SIZE_HELP[i]);
     check("render off", 0, MD_RENDER_OFF_HELP);
     check("output off", 0, MD_OUT_OFF_HELP);
     check("output no live", 0, MD_OUT_NOLIVE_HELP);

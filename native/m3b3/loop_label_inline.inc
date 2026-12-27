@@ -3859,7 +3859,13 @@ static void *frame_worker(void *arg)
             first = false;
             done = next;
             g_worker_done = done;
-            if (tsc() >= next_poll)
+#if G6_FSR4_F4
+            f4_compare_tick(); /* v1.4.3b: the menu's R1, without a poll (atomics only) */
+            const bool ups_due = menu_ups_due();
+#else
+            const bool ups_due = false;
+#endif
+            if (tsc() >= next_poll || ups_due)
             {
                 const uint64_t p0 = tsc();
                 want = fg_wanted();

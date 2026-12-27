@@ -273,15 +273,18 @@ enum
 #define MD_UPS_PICK (G6_FSR4_F4 ? (G6_HELIXSR_K_BYOF ? 7 : G6_HELIXSR_BYOF ? 5 : 4) : 2)
 /* the names shown (2026-12-05, the owner's): FSR4-SOLIZ is the student, FSR4 the teacher (2026-12-04: FSR4-SOLIZ
  * LITE / FSR 4.1.2; up to F4h they read FSR4 / FSR4 FULL). Display only: the switches (upscaler-fsr4,
- * upscaler-fsr4full), the status file's ups= values and the logs' chain names (S3_*, P5h_*) and wording are unchanged */
-static const char *const MD_UPS_NAMES[UPS_COUNT] = {"OFF", "GAME TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E",
+ * upscaler-fsr4full), the status file's ups= values and the logs' chain names (S3_*, P5h_*) and wording are unchanged.
+ * v1.4.3b: UPS_OFF reads ROCKSTAR NATIVE, not OFF - an upscaler runs there: the game renders 1440p with its own TAA and a
+ * 5-tap Catmull-Rom of its own takes that to 4K (docs/helixsr/final-scale.md). The switches, ups=off and the presets'
+ * upscaler=off stay */
+static const char *const MD_UPS_NAMES[UPS_COUNT] = {"ROCKSTAR NATIVE", "GAME TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E",
 #if G6_HELIXSR_K_BYOF
                                                     "HELIXSR K", "HELIXSR K HYBRID",
 #endif
                                                     "PSSR"};
 static const char *const MD_UPS_HELP[UPS_COUNT] = {
-    "The game’s upscaler as shipped, nothing changed in it.\nEach launch starts here unless Keep after restart is ON.",
-    "The game’s own TAA upscales from the render resolution\nbelow, until the game closes. OFF: native at once.",
+    "Rockstar’s own path, untouched: 1440p TAA, then its\n1.5x Catmull-Rom to 4K. The default at each launch.",
+    "The game’s own TAA upscales from the render resolution\nbelow. ROCKSTAR NATIVE: the shipped path, one reset.",
     "FSR4-SOLIZ (the small network) over GAME TAA, for\nthe size pairs it has. Any other: GAME TAA shows.",
     "FSR4 (the full network, FP16): more GPU time. Same\npairs as FSR4-SOLIZ. Any other: GAME TAA shows.",
     "DLSS Model E via HelixSR (BYOF). Loads user bundles\nfrom /data/helixsr/*.hxbin. Missing pair: GAME TAA.",
@@ -301,7 +304,9 @@ static const char *const MD_FIN_HELP[MD_FIN_LS1 + 1] = {
     "The most detail, from your ls1.pack: +42 MiB. GAME\nTAA shows for a moment while the chain reloads."};
 static const char *const MD_FIN_NOPACK_HELP = "LS1 is picked, but its pack is gone: EASU runs.\nPut ls1.pack back in /data/ps5-lsfg for LS1.";
 static const char *const MD_FIN_REFUSED_HELP = "LS1 could not start: EASU runs. Check ls1.pack and\nfree memory, then pick LS1 again.";
-static const char *const MD_FIN_IDLE_HELP = "The 1440P to 4K step of HELIXSR K HYBRID.\nPick K HYBRID above to use it.";
+/* any other upscaler: the row greyed, its pick kept for K HYBRID */
+static const char *const MD_FIN_OFF_NAME = "HYBRID K OFF";
+static const char *const MD_FIN_OFF_HELP = "Only for HELIXSR K HYBRID.\nPick HELIXSR K HYBRID above to change finish.";
 /* the row's press: picked LS1 with no pack reads EASU, so a press leaves from there. n: the values offered */
 static inline int md_fin_next(int cur, int d, int n)
 {
@@ -317,11 +322,42 @@ static const char *const MD_UPS_PRO_NEXT_HELP[2] = {
 /* the Render resolution row while a Pro runs PSSR */
 static const char *const MD_RENDER_PSSR_PRO_HELP =
     "PSSR 35% renders at its own 1344x756. Pick GAME TAA\nabove (next launch) to change the render resolution.";
-/* OFF picked while a lower render runs and the game's reset did not take the launch render back */
+/* ROCKSTAR NATIVE picked while a lower render runs and the game's reset did not take the launch render back */
 static const char *const MD_UPS_STUCK_HELP =
-    "OFF at the next launch: the render could not go back\nwhile the game runs. Restart the game to apply.";
+    "ROCKSTAR NATIVE at the next launch: the render could\nnot go back while the game runs. Restart to apply.";
 static const char *const MD_RENDER_OFF_HELP =
-    "Upscaler OFF: the game renders as it launched. Pick\nGAME TAA above to change the render resolution.";
+    "ROCKSTAR NATIVE renders at the launch size. Pick\nGAME TAA above to change the render resolution.";
+/* the live help of the Upscaler and Render rows (menu.inc menu_ups_helps puts it together from the sizes running now) */
+static const char *const MD_UPS_NATIVE_L1 = "Rockstar’s TAA and 4K scaler, nothing changed.";
+static const char *const MD_UPS_TAA_L1 = "The game’s own TAA upscales from the render below.";
+static const char *const MD_UPS_WAIT_L1 = "Applies at the game’s next reset, or a restart.";
+static const char *const MD_UPS_NATIVE_WAIT_L1 = "NATIVE applies at the game’s next reset, or a restart.";
+static const char *const MD_UPS_NATIVE_L2 = "Every launch starts here (native 1440p).";
+static const char *const MD_UPS_LIVE_L2 = "ROCKSTAR NATIVE: one short game reset.";
+static const char *const MD_UPS_SWITCHING = " Switching...";
+static const char *const MD_UPS_R1_HINT = " R1: compare.";
+/* "Now: ...": sz is render w, h and the upscaler's output w, h. The same size in and out, below 4K, is the game's plain
+ * TAA with its 4K step still to come; tail: MD_UPS_SWITCHING, MD_UPS_R1_HINT or "" */
+static inline void md_ups_now(char *b, size_t n, const uint32_t sz[4], bool native_aa, const char *tail)
+{
+    if (sz[0] != sz[2] || sz[1] != sz[3])
+        snprintf(b, n, "Now: %ux%u → %ux%u.%s", sz[0], sz[1], sz[2], sz[3], tail);
+    else if (native_aa)
+        snprintf(b, n, "Now: %ux%u, native AA.%s", sz[0], sz[1], tail);
+    else if (sz[3] < 2160u)
+        snprintf(b, n, "Now: %ux%u TAA, then the game’s 4K step.%s", sz[0], sz[1], tail);
+    else
+        snprintf(b, n, "Now: %ux%u, no upscaling.%s", sz[0], sz[1], tail);
+}
+/* R1 on the Upscaling page: GAME TAA at the picked model's own sizes, the pick unchanged. Never called native: the
+ * game's own path renders 1440p */
+static inline void md_compare_help(char *b, size_t n, const uint32_t sz[4])
+{
+    snprintf(b, n, "COMPARE: GAME TAA %ux%u → %ux%u\nR1: your pick again. Ends by itself after 60 s.", sz[0], sz[1],
+             sz[2], sz[3]);
+}
+static const char *const MD_COMPARE_REFUSED_HELP =
+    "R1 compares a running FSR4 or HELIXSR model with\nGAME TAA. None is ready now: pick one, let it load.";
 /* 0 main, 1 tuning, 2 game patches, 3 your XML patches, 4 upscaling; F4z2 part B: 5 Game graphics, 6 Shadows,
  * 7 Lighting, 8 Draw distance, 9 Effects and water (MD_GG, md_build_gg_pages); F4z3: 10 Textures, 11 Post and more
  * (the full list: reached only with /data/ps5-fg-patch-gamegfx-full); LOOK & WORLD: MD_LK (12); the Trainer: MD_TR (13)
@@ -527,8 +563,10 @@ static const char *const MD_COLOR_F4_OFF_HELP =
  * row's names and help (one generated frame a real frame; none in 40 -> 120: two do not fit beside FSR4) */
 /* F6g (owner 12-12): the row reads OFF / ON - its value keeps the layout (1 ON, 2 ON X3, 3 ON X4: the switches, the
  * help below; the Multiplier row raises it for FSR3, menu.inc) and every ON value shows what runs now: [f4fg_mult];
- * 5: MOTION / FSR3 refuse the render (above 1080P beside FSR4, mvfg.inc fg_render_size): no generated frames */
-static const char *const MD_F4FG_ON_NAMES[8] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED", "NOT ENOUGH MEMORY"};
+ * 5: MOTION / FSR3 refuse the render (above 1080P beside FSR4, mvfg.inc fg_render_size): no generated frames; 8: the
+ * same at a 1440P render while LSFG, which has no such limit, is there to pick */
+static const char *const MD_F4FG_ON_NAMES[9] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED",
+                                                   "NOT ENOUGH MEMORY", "NEEDS LSFG"};
 /* a press: OFF from any ON; from OFF, ON at the layout it had (last_on 1..3), else 1 */
 static inline int md_f4fg_press(int cur, int last_on)
 {
@@ -560,15 +598,16 @@ static const char *const MD_F4FG_HELP[2][2] = {
 static const char *const MD_F4FG_HELP[2][2] = {
     {"Frame generation beside upscaling (MOTION / FSR3 / LSFG).\nSwitch ON live (~178 MiB lazy pool, no reboot).",
      "Switching OFF live: drains in-flight frames and frees\n~178 MiB back to the kernel immediately."},
-    {"Arming Frame gen live (render <= 1080P required).\nAllocates ~178 MiB lazy pool with no reboot.",
+    {"Arming Frame gen live. MOTION / FSR3: 1080P or lower;\nLSFG: any render. ~178 MiB pool, no reboot.",
      "Frame gen ON live (Mode 30→60 or UNLOCK FG).\nSwitch OFF live anytime to reclaim ~178 MiB."}};
 #endif
-/* the row at SET RENDER 1080P (MD_F4FG_ON_NAMES[5]) - [0] the Render row can switch, [1] it is greyed (Upscaler OFF),
- * [2] no Render row this launch */
-static const char *const MD_F4FG_SIZE_HELP[3] = {
+/* the row at SET RENDER 1080P (MD_F4FG_ON_NAMES[5]) - [0] the Render row can switch, [1] it is greyed (ROCKSTAR
+ * NATIVE), [2] no Render row this launch; [3] NEEDS LSFG (MD_F4FG_ON_NAMES[8]) */
+static const char *const MD_F4FG_SIZE_HELP[4] = {
     "Set Render to 1080P or 720P for frame generation.\nOutput can stay at 4K.",
-    "Enable upscaling, then set Render to 1080P.\nOutput can stay at 4K.",
-    "Launch at PERF 1080P or PERF 720P for frame gen.\nOutput can stay at 4K."};
+    "Pick GAME TAA in Upscaler, then Render 1080P.\nOutput can stay at 4K.",
+    "Launch at PERF 1080P or PERF 720P for frame gen.\nOutput can stay at 4K.",
+    "MOTION / FSR3 cannot run at a 1440P render. LSFG can:\npick it in Generator, or GAME TAA with Render 1080P."};
 /* F4j: slot 1 (MODE_60_120) is UNLOCK FG 120HZ - no cap, 1 generated after each real frame, its phase following the
  * real frame rate (loop_label_inline.inc f4j_sample, mvfg.inc pc.t0) */
 static const char *const MD_MODE_FG_NAMES[7] = {"40 LOCK 120HZ", "UNLOCK FG 120HZ", "30→60", "UNLOCK 60HZ", "OFF (30)",
@@ -693,9 +732,9 @@ static const char *const MD_OUT_HELP[2][2] = {
     {"The game’s TAA upscales to 3840x2160 from 1080p or\n720p below. Applies at once. Costs GPU time.",
      "4K at the game’s next reset (a moment). The render\ngoes to 1080p. Costs GPU time."}};
 #endif
-/* the Output row greyed: Upscaler OFF */
+/* the Output row greyed: ROCKSTAR NATIVE */
 static const char *const MD_OUT_OFF_HELP =
-    "The game’s own 1440p, no upscaling.\nPick GAME TAA for 4K.";
+    "ROCKSTAR NATIVE outputs 1440p; the game scales it\nto 4K. Pick GAME TAA for a real 4K output.";
 /* ... the game did not launch at its own 1440p (a launch size set by hand), or its upscaler is not hooked */
 #if G6_FSR4_F4 /* F4j: the output is live at every launch profile, except with Frame gen asked at launch */
 static const char *const MD_OUT_NOLIVE_HELP =
@@ -735,20 +774,21 @@ struct md_state
     const char *preset_help, *save_help;
     int out_now; /* the output the game runs at (OUT_*), -1: not known */
     int render_top; /* the Render resolution row: its first value (MD_RENDER_VALS), the launch render; -1 no row */
-    bool render_off; /* the Render resolution row greyed: Upscaler OFF */
-    bool out_off;    /* the Output row greyed: Upscaler OFF, or no live output */
-    bool ups_stuck;  /* Upscaler OFF picked, but the hook stays in until the next launch (upscale_live.inc) */
+    bool render_off; /* the Render resolution row greyed: ROCKSTAR NATIVE */
+    bool out_off;    /* the Output row greyed: ROCKSTAR NATIVE, or no live output */
+    bool ups_stuck;  /* ROCKSTAR NATIVE picked, but the hook stays in until the next launch (upscale_live.inc) */
     bool ups_greyed; /* the Upscaler row can change nothing (no live upscaler, or another launch render) */
     bool pro;        /* a PS5 Pro: its Upscaler row is PSSR 35% / GAME TAA (next launch) while one of them runs */
     bool pro_taa;    /* this launch runs the Pro's TAA mode: live control of the game's TAA is on by itself */
     /* when set (menu.inc, with what runs now): the Upscaler and Render rows' help, the greyed Output row's help */
     const char *ups_help = nullptr, *render_help = nullptr, *out_off_help = nullptr;
+    const char *compare_help = nullptr; /* R1's comparison runs, or was refused: every Upscaling row's help says so */
     bool f4fg_now = false; /* F4i: MOTION runs beside FSR4 this session (menu.inc: g_f4fg_on) */
     bool f5_x3 = false;    /* F5: and on the x3 layout (menu.inc: g_f5_x3) - the Mode row's first slot is 40→120 */
     bool f5_x4 = false;    /* F5d: and on the x4 layout (menu.inc: g_f5_x4; f5_x3 is true with it) */
     bool f5_x4_short = false; /* F5d: ON X4 was there at this launch and did not fit (menu.inc: g_f5_x4_asked) */
     int f4fg_mult = 0; /* F6g: the frames on screen a real one makes now - 2, 3 or 4 (menu.inc, as the status line's
-                        * gens + 1); 0: no generated frames now */
+                        * gens + 1); 0: no generated frames now; 5..8: why not (MD_F4FG_ON_NAMES) */
     int out_yield = 0;       /* F4n: g_f4n_yield (0 none, 1 can give way to 4K, 2 stopping, 3 done, 4 waits: F4q) */
     int out_gate = 0;        /* F4q: g_f4q_gate (0 idle, 1 the render step, 2 waits for the kernel, 3 open) */
     bool out_step_fail = false; /* F4q: the render step did not come (Output went back to 1440P) */
@@ -883,8 +923,9 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
         {
             /* F6g: ON, ON X3 and ON X4 all read as what runs now (OFF stays OFF); 5: SET RENDER 1080P */
             for (int j = 1; j < it.nvals && j < MD_MAX_VALS; j++)
-                it.vals[j] = MD_F4FG_ON_NAMES[s.f4fg_mult >= 0 && s.f4fg_mult <= 7 ? s.f4fg_mult : 0];
+                it.vals[j] = MD_F4FG_ON_NAMES[s.f4fg_mult >= 0 && s.f4fg_mult <= 8 ? s.f4fg_mult : 0];
             it.help = s.f4fg_yield            ? MD_F4FG_YIELD_HELP
+                      : v >= 1 && s.f4fg_mult == 8 ? MD_F4FG_SIZE_HELP[3]
                       : v >= 1 && s.f4fg_mult >= 6 ? "Frame generation could not start.\nChange size or free memory to retry."
                       : v >= 1 && s.f4fg_mult == 5 ? MD_F4FG_SIZE_HELP[s.render_top < 0 ? 2 : s.render_off ? 1 : 0]
                       : v == 3    ? MD_F5_X4_HELP[s.f5_x4                ? 1 /* F5d: ON X4 runs */
@@ -1017,8 +1058,12 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             }
             else if (v == MD_FIN_LS1 && s.ls1_refused)
                 it.help = MD_FIN_REFUSED_HELP;
-            if (s.v[IT_UPSCALER] != UPS_HELIXSR_K_HYBRID && it.help != MD_FIN_NOPACK_HELP)
-                it.help = MD_FIN_IDLE_HELP;
+            if (s.v[IT_UPSCALER] != UPS_HELIXSR_K_HYBRID)
+            {
+                it.greyed = true, it.help = MD_FIN_OFF_HELP;
+                for (int j = 0; j <= MD_FIN_LS1; j++)
+                    it.vals[j] = MD_FIN_OFF_NAME;
+            }
         }
 #endif
         else if (id == IT_F4TAA)
@@ -1052,6 +1097,8 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
         }
         if (id == s.vp_note_item && s.vp_note_help) /* a VI-Patch pick went OFF with this row's change */
             it.help = s.vp_note_help;
+        if (page == 4 && s.compare_help) /* whichever row is selected: the picture is not the picked mode's */
+            it.help = s.compare_help;
         g_md_rows[page][i] = it;
         g_md_rowid[page][i] = id;
     }
@@ -3646,10 +3693,11 @@ static int mb_size(char *b, size_t n, unsigned w, unsigned h)
         return snprintf(b, n, "%up", h);
     return snprintf(b, n, "%ux%u", w, h);
 }
-/* fg_status.hpp format_ups: "FSR4-SOLIZ 1080p → 1440p", "TAA 1440p", "OFF", + " (APPLYING)" / " (NOT APPLIED)" */
+/* fg_status.hpp format_ups: "FSR4-SOLIZ 1080p → 1440p", "TAA 1440p", + " (APPLYING)" / " (NOT APPLIED)";
+ * ups=off reads NATIVE here (v1.4.3b): the game's own path */
 static bool mb_ups(char *b, size_t n, const md_stats_view &v)
 {
-    static const char *const names[] = {"OFF", "TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E", "HELIXSR K", "K HYBRID"};
+    static const char *const names[] = {"NATIVE", "TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E", "HELIXSR K", "K HYBRID"};
     b[0] = 0;
     const char *name = v.ups >= 0 && v.ups < MD_UPS_PICK ? names[v.ups] : nullptr;
     const bool have_in = v.rin_w && v.rin_h, have_out = v.rout_w && v.rout_h;
@@ -3658,7 +3706,7 @@ static bool mb_ups(char *b, size_t n, const md_stats_view &v)
     const char *ul = v.ul == 1 ? " (APPLYING)" : v.ul == 2 ? " (NOT APPLIED)" : "";
     if (v.ups == 0 && !have_in)
     {
-        snprintf(b, n, "OFF%s", ul);
+        snprintf(b, n, "%s%s", names[0], ul);
         return true;
     }
     size_t len = 0;

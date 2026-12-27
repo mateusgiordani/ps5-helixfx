@@ -244,6 +244,10 @@ static void ul_apply_after(uint64_t a, uint64_t b)
     __atomic_add_fetch(&g_ul_changes, 1u, __ATOMIC_RELEASE);
 }
 
+#if G6_FSR4_F4
+#include "ab_compare.h" /* fsr4/ab_compare.h: ab_one_reset_wait */
+static ab_one_reset g_ul_one_reset = {}; /* the worker: a render-only mode held back for Output 4K (ul_switch_mode) */
+#endif
 /* the wanted mode from the switches (the worker's switch cache) */
 #if G6_FSR4_F4
 static bool f4_reset_warming();
@@ -267,7 +271,20 @@ static uint32_t ul_switch_mode(void)
      * so the game's TAA has an upscale step (called only while the hook is in; OFF forces UL_KEEP in ul_poll) */
     const bool up1440 = g_ul_out_ok && !out4k && g_ul_boot_s94 != UL_POST_1440;
     if (r != UL_KEEP && UL_RENDER_BITS[r] == g_ul_boot_s90) r = UL_KEEP;
-    return r | (out4k ? UL_OUT4K : 0u) | (up1440 ? UL_OUT1440 : 0u);
+    const uint32_t m = r | (out4k ? UL_OUT4K : 0u) | (up1440 ? UL_OUT1440 : 0u);
+#if G6_FSR4_F4
+    /* v1.4.3b: from the game's 1440p to a lower render at 4K (ROCKSTAR NATIVE -> K HYBRID, or kept after a restart) the
+     * render went in at once and 4K a second later, through the gate: two resets. The render now waits for the gate, 2 s
+     * at the most, so both go in one. The gate's own ways (STEP1: a render step first; WAITK: the kernel is short) end
+     * the wait at once; an open gate that still has a chain or a store to drain is part of it */
+    const int gate = __atomic_load_n(&g_f4q_gate, __ATOMIC_ACQUIRE);
+    const bool coming4k = !out4k && __atomic_load_n(&g_ul_out_can, __ATOMIC_ACQUIRE) && sw_on(UL_FLAG_OUT4K) &&
+                          step_r < 0 && (gate == F4Q_G_IDLE || gate == F4Q_G_OPEN);
+    const uint32_t made = __atomic_load_n(&g_ul_applied, __ATOMIC_ACQUIRE);
+    if (ab_one_reset_wait(g_ul_one_reset, coming4k && m != made, tsc(), NS_TO_TSC(AB_ONE_RESET_NS)))
+        return made;
+#endif
+    return m;
 }
 
 /* slot 10 <- ptr, over the pointer expected there (the RELRO page lifted for the store); false: not written */
@@ -449,12 +466,16 @@ static void ul_install(void)
 /* for the menu (any thread): 0 the images are made with the wanted mode (or the hook is out), 1 a mode waits for the
  * game's reset (switching), 2 the resets did not take it (given up; OFF: the hook stays in until a later reset of the
  * game's own or the next launch) */
+static bool ul_reset_open(void) { return __atomic_load_n(&g_ul_req_open, __ATOMIC_ACQUIRE); }
+
 static int ul_menu_state(void)
 {
     if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE) || !__atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE))
         return 0;
     if (__atomic_load_n(&g_ul_stuck, __ATOMIC_ACQUIRE))
         return 2;
+    if (ul_reset_open())
+        return 1;
     if (__atomic_load_n(&g_ul_mode, __ATOMIC_ACQUIRE) == g_ul_applied)
         return 0;
     return g_ul_tries > UL_MAX_TRIES + UL_SLOW_TRIES ? 2 : 1;
@@ -482,7 +503,7 @@ static bool ul_request_reset(const char *why, bool say)
         return false; /* the L3+R3 effect's own memory: the game's goes back at a frame's end first (below) */
     g_ul_req_tsc = tsc();
     g_ul_req_s10 = __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_ACQUIRE); /* the calls inside it: from here */
-    g_ul_req_open = true;
+    __atomic_store_n(&g_ul_req_open, true, __ATOMIC_RELEASE);
     g_ul_resets_req++;
     *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING = 1; /* what the game's 0x852f9a0 does */
     flog(UL_LOG, "upscale: game reset requested #%llu (%s; wanted %s, images made with %s; slot-10 calls so far %llu, "
@@ -1366,6 +1387,10 @@ static void ul_poll(void)
         return;
     }
     const uint32_t m = g_ul_removing || g_ul_stuck ? (uint32_t)UL_KEEP : ul_switch_mode();
+#if G6_FSR4_F4
+    if (g_ul_removing || g_ul_stuck)
+        g_ul_one_reset.run = false; /* ROCKSTAR NATIVE picked: nothing is held */
+#endif
     bool warming = false;
 #if G6_FSR4_F4
     g_f4_reset_pending = g_ul_removing || (g_ul_stuck && !taa && g_ul_applied == UL_KEEP) ||
@@ -1385,7 +1410,7 @@ static void ul_poll(void)
     if (g_ul_req_open && *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 &&
         *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0)
     {
-        g_ul_req_open = false;
+        __atomic_store_n(&g_ul_req_open, false, __ATOMIC_RELEASE);
         __atomic_add_fetch(&g_ul_resets_done, 1u, __ATOMIC_RELEASE); /* mvfg_poll looks for the UI layer again */
         flog(UL_LOG, "upscale: the game's reset ran within %.0f ms of the request; slot-10 calls inside resets %llu -> "
                      "%llu (all calls incl. size queries %llu); images now made with %s (latches %llu)%s\n",

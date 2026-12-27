@@ -73,6 +73,7 @@ static void hxk_finish_poll(void)
         return;
     __atomic_store_n(&hxk_finish, f, __ATOMIC_RELEASE);
     F4L("K Hybrid finish: %s picked\n", HXK_FIN_NAMES[f]);
+    flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4: K Hybrid finish: %s picked\n", HXK_FIN_NAMES[f]);
 }
 /* for the menu (menu.inc): 0 no pack, 1 the pack is there, 2 and LS1 was picked and applied, but EASU runs in its place */
 static int hxk_ls1_menu(void)

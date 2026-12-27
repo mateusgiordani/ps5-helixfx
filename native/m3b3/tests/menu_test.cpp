@@ -1310,10 +1310,11 @@ static void test_f6f_mult(void)
  * now (ON X2 / X3 / X4, or ON with no generated frames now); a press turns it OFF, or ON at the layout it had */
 static void test_f6g_frame_gen(void)
 {
-    static const char *const WANT[8] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED", "NOT ENOUGH MEMORY"};
+    static const char *const WANT[9] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED",
+                                       "NOT ENOUGH MEMORY", "NEEDS LSFG"};
     // The selected pill includes 106 px for the knob and padding.
     const float wm = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Frame gen", 0.f);
-    for (int k = 0; k < 8; k++)
+    for (int k = 0; k < 9; k++)
         CHECK(MD_F4FG_ON_NAMES[k] && strcmp(MD_F4FG_ON_NAMES[k], WANT[k]) == 0 &&
                   md_text_w(MF_PILL, MD_F4FG_ON_NAMES[k], 2.f) < wm,
               "Frame gen's live name %d: \"%s\"", k, MD_F4FG_ON_NAMES[k]);
@@ -1346,13 +1347,20 @@ static void test_f6g_frame_gen(void)
 #endif
     /* fgsize (FW 10.01 report, 12-17): MOTION / FSR3 refuse a render above 1080P (menu.inc menu_f4fg_mult 5) - every ON
      * value reads SET RENDER 1080P and its help says what to change: [0] the Render row, [1] the Upscaler first (Render
-     * greyed), [2] the Launch resolution (no Render row). OFF (picked for the next launch) keeps its own help */
+     * greyed), [2] the Launch resolution (no Render row). OFF (picked for the next launch) keeps its own help.
+     * v1.4.3b: 8, NEEDS LSFG (a 1440p render, LSFG there to pick) - one help whatever the Render row is */
+    for (const char *h : MD_F4FG_SIZE_HELP)
+        check_help(h, "Frame gen, the render too large");
+    for (const auto &on : MD_F4FG_HELP)
+        for (const char *h : on)
+            check_help(h, "Frame gen");
     int size_seen = 0;
+    for (int mult : {5, 8})
     for (int rs = 0; rs < 3; rs++)
         for (int v = 0; v < 4; v++)
         {
             md_state s = f5d_state(true, false, false, v, MODE_60_120);
-            s.f4fg_mult = 5;
+            s.f4fg_mult = mult;
             s.render_top = rs == 2 ? -1 : 0;
             s.render_off = rs == 1;
             md_build_pages(s);
@@ -1360,14 +1368,14 @@ static void test_f6g_frame_gen(void)
             if (!f)
                 continue;
             size_seen++;
-            const char *want = v == 0 ? "OFF" : WANT[5];
+            const char *want = v == 0 ? "OFF" : WANT[mult];
             CHECK(f->vals[v] && strcmp(f->vals[v], want) == 0, "render above 1080P, Render state %d, value %d: \"%s\"", rs,
                   v, f->vals[v] ? f->vals[v] : "(null)");
-            CHECK(f->help == (v == 0 ? MD_F4FG_HELP[0][1] : MD_F4FG_SIZE_HELP[rs]),
+            CHECK(f->help == (v == 0 ? MD_F4FG_HELP[0][1] : MD_F4FG_SIZE_HELP[mult == 8 ? 3 : rs]),
                   "render above 1080P, Render state %d, value %d: the help", rs, v);
         }
 #if G6_FSR4_F4
-    CHECK(size_seen == 12, "the Frame gen row at NEEDS 1080P (%d)", size_seen);
+    CHECK(size_seen == 24, "the Frame gen row at NEEDS 1080P (%d)", size_seen);
 #else
     CHECK(size_seen == 0, "no Frame gen row outside FSR4 builds (%d)", size_seen);
 #endif
@@ -3159,6 +3167,72 @@ static int dump_main(const char *path)
     return 0;
 }
 
+/* v1.4.3b: the Upscaler's names and every help around them, in every build; the compare help; no row called OFF */
+static void test_native_names(void)
+{
+    CHECK(UPS_OFF == 0 && !strcmp(MD_UPS_NAMES[UPS_OFF], "ROCKSTAR NATIVE"), "the first upscaler's name");
+    const float room = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Upscaler", 0.f);
+    for (int i = 0; i < UPS_COUNT; i++)
+    {
+        CHECK(md_text_w(MF_PILL, MD_UPS_NAMES[i], 2.f) < room, "Upscaler pill %s", MD_UPS_NAMES[i]);
+        check_help(MD_UPS_HELP[i], MD_UPS_NAMES[i]);
+    }
+    for (const char *h : {MD_UPS_STUCK_HELP, MD_RENDER_OFF_HELP, MD_OUT_OFF_HELP, MD_COMPARE_REFUSED_HELP})
+        check_help(h, "ROCKSTAR NATIVE");
+    static const uint32_t SZ[][4] = {{2560, 1440, 2560, 1440}, {1920, 1080, 1920, 1080}, {3840, 2160, 3840, 2160},
+                                     {2560, 1440, 3840, 2160}, {1920, 1080, 3840, 2160}, {1280, 720, 3840, 2160},
+                                     {1920, 1080, 2560, 1440}, {1280, 720, 2560, 1440}, {2240, 1260, 2560, 1440}};
+    const char *const l1s[] = {MD_UPS_NATIVE_L1, MD_UPS_TAA_L1, MD_UPS_WAIT_L1, MD_UPS_NATIVE_WAIT_L1};
+    char now[96], h[200];
+    for (const char *l1 : l1s)
+    {
+        for (const char *l2 : {MD_UPS_NATIVE_L2, MD_UPS_LIVE_L2})
+            snprintf(h, sizeof(h), "%s\n%s", l1, l2), check_help(h, "Upscaler, sizes unknown");
+        for (const auto &sz : SZ)
+            for (int naa = 0; naa < 2; naa++)
+                for (const char *tail : {"", MD_UPS_SWITCHING, MD_UPS_R1_HINT})
+                {
+                    md_ups_now(now, sizeof(now), sz, naa != 0, tail);
+                    const size_t n = strlen(now), t = strlen(tail);
+                    CHECK(n + 1 < sizeof(now) && n > t && !strcmp(now + n - t, tail), "whole: \"%s\"", now);
+                    snprintf(h, sizeof(h), "%s\n%s", l1, now);
+                    check_help(h, "Upscaler, live");
+                }
+    }
+    md_ups_now(now, sizeof(now), SZ[0], false, "");
+    CHECK(!strcmp(now, "Now: 2560x1440 TAA, then the game’s 4K step."), "the game's own path: \"%s\"", now);
+    for (const auto &sz : SZ)
+    {
+        md_compare_help(h, sizeof(h), sz);
+        check_help(h, "compare");
+        CHECK(!strncmp(h, "COMPARE: GAME TAA ", 18) && !strcasestr(h, "native"), "compare is GAME TAA: \"%s\"", h);
+    }
+    /* a comparison, or its refusal, is said on every row of the Upscaling page and nowhere else */
+    md_state s = f5d_state(true, false, false, 1, MODE_60_120);
+    s.render_top = 0;
+    s.compare_help = MD_COMPARE_REFUSED_HELP;
+    md_build_pages(s);
+    CHECK(g_md_rcount[4] > 0, "Upscaling has rows");
+    for (int p = 0; p < 5; p++)
+        for (int i = 0; i < g_md_rcount[p]; i++)
+            CHECK((g_md_rows[p][i].help == MD_COMPARE_REFUSED_HELP) == (p == 4), "page %d row %d: compare help", p, i);
+    /* the Hybrid finish row, its texts and its gate are in K HYBRID's build only: nothing of it in the others */
+#if G6_HELIXSR_K_BYOF
+    CHECK(!strcmp(MD_FIN_OFF_NAME, "HYBRID K OFF"), "the gate's name");
+    CHECK(md_text_w(MF_PILL, MD_FIN_OFF_NAME, 2.f) < 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Hybrid finish", 0.f),
+          "the gate's pill");
+    check_help(MD_FIN_OFF_HELP, "Hybrid finish, another upscaler");
+#else
+    for (int ups = 0; ups < UPS_COUNT; ups++)
+    {
+        s.v[IT_UPSCALER] = ups;
+        md_build_pages(s);
+        for (int i = 0; i < g_md_rcount[4]; i++)
+            CHECK(!g_md_rows[4][i].label || strcmp(g_md_rows[4][i].label, "Hybrid finish"), "no finish row in this build");
+    }
+#endif
+}
+
 #if G6_HELIXSR_K_BYOF
 /* the Hybrid finish row: there with K HYBRID's pack only, right under the Upscaler; what it offers with and without
  * ls1.pack; every help; the press; and the pages untouched without the pack */
@@ -3194,7 +3268,7 @@ static void test_hybrid_finish(md_state s)
     const float room = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Hybrid finish", 0.f);
     const char *seen[8];
     int nseen = 0;
-    for (int ups : {(int)UPS_HELIXSR_K_HYBRID, (int)UPS_HELIXSR_K, (int)UPS_OFF})
+    for (int ups = UPS_OFF; ups < UPS_COUNT; ups++)
         for (int pack = 0; pack < 2; pack++)
             for (int refused = 0; refused <= pack; refused++)
                 for (int v = 0; v < 5; v++)
@@ -3204,8 +3278,14 @@ static void test_hybrid_finish(md_state s)
                     md_build_pages(s);
                     const int r = md_row_of(4, IT_HXK_FINISH);
                     const md_item &it = g_md_rows[4][r];
-                    CHECK(it.nvals == 4 + pack && !it.greyed, "values offered");
-                    CHECK(!strcmp(it.vals[v], v == 4 && !pack ? "EASU" : names[v]), "finish %d shown", v);
+                    const bool on = ups == UPS_HELIXSR_K_HYBRID;
+                    CHECK(it.nvals == 4 + pack, "values offered");
+                    CHECK(it.greyed == !on, "upscaler %d: open with K HYBRID only", ups);
+                    CHECK(!strcmp(it.vals[v], !on ? "HYBRID K OFF" : v == 4 && !pack ? "EASU" : names[v]),
+                          "finish %d shown", v);
+                    CHECK(on == (it.help != MD_FIN_OFF_HELP), "upscaler %d: the gate's help", ups);
+                    CHECK(s.v[IT_HXK_FINISH] == v, "the pick is kept");
+                    CHECK(!strcmp(MD_IT[IT_HXK_FINISH].vals[v], names[v]), "the table is not changed");
                     for (int i = 0; i < 5; i++)
                         CHECK(md_text_w(MF_PILL, it.vals[i], 2.f) < room, "pill %s", it.vals[i]);
                     check_help(it.help, "Hybrid finish");
@@ -3255,6 +3335,7 @@ int main(int argc, char **argv)
 #endif
     if (argc == 3 && strcmp(argv[1], "--dump") == 0)
         return dump_main(argv[2]);
+    test_native_names();
 #if G6_FSR4_F4 && G6_HELIXSR_BYOF_ONLY
     for (int fg = 0; fg < 2; ++fg)
     {
