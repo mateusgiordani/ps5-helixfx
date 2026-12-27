@@ -5,6 +5,14 @@
 #pragma once
 #include "helixsr_k_byof.inc"
 #include "hxk_par_copy_spv.h"
+#include "hxk_easu_spv.h"
+
+#define HXK_NATIVE_4K_FLAG "/data/ps5-fg-hxk-native-4k"
+#define HXK_HYBRID_FLAG "/data/ps5-fg-upscaler-helixsr-k-hybrid"
+static constexpr int HXK_PIPE_EASU = 34;
+static constexpr uint32_t HXK_MID_BYTES = 2560u * 1440u * 8u;
+static bool hxk_native_4k;
+static uint32_t hxk_hybrid_bytes;
 
 #define HXK_BYOF_FLAG "/data/ps5-fg-upscaler-helixsr-k"
 static constexpr int HXK_BYOF_PAIRS = 6;
@@ -34,6 +42,15 @@ static HxkByofPair g_hxk_pairs[HXK_BYOF_PAIRS] = {
 
 #define HXK_RG16_FLAG "/data/ps5-fg-hxk-rg16f"
 static bool hxk_rg16, hxk_requested_rg16;
+/* Diagnostic: images 82..86 (4K and 8K histories, feature image) as 64 KiB tiles, for an A/B/A against rows. ps5vk
+ * tiles an image only when it may be a colour attachment. The exposure pair and Hybrid's middle image stay linear. */
+#define HXK_TILED_FLAG "/data/ps5-fg-hxk-tiled"
+static bool hxk_tiled, hxk_requested_tiled;
+/* Upscaler modes 4 (K) and 5 (Hybrid): a chain built for another image layout must be drained and rebuilt. */
+static bool hxk_format_changed(int mode)
+{
+    return (mode == 4 && hxk_requested_rg16 != hxk_rg16) || (mode >= 4 && hxk_requested_tiled != hxk_tiled);
+}
 static unsigned hxk_present_mask = 0;
 
 struct HxkBinding
@@ -64,7 +81,14 @@ static struct
     VmaAllocation img_a[7];
     VkImageView views[7];
     VkSampler point, linear;
-    /* Descriptor sets (total = 75, fits well inside f4_dpool_make maxSets=256) */
+    bool hybrid;
+    bool tiled; /* images 82..86 as they were created */
+    VkImage mid;
+    VmaAllocation mid_a;
+    VkImageView mid_view;
+    VkDescriptorSet easu;
+    /* Descriptor sets (total = 75, fits well inside f4_dpool_make maxSets=256). Storage buffers at the most:
+     * exposure 5, input 32, network 27 x 3 (bindings 12, 13, 14), output 4, parameter copy 16 */
     VkDescriptorSet set_expo[3];         /* stages 0, 1, 2 */
     VkDescriptorSet set_keep;            /* stage 4 */
     VkDescriptorSet set_input[F4_RING][4]; /* stage 3: [slot][(odd<<1)|reset] */
@@ -220,6 +244,7 @@ static bool hxk_f4_bundle_path(char *out, size_t n, uint32_t lw, uint32_t lh, ui
 
 static void hxk_f4_probe(uint32_t max_extent_2d)
 {
+    hxk_hybrid_bytes = 0;
     unsigned mask = 0;
     for (int i = 0; i < HXK_BYOF_PAIRS; i++)
     {
@@ -227,6 +252,7 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
         P.present = false;
         P.wave32 = false;
         P.vram_bytes = 0;
+        if (P.oh == 2160 && !hxk_native_4k) continue;
         char path[192];
         int fd = -1;
         bool w32 = true;
@@ -259,18 +285,26 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
                 path, max_extent_2d, hdr.layout.w84);
             continue;
         }
-        const uint64_t min_vram = hxk::f4_bytes(hdr.layout, hxk_rg16);
+        const uint64_t min_vram = hxk::f4_bytes(hdr, hxk_rg16, hxk_tiled);
+        if (i == 0)
+            hxk_hybrid_bytes = (uint32_t)hxk::f4_bytes(hdr, false, hxk_tiled) + HXK_MID_BYTES;
         P.present = true;
         P.wave32 = w32;
         P.vram_bytes = (uint32_t)min_vram;
         mask |= 1u << i;
-        F4L("HelixSR K BYOF: found %s (%s%s, 33+1 pipelines, min %.2f MiB VRAM, maxImageDimension2D=%u, %.2f MiB file)\n",
+        F4L("HelixSR K BYOF: found %s (%s%s%s, 33+1 pipelines, min %.2f MiB VRAM, maxImageDimension2D=%u, %.2f MiB file)\n",
             path, w32 ? "Wave32" : "base", (hdr.flags & HXK_NT) ? "+NT" : "",
+            (hdr.flags & HXK_FLAG_RO_WEIGHTS) ? "+RO weights" : "",
             (double)min_vram / 1048576.0, max_extent_2d, (double)st.st_size / 1048576.0);
     }
     __atomic_store_n(&hxk_present_mask, mask, __ATOMIC_RELEASE);
     if (!mask)
         F4L("HelixSR K BYOF: no model-k-*.hxbin ready in %s (maxImageDimension2D=%u)\n", HX_BYOF_DIR, max_extent_2d);
+}
+
+static bool hxk_hybrid_present(void)
+{
+    return (__atomic_load_n(&hxk_present_mask, __ATOMIC_ACQUIRE) & 1u) != 0;
 }
 
 static bool hxk_f4_any_present(void)
@@ -302,6 +336,8 @@ static void hxk_f4_free_file(void)
 static void hxk_f4_release(void)
 {
     hxk_f4_free_file();
+    if (hxk_live.mid_view) vkDestroyImageView(g_f4.dev, hxk_live.mid_view, nullptr);
+    if (hxk_live.mid) vmaDestroyImage(g_f4.va, hxk_live.mid, hxk_live.mid_a);
     for (unsigned i = 0; i < 7; i++)
     {
         if (hxk_live.views[i])
@@ -326,8 +362,9 @@ static void hxk_f4_release(void)
 
 /* Step 0: verify HXPS5K01 header, full-file FNV-1a stream checkpoints, and part 0 (constants + 28x8 spans).
  * Part 1 (3.45 MiB arena weights) is NOT read until step 34, keeping host heap <= 149 KiB during all 33 compiles. */
-static bool hxk_f4_load_header(int pair_idx)
+static bool hxk_f4_load_header(int pair_idx, bool hybrid)
 {
+    hxk_live.hybrid = hybrid;
     hxk_f4_free_file();
     hxk_live.model.ready = false;
     hxk_live.last_err[0] = 0;
@@ -357,7 +394,7 @@ static bool hxk_f4_load_header(int pair_idx)
         return refuse("unexpected Model K dimensions");
     if (bool(h.flags & HXK_WAVE32) != P.wave32)
         return refuse("wave profile changed");
-    const uint64_t min_vram = hxk::f4_bytes(h.layout, hxk_rg16);
+    const uint64_t min_vram = hxk::f4_bytes(h, !hybrid && hxk_rg16, hxk_tiled) + (hybrid ? HXK_MID_BYTES : 0u);
     if (!g_f4.pool || g_f4.pool_bytes < min_vram)
     {
         F4L("HelixSR K BYOF: VRAM reservation too small (need >= %.2f MiB, pool %.1f MiB)\n",
@@ -375,8 +412,9 @@ static bool hxk_f4_load_header(int pair_idx)
         return refuse("invalid arena spans");
     memcpy(hxk_live.model.constants, d0, sizeof(hxk_live.model.constants));
     hxk_live.wave32 = P.wave32;
-    F4L("HelixSR K BYOF: verified header & spans %s (%s%s, arena %.2f MiB, min VRAM %.2f MiB / %.1f MiB pool)\n",
+    F4L("HelixSR K BYOF: verified header & spans %s (%s%s%s, arena %.2f MiB, min VRAM %.2f MiB / %.1f MiB pool)\n",
         path, P.wave32 ? "Wave32" : "base", (h.flags & HXK_NT) ? "+NT" : "",
+        (h.flags & HXK_FLAG_RO_WEIGHTS) ? "+RO weights" : "",
         (double)h.layout.win[3] / 1048576.0, (double)min_vram / 1048576.0, (double)g_f4.pool_bytes / 1048576.0);
     return true;
 }
@@ -398,7 +436,7 @@ static bool hxk_f4_compile_one(int k, const char *name, const uint32_t *spv, uin
     VkResult r = vkCreateDescriptorSetLayout(g_f4.dev, &lci, nullptr, &g_f4.dsl[k]);
     if (r == VK_SUCCESS)
     {
-        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 96};
+        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, k == HXK_PIPE_EASU ? 24u : 96u};
         VkPipelineLayoutCreateInfo pci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pci.setLayoutCount = 1;
         pci.pSetLayouts = &g_f4.dsl[k];
@@ -459,6 +497,25 @@ static bool hxk_f4_compile_one(int k, const char *name, const uint32_t *spv, uin
 static bool hxk_f4_compile_stage(int k)
 {
     char label[24];
+    if (k == HXK_PIPE_EASU && hxk_live.hybrid)
+    {
+        HxkStageMeta meta = {};
+        meta.nb = 2;
+        meta.b[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        meta.b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+        meta.has_push = true;
+        const uint32_t words = g_hxk_easu_spv_words[0];
+        uint32_t *code = (uint32_t *)malloc(words * 4u);
+        if (!code) return false;
+        bool ok = spv_inflate::unpack(g_hxk_easu_spv_packed[0], (uint8_t *)code, words * 4u);
+        if (ok)
+        {
+            if (hxk_live.wave32) code[2] = 0x4832u;
+            ok = hxk_f4_compile_one(k, "easu_4k_fp32", code, words, meta);
+        }
+        free(code);
+        return ok;
+    }
     if (k == HXK_PIPE_PAR)
     {
         HxkStageMeta pm = {};
@@ -510,7 +567,7 @@ static bool hxk_f4_resources(void)
         return false;
     const HxkHeader &h = hxk_live.model.h;
     const HxkLayout &l = h.layout;
-    const uint64_t min_need = hxk::f4_bytes(l, hxk_rg16);
+    const uint64_t min_need = hxk::f4_bytes(h, !hxk_live.hybrid && hxk_rg16, hxk_tiled) + (hxk_live.hybrid ? HXK_MID_BYTES : 0u);
     if (!g_f4.pool || g_f4.pool_bytes < min_need)
     {
         F4L("HelixSR K BYOF OOM guard: need >= %.2f MiB, pool %.1f MiB\n",
@@ -518,6 +575,7 @@ static bool hxk_f4_resources(void)
         return false;
     }
     const uint64_t bytes_before = g_f4.bytes;
+    const uint32_t expo_bytes = hxk_expo_bytes(&h);
 
     /* Samplers: point (nearest) and linear, clamp-to-edge. */
     VkSamplerCreateInfo sc = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -536,17 +594,17 @@ static bool hxk_f4_resources(void)
     void *arena_ptr = nullptr, *sums_ptr = nullptr, *red_ptr = nullptr, *cubo_ptr = nullptr;
     if (!f4_buffer((uint32_t)l.win[3], VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &hxk_live.arena, &hxk_live.arena_a,
                    &arena_ptr, "HXK arena", true) ||
-        !f4_buffer(8294400u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &hxk_live.sums, &hxk_live.sums_a,
+        !f4_buffer(expo_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &hxk_live.sums, &hxk_live.sums_a,
                    &sums_ptr, "HXK expo sums", true) ||
-        !f4_buffer(8294400u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &hxk_live.reduced, &hxk_live.reduced_a,
+        !f4_buffer(expo_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &hxk_live.reduced, &hxk_live.reduced_a,
                    &red_ptr, "HXK expo reduced", true) ||
         !f4_buffer(2048u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &hxk_live.const_ubo, &hxk_live.const_ubo_a,
                    &cubo_ptr, "HXK const UBO", true))
         return false;
 
     memset(arena_ptr, 0, (size_t)l.win[3]);
-    memset(sums_ptr, 0, 8294400u);
-    memset(red_ptr, 0, 8294400u);
+    memset(sums_ptr, 0, expo_bytes);
+    memset(red_ptr, 0, expo_bytes);
     memset(cubo_ptr, 0, 2048u);
     /* Constant auxiliary UBOs 0, 1, 2, 4 (288 B each, aligned to 512 B). */
     memcpy((uint8_t *)cubo_ptr + 0,    hxk_live.model.constants + 0 * 288, 288);
@@ -600,8 +658,8 @@ static bool hxk_f4_resources(void)
         return false;
     }
     ps5vk_flush_cpu_cache(arena_ptr, (size_t)l.win[3]);
-    ps5vk_flush_cpu_cache(sums_ptr, 8294400u);
-    ps5vk_flush_cpu_cache(red_ptr, 8294400u);
+    ps5vk_flush_cpu_cache(sums_ptr, expo_bytes);
+    ps5vk_flush_cpu_cache(red_ptr, expo_bytes);
     hxk_f4_free_file(); /* release the 3.45 MiB stream buffer right away */
 
     /* 7 internal images (roles 80..86), strictly inside the session reservation. */
@@ -609,25 +667,41 @@ static bool hxk_f4_resources(void)
         "HXK expo curr", "HXK expo prev", "HXK hist A", "HXK hist B",
         "HXK dbl A",     "HXK dbl B",     "HXK feat"
     };
+    unsigned tiles = 0;
     for (unsigned i = 0; i < 7; i++)
     {
         const uint32_t w = i < 2 ? 1u : i < 4 ? l.ow : i < 6 ? l.w84 : l.w86;
         const uint32_t hh = i < 2 ? 1u : i < 4 ? l.oh : i < 6 ? l.h84 : l.h86;
         const VkFormat fmt = i < 2 ? VK_FORMAT_R16G16_SFLOAT :
-            i == 4 || i == 5 ? (hxk_rg16 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16_SFLOAT) :
+            i == 4 || i == 5 ? (!hxk_live.hybrid && hxk_rg16 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16_SFLOAT) :
             VK_FORMAT_R16G16B16A16_SFLOAT;
         if (!f4_image(w, hh, fmt, true, true, &hxk_live.images[i], &hxk_live.img_a[i], &hxk_live.views[i],
-                      img_names[i], VK_NULL_HANDLE, true))
+                      img_names[i], VK_NULL_HANDLE, true, true,
+                      hxk_tiled && i >= 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0))
             return false;
         void *ptr = nullptr;
         if (vmaMapMemory(g_f4.va, hxk_live.img_a[i], &ptr) != VK_SUCCESS)
             return false;
         VkMemoryRequirements req = {};
         vkGetImageMemoryRequirements(g_f4.dev, hxk_live.images[i], &req);
-        memset(ptr, 0, (size_t)req.size);
+        tiles += req.alignment >= (2u << 20); /* ps5vk: 2 MiB for tiles, 256 bytes for rows */
+        memset(ptr, 0, (size_t)req.size); /* zero is zero in either layout */
         ps5vk_flush_cpu_cache(ptr, (size_t)req.size);
         vmaUnmapMemory(g_f4.va, hxk_live.img_a[i]);
     }
+
+    hxk_live.tiled = tiles == 5;
+    F4L("K images 82-86: %s (%u of 5 tiled, " HXK_TILED_FLAG " %s)\n",
+        tiles == 0 ? "linear" : tiles == 5 ? "tiled 64KB_R_X" : "MIXED", tiles, hxk_tiled ? "on" : "off");
+    if (tiles != (hxk_tiled ? 5u : 0u))
+    {
+        snprintf(hxk_live.last_err, sizeof(hxk_live.last_err), "unexpected K image layout");
+        return false;
+    }
+
+    if (hxk_live.hybrid && !f4_image(2560, 1440, VK_FORMAT_R16G16B16A16_SFLOAT, true, true,
+            &hxk_live.mid, &hxk_live.mid_a, &hxk_live.mid_view, "HXK 1440p", VK_NULL_HANDLE, true))
+        return false;
 
     /* Per-ring-slot UBO + parameter buffer (4096 B: [0..287] ubo[3], [512..3839] par 3328 B). */
     for (uint32_t i = 0; i < F4_RING; i++)
@@ -685,9 +759,10 @@ static void hxk_f4_wbuf(VkDescriptorSet set, uint32_t binding, VkDescriptorType 
     vkUpdateDescriptorSets(g_f4.dev, 1, &w, 0, nullptr);
 }
 
-static void hxk_f4_wimg(VkDescriptorSet set, uint32_t binding, VkDescriptorType type, VkImageView view)
+static void hxk_f4_wimg(VkDescriptorSet set, uint32_t binding, VkDescriptorType type, VkImageView view,
+                        VkSampler sampler = VK_NULL_HANDLE)
 {
-    VkDescriptorImageInfo ii = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo ii = {sampler, view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = set;
     w.dstBinding = binding;
@@ -713,6 +788,7 @@ static void hxk_f4_wsamp(VkDescriptorSet set, uint32_t binding, uint32_t elem, V
 static bool hxk_f4_descriptors(void)
 {
     const HxkLayout &l = hxk_live.model.h.layout;
+    const uint32_t expo_bytes = hxk_expo_bytes(&hxk_live.model.h);
     auto bind_dummy_122 = [](int st, VkDescriptorSet set) {
         for (uint32_t i = 0; i < hxk_live.meta[st].nb; i++)
             if (hxk_live.meta[st].b[i].binding == 122u)
@@ -725,16 +801,16 @@ static bool hxk_f4_descriptors(void)
             return false;
     hxk_f4_wbuf(hxk_live.set_expo[0], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, hxk_live.const_ubo, 0, 288);
     hxk_f4_wimg(hxk_live.set_expo[0], 32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, hxk_f4_view(1));
-    hxk_f4_wbuf(hxk_live.set_expo[0], 64, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.sums, 0, 8294400);
+    hxk_f4_wbuf(hxk_live.set_expo[0], 64, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.sums, 0, expo_bytes);
     bind_dummy_122(0, hxk_live.set_expo[0]);
 
     hxk_f4_wbuf(hxk_live.set_expo[1], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, hxk_live.const_ubo, 512, 288);
-    hxk_f4_wbuf(hxk_live.set_expo[1], 32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.sums, 0, 8294400);
-    hxk_f4_wbuf(hxk_live.set_expo[1], 64, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.reduced, 0, 8294400);
+    hxk_f4_wbuf(hxk_live.set_expo[1], 32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.sums, 0, expo_bytes);
+    hxk_f4_wbuf(hxk_live.set_expo[1], 64, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.reduced, 0, expo_bytes);
     bind_dummy_122(1, hxk_live.set_expo[1]);
 
     hxk_f4_wbuf(hxk_live.set_expo[2], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, hxk_live.const_ubo, 1024, 288);
-    hxk_f4_wbuf(hxk_live.set_expo[2], 32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.reduced, 0, 8294400);
+    hxk_f4_wbuf(hxk_live.set_expo[2], 32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.reduced, 0, expo_bytes);
     hxk_f4_wimg(hxk_live.set_expo[2], 64, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, hxk_f4_view(80));
     bind_dummy_122(2, hxk_live.set_expo[2]);
 
@@ -776,7 +852,9 @@ static bool hxk_f4_descriptors(void)
         }
     }
 
-    /* Stages 5..31 (network 0..26): window 0 or window 1 at binding 12 (and 13 if declared) */
+    /* Stages 5..31 (network 0..26): window 0 or window 1 at binding 12 (and 13 if declared).
+     * Binding 14, in the eight stages of an HXK_FLAG_RO_WEIGHTS pack: the same buffer and range again, no extra memory.
+     * Its shaders only load the static weight table through it (tools/helixsr-byof/ro_weights.py proves it). */
     for (unsigned s = 0; s < 27; s++)
     {
         const int pipe_idx = (int)(5u + s);
@@ -788,7 +866,7 @@ static bool hxk_f4_descriptors(void)
         for (uint32_t i = 0; i < hxk_live.meta[pipe_idx].nb; i++)
         {
             const uint32_t b = hxk_live.meta[pipe_idx].b[i].binding;
-            if (b == 12u || b == 13u)
+            if (b == 12u || b == 13u || b == 14u)
                 hxk_f4_wbuf(hxk_live.set_net[s], b, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.arena, off, rng);
         }
     }
@@ -808,9 +886,16 @@ static bool hxk_f4_descriptors(void)
         for (unsigned k = 0; k < 11; k++)
         {
             const VkDescriptorType dt = (k >= 7u) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-            hxk_f4_wimg(set, 1u + k, dt, hxk_f4_view(out_ids[k]));
+            hxk_f4_wimg(set, 1u + k, dt, hxk_live.hybrid && k == 8 ? hxk_live.mid_view : hxk_f4_view(out_ids[k]));
         }
         hxk_f4_wbuf(set, 12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hxk_live.arena, l.win[0], l.win[1] - l.win[0]);
+    }
+
+    if (hxk_live.hybrid)
+    {
+        if (!hxk_f4_alloc_set(HXK_PIPE_EASU, &hxk_live.easu)) return false;
+        hxk_f4_wimg(hxk_live.easu, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, hxk_live.mid_view, hxk_live.point);
+        hxk_f4_wimg(hxk_live.easu, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, g_f4.dview[3]);
     }
 
     /* Stage 33 (hxk_par_copy): [slot] copy g_f4.ubo[slot]+512 (3328 B) -> arena[role[4].offset] */
@@ -890,9 +975,11 @@ static bool hxk_f4_dump_hold(void)
         section("ubo", g_f4.ubo_map[last % F4_RING], 4096u);
         buffer("cubo", hxk_live.const_ubo_a, 2048u);
         buffer("arena", hxk_live.arena_a, hxk_live.model.h.layout.win[3]);
-        buffer("sums", hxk_live.sums_a, 8294400u);
-        buffer("reduced", hxk_live.reduced_a, 8294400u);
-        static const char *const names[7] = {"i80", "i81", "i82", "i83", "i84", "i85", "i86"};
+        buffer("sums", hxk_live.sums_a, hxk_expo_bytes(&hxk_live.model.h));
+        buffer("reduced", hxk_live.reduced_a, hxk_expo_bytes(&hxk_live.model.h));
+        static const char *const rows[7] = {"i80", "i81", "i82", "i83", "i84", "i85", "i86"};
+        static const char *const tiled[7] = {"i80", "i81", "t82", "t83", "t84", "t85", "t86"}; /* raw 64 KiB tiles */
+        const char *const *const names = hxk_live.tiled ? tiled : rows;
         for (unsigned i = 0; i < 7; i++)
         {
             VkMemoryRequirements req = {};
@@ -943,6 +1030,20 @@ static void hxk_f4_patch_ubo(uint8_t *u, uint32_t phase, float jx, float jy, boo
             hxk::word(par + i * 256, j == 2 ? 44 : 14 + j, &v);
         }
     ps5vk_flush_cpu_cache(u, 4096u);
+}
+
+/* Scalar cache. Binding 14 lets the compiler read weights with scalar loads, which go through the scalar
+ * data cache (GLK). ps5vk never invalidates it: its in-stream barrier is a RELEASE_MEM with GLV_INV | GL1_INV only, and
+ * ps5vk_flush_cpu_cache is a CPU clflush. So after an upload or a model switch a line of whatever lived at that address
+ * before could still be there. Every block of a read-only-weights chain therefore starts with this ACQUIRE_MEM, right
+ * behind the opening barrier (all earlier GPU work is done by then). Every block, not only the first: the first one built
+ * may never be taken, and one packet a frame costs nothing. The weights do not change while a chain lives.
+ * These are the very words the game itself records in front of its TAA's output pass on the console
+ * (tests/pm4_walk_test.cpp, k_dump_1701): GCR_CNTL 0x20380 = GLK_INV | GLV_INV | GL1_INV, SEQ 2. */
+static const uint32_t k_hxk_scalar_inv[8] = {0xc0065800u, 0x80000000u, 0u, 0u, 0u, 0u, 0x19u, 0x00020380u};
+static bool hxk_f4_ro_weights(void)
+{
+    return (hxk_live.model.h.flags & HXK_FLAG_RO_WEIGHTS) != 0;
 }
 
 static int hxk_f4_record_slot(VkCommandBuffer cmd, uint64_t seq, f4_slot &s)
@@ -1017,5 +1118,18 @@ static int hxk_f4_record_slot(VkCommandBuffer cmd, uint64_t seq, f4_slot &s)
     vkCmdDispatch(cmd, 1, 1, 1);
     ndisp++;
 
+    // The same queue and ps5vk dispatch fences order the shared image across ring slots.
+    if (hxk_live.hybrid)
+    {
+        const struct { int32_t iw, ih, ow, oh; float sharp, anti_ring; } pc =
+            {2560, 1440, 3840, 2160, 0.65f, 1.0f};
+        static_assert(sizeof(pc) == 24, "EASU push ABI");
+        VkPipelineLayout pl = g_f4.pl[HXK_PIPE_EASU];
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_f4.pipe[HXK_PIPE_EASU]);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &hxk_live.easu, 0, nullptr);
+        vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, 480, 270, 1);
+        ++ndisp;
+    }
     return ndisp;
 }

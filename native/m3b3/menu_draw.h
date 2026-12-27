@@ -244,6 +244,7 @@ enum
     UPS_HELIXSR,  /* BYOF HelixSR Model E (/data/ps5-fg-upscaler-helixsr, loads .hxbin from /data/helixsr) */
 #if G6_HELIXSR_K_BYOF
     UPS_HELIXSR_K, /* BYOF HelixSR Model K (/data/ps5-fg-upscaler-helixsr-k, loads HXPS5K01 .hxbin) */
+    UPS_HELIXSR_K_HYBRID,
 #endif
     UPS_PSSR, /* PSSR, kept on a PS5 Pro (/data/ps5-fg-keep-pssr): shown only */
     UPS_COUNT
@@ -263,13 +264,13 @@ enum
 #ifndef G6_HELIXSR_K_BYOF
 #define G6_HELIXSR_K_BYOF 0 /* Bring-Your-Own-File HelixSR Model K (HXPS5K01 in /data/helixsr) */
 #endif
-#define MD_UPS_PICK (G6_FSR4_F4 ? (G6_HELIXSR_K_BYOF ? 6 : G6_HELIXSR_BYOF ? 5 : 4) : 2)
+#define MD_UPS_PICK (G6_FSR4_F4 ? (G6_HELIXSR_K_BYOF ? 7 : G6_HELIXSR_BYOF ? 5 : 4) : 2)
 /* the names shown (2026-12-05, the owner's): FSR4-SOLIZ is the student, FSR4 the teacher (2026-12-04: FSR4-SOLIZ
  * LITE / FSR 4.1.2; up to F4h they read FSR4 / FSR4 FULL). Display only: the switches (upscaler-fsr4,
  * upscaler-fsr4full), the status file's ups= values and the logs' chain names (S3_*, P5h_*) and wording are unchanged */
 static const char *const MD_UPS_NAMES[UPS_COUNT] = {"OFF", "GAME TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E",
 #if G6_HELIXSR_K_BYOF
-                                                    "HELIXSR K",
+                                                    "HELIXSR K", "HELIXSR K HYBRID",
 #endif
                                                     "PSSR"};
 static const char *const MD_UPS_HELP[UPS_COUNT] = {
@@ -280,6 +281,7 @@ static const char *const MD_UPS_HELP[UPS_COUNT] = {
     "DLSS Model E via HelixSR (BYOF). Loads user bundles\nfrom /data/helixsr/*.hxbin. Missing pair: GAME TAA.",
 #if G6_HELIXSR_K_BYOF
     "DLSS Model K via HelixSR (BYOF, per resolution).\nLoads HXPS5K01 from /data/helixsr. Missing: GAME TAA.",
+    "Model K Hybrid: 720P to 1440P, then 4K.\nNeeds the 720P to 1440P Model K pack.",
 #endif
     "PSSR, kept on this PS5 Pro (/data/ps5-fg-keep-pssr).\nShown only: it cannot be changed here."};
 /* a Pro's Upscaler row (IT_TAAMODE shown as "Upscaler"): PSSR 35% or GAME TAA, changed at the next launch */
@@ -946,6 +948,11 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             it.nvals = 3 - top;
             for (int j = 0; j < MD_MAX_VALS; j++)
                 it.vals[j] = j < it.nvals ? MD_RENDER_VALS[top + j] : nullptr;
+#if G6_HELIXSR_K_BYOF
+            if (s.v[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID)
+                it.greyed = true, it.help = "K HYBRID uses 720P input for 4K output.";
+            else
+#endif
             if (s.render_off)
                 it.greyed = true, it.help = s.pro && s.v[IT_UPSCALER] == UPS_PSSR ? MD_RENDER_PSSR_PRO_HELP : MD_RENDER_OFF_HELP;
             else if (s.render_help)
@@ -956,7 +963,7 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             const int up = s.v[IT_UPSCALER];
             it.greyed = !(up == UPS_FSR4 || up == UPS_FSR4FULL || up == UPS_HELIXSR
 #if G6_HELIXSR_K_BYOF
-                          || up == UPS_HELIXSR_K
+                          || up == UPS_HELIXSR_K || up == UPS_HELIXSR_K_HYBRID
 #endif
                          );
         }
@@ -3569,9 +3576,9 @@ static int mb_size(char *b, size_t n, unsigned w, unsigned h)
 /* fg_status.hpp format_ups: "FSR4-SOLIZ 1080p → 1440p", "TAA 1440p", "OFF", + " (APPLYING)" / " (NOT APPLIED)" */
 static bool mb_ups(char *b, size_t n, const md_stats_view &v)
 {
-    static const char *const names[6] = {"OFF", "TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E", "HELIXSR K"};
+    static const char *const names[] = {"OFF", "TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E", "HELIXSR K", "K HYBRID"};
     b[0] = 0;
-    const char *name = v.ups >= 0 && v.ups < 6 ? names[v.ups] : nullptr;
+    const char *name = v.ups >= 0 && v.ups < MD_UPS_PICK ? names[v.ups] : nullptr;
     const bool have_in = v.rin_w && v.rin_h, have_out = v.rout_w && v.rout_h;
     if (!name && !have_in && !have_out)
         return false;

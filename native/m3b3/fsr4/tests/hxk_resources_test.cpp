@@ -44,14 +44,14 @@ int main(int argc,char** argv) {
     assert(vkCreateDevice(gpu,&dc,nullptr,&d)==VK_SUCCESS);
     hxk::Resources r;
     for(bool tiled:{false,true}) {
-        assert(r.allocate(gpu,d,h.layout,320ull<<20,tiled));
+        assert(r.allocate(gpu,d,h,320ull<<20,tiled));
         const auto budget=r.charged;
         printf("color_attachment=%d bytes=%llu\n",int(tiled),(unsigned long long)budget);
-        assert(!r.allocate(gpu,d,h.layout,budget,tiled));
+        assert(!r.allocate(gpu,d,h,budget,tiled));
         r.release(); r.release();
-        assert(!r.allocate(gpu,d,h.layout,budget-1,tiled));
+        assert(!r.allocate(gpu,d,h,budget-1,tiled));
         assert(!r.dev && !r.charged && !r.images[6] && !r.buffers[0]);
-        assert(r.allocate(gpu,d,h.layout,budget,tiled));
+        assert(r.allocate(gpu,d,h,budget,tiled));
         r.release();
     }
     vkDestroyDevice(d,nullptr);

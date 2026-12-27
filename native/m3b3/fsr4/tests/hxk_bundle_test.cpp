@@ -23,12 +23,15 @@ int main(int argc,char **argv){
         assert(!hxk_part_ok(&h,35,b.data(),b.size()));
         auto x=h; x.layout.win[3]++; reject(x);
         x=h; x.layout.grid[7][27][1]++; reject(x);
-        x=h; x.flags|=16; reject(x);
+        x=h; x.flags|=32; reject(x);
         x=h; x.magic[5]++; reject(x);
         x=h; x.n_stages--; reject(x);
         x=h; x.lw++; reject(x);
         x=h; x.ow++; reject(x);
         x=h; x.hash++; assert(!hxk_header_ok(&x,x.bytes));
+        assert(hxk_expo_bytes(&h)==HXK_EXPO_SMALL && h.layout.expo*4<=HXK_EXPO_SMALL);
+        for(unsigned i=2;i<5;i++){ x=h; x.part[i].hash^=1; assert(hxk_expo_bytes(&x)==HXK_EXPO_FULL); }
+        x=h; x.flags^=HXK_WAVE32; assert(hxk_expo_bytes(&x)==HXK_EXPO_FULL);
         for(unsigned i=0;i<35;i++){
             x=h; x.part[i].offset++; reject(x);
             x=h; x.part[i].size=0xfffffffc; reject(x);
@@ -40,6 +43,25 @@ int main(int argc,char **argv){
             if(i==34){
                 x=h; x.flags^=HXK_NT;
                 assert(!hxk_part_ok(&x,i,p,n));
+            }
+            // The read-only flag and the shaders must agree, stage by stage.
+            x=h; x.flags^=HXK_FLAG_RO_WEIGHTS;
+            assert(bool(hxk_part_ok(&x,i,p,n))==!hxk_ro_part(i));
+            if((h.flags&HXK_FLAG_RO_WEIGHTS) && hxk_ro_part(i)){
+                // Drop NonWritable from the binding 14 variable (the 3rd decoration after its binding).
+                for(size_t at=20,hit=0;at<n && !hit;){
+                    uint32_t w[4]; memcpy(w,p+at,n-at<16?n-at:16);
+                    if(w[0]==(4u<<16|71) && w[2]==33 && w[3]==14){
+                        hit=at+32;
+                        uint32_t ro[3]; memcpy(ro,p+hit,12);
+                        assert(ro[0]==(3u<<16|71) && ro[1]==w[1] && ro[2]==24);
+                        p[hit+8]=19; x=h; x.part[i].hash=hxk_hash(p,n);
+                        assert(!hxk_part_ok(&x,i,p,n)); p[hit+8]=24;
+                    }
+                    at+=(w[0]>>16)*4;
+                    assert(at<n || hit);
+                }
+                assert(hxk_part_ok(&h,i,p,n));
             }
             if(i>=2){
                 p[0]^=1; x=h; x.part[i].hash=hxk_hash(p,n);

@@ -3146,6 +3146,19 @@ static int dump_main(const char *path)
 
 int main(int argc, char **argv)
 {
+#if G6_HELIXSR_K_BYOF
+    static_assert(MD_UPS_PICK == 7 && UPS_HELIXSR_K_HYBRID == UPS_HELIXSR_K + 1);
+    md_state hybrid = f5d_state(true, false, false, 1, MODE_LOCK60_FG);
+    hybrid.render_top = 0;
+    hybrid.v[IT_UPSCALER] = UPS_HELIXSR_K_HYBRID;
+    hybrid.v[IT_RENDER] = 2;
+    hybrid.v[IT_OUTPUT] = OUT_4K;
+    const int rows[] = {IT_UPSCALER, IT_RENDER, IT_F4TAA};
+    md_page_set(4, rows, 3, hybrid);
+    CHECK(!strcmp(g_md_rows[4][0].vals[6], "HELIXSR K HYBRID"), "independent hybrid choice");
+    CHECK(g_md_rows[4][1].greyed && !g_md_rows[4][2].greyed, "fixed input and live TAA control");
+    check_help(MD_UPS_HELP[UPS_HELIXSR_K_HYBRID], "K Hybrid");
+#endif
     if (argc == 3 && strcmp(argv[1], "--dump") == 0)
         return dump_main(argv[2]);
 #if G6_FSR4_F4 && G6_HELIXSR_BYOF_ONLY

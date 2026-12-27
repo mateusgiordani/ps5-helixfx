@@ -346,6 +346,19 @@ static void ul_start_native(void)
     static int done = 0;
     if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL))
         return;
+#if G6_HELIXSR_K_BYOF
+    if (sw_on(UL_FLAG_KEEP) && sw_on(UL_FLAG_TAA))
+    {
+        if (sw_on("/data/ps5-fg-upscaler-helixsr-k-hybrid"))
+        {
+            sw_set(UL_FLAG_720, true);
+            sw_set(UL_FLAG_1080, false);
+            sw_set(UL_FLAG_OUT4K, true);
+        }
+        else if (sw_on("/data/ps5-fg-upscaler-helixsr-k") && !sw_on("/data/ps5-fg-hxk-native-4k"))
+            sw_set(UL_FLAG_OUT4K, false);
+    }
+#endif
     if (sw_on(UL_FLAG_KEEP)) /* Keep after restart: the picks stay; ul_poll takes them once the renderer is up */
     {
         flog(UL_LOG, "upscale: Keep after restart ON: Upscaler %s, output %s, render %s from the last session\n",
@@ -356,6 +369,7 @@ static void ul_start_native(void)
     sw_set("/data/ps5-fg-upscaler-helixsr", false);
 #if G6_HELIXSR_K_BYOF
     sw_set("/data/ps5-fg-upscaler-helixsr-k", false);
+    sw_set("/data/ps5-fg-upscaler-helixsr-k-hybrid", false);
 #endif
     sw_set(UL_FLAG_TAA, false);
     sw_set("/data/ps5-fg-upscaler-fsr4", false); /* F4 (fsr4/fsr4_f4.inc): FSR4 rides on GAME TAA, off with it */

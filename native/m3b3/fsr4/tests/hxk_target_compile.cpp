@@ -9,8 +9,8 @@ struct TargetProbe {
     VkPhysicalDevice gpu;
     VkDevice device;
     uint64_t remaining;
-    bool allocate(const HxkLayout& l) {
-        return resources.allocate(gpu,device,l,remaining);
+    bool allocate(const HxkHeader& h) {
+        return resources.allocate(gpu,device,h,remaining);
     }
     bool upload(uint64_t,const uint8_t*,uint32_t);
     bool compile(unsigned,const uint8_t*,size_t);

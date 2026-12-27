@@ -3,7 +3,7 @@
 #include <cassert>
 #include <cstring>
 #define F4L(...) ((void)0)
-#define F4_NVAR 3
+#define F4_NVAR 4
 #define F4_RING 2u
 #define F4_MARK_BLOCKS 120u
 #define TSC_NS(a,b) ((b)-(a))
@@ -12,9 +12,9 @@ static struct Key {uint32_t lw,lh,ow,oh;} K{1280,720,3840,2160};
 struct Kernel {const void *spv;};
 struct Variant {uint32_t lw,lh,ow,oh; int family,scratch,nk; Kernel k[1];};
 static Variant f4_var_tab[]={{1280,720,3840,2160,2,1,1,{}},{1280,720,3840,2160,1,1,1,{}},
-                             {1920,1080,3840,2160,2,1,1,{}}};
+                             {1920,1080,3840,2160,2,1,1,{}},{1280,720,3840,2160,4,236,35,{}}};
 static struct { int max_extent_2d,phase,mode_prev,var=-1,step,base=1,bytes;
-    const char *failure[3]; bool failed[3],retried[3],left_out[3],dead,said_inflight; uint64_t last_want,drain_t0,drain_calls,drain_label_target; } g_f4;
+    const char *failure[F4_NVAR]; bool failed[F4_NVAR],retried[F4_NVAR],left_out[F4_NVAR],dead,said_inflight; uint64_t last_want,drain_t0,drain_calls,drain_label_target; } g_f4;
 static struct {int state;} g_f4_slots[2];
 static struct {uint64_t inserted,calls,last_seq;} g_f4c;
 static int g_f4_flag=3,g_ul_on=1,g_f4_live_var=-1,g_f4_inflight,steps,freed,filled;
@@ -44,7 +44,7 @@ static uint32_t g_ul_resets_done, g_ul_applied, g_ul_mode, g_f4q_fg_hold;
 static bool g_ul_ready = true;
 static int f4_selected_mode() { return g_f4_flag; }
 using f4_variant = Variant;
-static uint64_t f4_variant_pool_bytes(int v) { return v==1 ? 256 : 320; }
+static uint64_t f4_variant_pool_bytes(int v) { return v==3 ? 236 : v==1 ? 256 : 320; }
 #include "policy.inc"
 #include "retire.inc"
 enum { ES_RING=2, ES_NONE, ES_READY };
@@ -53,7 +53,11 @@ static uint64_t g_es_last_hit;
 static uint32_t es_marker, *g_es_marker=&es_marker;
 #include "es.inc"
 enum { F4_FSR4_NVAR=1, HX_BYOF_PAIRS=1, HXK_BYOF_PAIRS=1 };
-static bool hxk_requested_rg16, hxk_rg16;
+static bool hxk_requested_rg16, hxk_rg16, hxk_requested_tiled, hxk_tiled;
+#include "format.inc"
+#define G6_HELIXSR_K_BYOF 1 /* the K lines of f4_tick are part of what is tested */
+static bool hxk_f4_dump_hold(void) { return false; }
+static constexpr int hxk_hybrid_bytes=236;
 static struct { int vram_bytes; } g_hxk_pairs[1];
 static void hxk_f4_probe(int) { g_hxk_pairs[0].vram_bytes = hxk_rg16 ? 2 : 1; }
 static void tick(){
@@ -165,5 +169,22 @@ int main(){
     tick();assert(g_f4.phase==F4P_NONE);
     K.ow=f4_var_tab[2].ow=3840;K.oh=f4_var_tab[2].oh=2160;
     tick();assert(g_f4.phase==F4P_BUILDING && g_f4.var==2);
-    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format and 4K hold passed");
+    // Native K and Hybrid have the same game key, but different pipelines and reservations.
+    g_f4_flag=5;
+    assert(f4_selected_bytes(720,2160)==236 && !f4_selected_bytes(720,1440));
+    assert(!f4_selected_bytes(1080,2160));
+    tick();assert(g_f4.phase==F4P_NONE);
+    tick();assert(g_f4.phase==F4P_BUILDING && g_f4.var==3);
+    g_f4.phase=F4P_READY;tick();assert(g_f4_live_var==3);
+    g_f4_flag=4;tick();assert(g_f4_live_var==-1 && g_f4.phase==F4P_DRAINING);
+    // The tiled diagnostic drains and rebuilds K and Hybrid, resizes both, and leaves GAME TAA alone.
+    g_f4.phase=F4P_READY;g_f4.var=2;tick();assert(g_f4_live_var==2);
+    hxk_requested_tiled=true;now+=2000000000ull;g_f4c.calls+=100;
+    assert(hxk_format_changed(4) && hxk_format_changed(5) && !hxk_format_changed(3) && !hxk_format_changed(0));
+    tick();assert(!hxk_tiled && g_f4.phase==F4P_DRAINING && g_f4_live_var==-1);
+    g_f4.phase=F4P_NONE;g_f4.var=-1;g_f4.failed[3]=true;hxk_rg16=hxk_requested_rg16=false;
+    f4_var_tab[3].scratch=0;g_f4_flag=0;tick();
+    assert(hxk_tiled && !hxk_format_changed(4) && !hxk_format_changed(5));
+    assert(!g_f4.failed[3] && f4_var_tab[3].scratch==236 && f4_var_tab[2].scratch==1);
+    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images and 4K hold passed");
 }

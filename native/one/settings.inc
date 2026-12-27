@@ -127,7 +127,11 @@ static const struct {
     {ST_G_PICTURE, "color-vivid", "Color & contrast: vivid"},
     {ST_G_PICTURE, "color-cinema", "Color & contrast: cinema"},
     {ST_G_PICTURE, "fsr4-run-taa", "Run Game TAA alongside neural upscaling"},
+    {ST_G_DIAG, "hxk-native-4k", "Enable experimental native Model K 4K at launch"},
+    {ST_G_SIZE, "upscaler-helixsr-k", "HelixSR Model K"},
+    {ST_G_SIZE, "upscaler-helixsr-k-hybrid", "HelixSR Model K Hybrid (720p via 1440p to 4K)"},
     {ST_G_DIAG, "hxk-rg16f", "Model K history compatibility format (RG16F)"},
+    {ST_G_DIAG, "hxk-tiled", "Model K histories as tiled images (A/B timing test)"},
     {ST_G_PICTURE, "fsr4-rcas-dark-off", "FSR4 Sharpness without the low-light back-off of 12-14 (more grain at night)"},
     /* m3b3/upscale_live.inc (every launch starts native: the module clears these four, unless upscale-keep), one/patches.inc */
     {ST_G_SIZE, "upscaler-taa", "Upscaling > Upscaler: GAME TAA (none: OFF, the game's upscaler as shipped)"},

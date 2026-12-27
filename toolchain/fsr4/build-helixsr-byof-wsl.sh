@@ -24,6 +24,22 @@ bash "$M3/build-lsfg.sh" > "$TC/module-build-helixsr.log" 2>&1 || { tail -60 "$T
 if grep -n "error:" "$TC/module-build-helixsr.log"; then
   exit 1
 fi
+# Prebuilt driver and SDK assertions contain absolute compiler paths. Keep
+# basenames at their original offsets, including any suffix-merged strings.
+if [ "$G6_HELIXSR_BYOF_ONLY" = 0 ] && [ "${G6_HELIXSR_K_BYOF:-0}" = 1 ]; then
+  python3 - /tmp/g6mod/lsfg/mod-native.elf <<'PY'
+from pathlib import Path
+import re, sys
+module = Path(sys.argv[1])
+data = module.read_bytes()
+root = rb"(?:/home/|/mnt/[a-z]/|/tmp/tmp\.)"
+source = root + rb"[ -~]*/(?=[^/\0]+\.(?:c|cpp|h|hpp)\0)"
+clean = re.sub(source, lambda m: b" " * len(m[0]), data)
+if re.search(root, clean) or len(clean) != len(data):
+    sys.exit("unrecognized host path in BYOF module")
+module.write_bytes(clean)
+PY
+fi
 cp /tmp/g6mod/lsfg/mod-native.elf "$M3/vk.bin"
 (cd "$M3" && "${LLD:-ld.lld}" -m elf_x86_64 -r -b binary -o vk_blob.o vk.bin)
 grep -aqF 'HelixSR BYOF' "$M3/vk.bin" || { echo "FAIL: module missing HelixSR BYOF loader"; exit 1; }

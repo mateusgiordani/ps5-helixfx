@@ -1,6 +1,6 @@
-# BYOF Guide — Bring Your Own File (`ps5-helixfx`)
+# BYOF Guide — Bring Your Own File (`ps5-helixsr`)
 
-`ps5-helixfx` enforces a **strict Bring Your Own File (BYOF)** architecture. Neither this repository nor the compiled PS5 payload ELF (`helixfx-external.elf`, built with `NODLL=1`) embeds any proprietary DLSS/HelixSR neural weights, SPIR-V kernels, FSR4 model weights, or third-party DLLs (`Lossless.dll`).
+`ps5-helixsr` enforces a **strict Bring Your Own File (BYOF)** architecture. Neither this repository nor the compiled PS5 payload ELF (`vicefx-external.elf`, built with `NODLL=1`) embeds any proprietary DLSS/HelixSR neural weights, SPIR-V kernels, FSR4 model weights, or third-party DLLs (`Lossless.dll`).
 
 Instead, the PS5 payload provides the open-source Vulkan compute runtime, chunked streaming loader (`f4_stream.h`), on-disk shader cache (`shader_cache.h`), and automatic sandbox `nullfs` self-mount (`sandbox_mount.inc`). At launch, it discovers and loads only the model packs you generate locally from your own files — using either the standalone **[ps5-helixfx-packer](https://github.com/mateusgiordani/ps5-helixfx-packer)** repository or the in-tree scripts under `tools/helixsr-byof/` and `tools/helixsr/` — and place in `/data/helixsr/` (and optionally `/data/ps5-lsfg/`).
 
@@ -21,7 +21,7 @@ The payload automatically creates these directories on `/data` (mode `0777`) and
 | `/data/helixsr/model-e-w32-1920x1080-3840x2160.hxbin` | **HelixSR E** (`1080p → 4K`) | `HXPS5B01` (Wave32 + NT16) | Hardware-validated |
 | `/data/helixsr/model-e-w32-2560x1440-3840x2160.hxbin` | **HelixSR E** (`1440p → 4K`) | `HXPS5B01` (Wave32 + NT16) | Hardware-validated |
 | `/data/helixsr/model-k-w32-1280x720-2560x1440.hxbin` | **HelixSR K** (`720p → 1440p`) | `HXPS5K01` (Wave32) | Hardware-validated (`263.7 MiB` VRAM inside `320 MiB` pool; `~5.10–5.28 ms` FG OFF; **`~4.72–4.80 ms` + `MOTION x2` FG ON locking `30 → 60 fps`**) |
-| `/data/helixsr/model-k-w32-1280x720-3840x2160.hxbin` | **HelixSR K** (`720p → 4K`) | `HXPS5K01` (Wave32) | Host-validated (`554 MiB` isolated pool); experimental 4K launch (FG OFF + *Keep after restart* ON) |
+| `/data/helixsr/model-k-w32-1280x720-3840x2160.hxbin` | **HelixSR K** (`720p → 4K`) | `HXPS5K01` (Wave32) | Host-validated (`410 MiB` isolated pool since v1.4.1); experimental 4K launch (FG OFF + *Keep after restart* ON) |
 | `/data/helixsr/model-k-w32-<in>-<out>.hxbin` | **HelixSR K** (remaining 4 pairs) | `HXPS5K01` (Wave32) | Dynamically probed by runtime once verified traces & signatures are registered in `pack_hxkbin.py` and `hxk_bundle.h` |
 | `/data/helixsr/fsr4-f8-lite.f4bin` | **FSR4-SOLIZ LITE** (external F8) | `F4PS5B01` | Streamed on demand; size and FNV-64 matched against the compiled ELF |
 | `/data/helixsr/fsr4-f8-full.f4bin` | **FSR 4.1.2 Full** (external F8) | `F4PS5B01` | Streamed on demand (`~4.0–4.5 ms` GPU at `720p → 1440p`, `149.7 MiB` VRAM) |
@@ -108,6 +108,7 @@ python3 -B tools/helixsr-byof/pack_hxkbin.py \
   --validator artifacts/ps5-build/toolchain/local/usr/bin/spirv-val
 ```
 
+- `--ro-weights` (optional, **needs HelixFX 1.4.1 or newer**) moves the static weight reads of eight kernels to a read-only binding. It measured 5.58% less GPU time on BC-250 (720p to 4K) with identical output; PS5 is not measured yet. Older modules refuse such a pack and stay on GAME TAA, so keep the plain pack if you switch between versions. HelixFX 1.4.1 accepts both.
 - `--all` scans `frame-{720,1080,1440}-{1440,2160}` and packs every pair whose layout, constants, and table signatures match the verified pins in `pack_hxkbin.py` and `native/m3b3/fsr4/hxk_bundle.h`.
 - Each generated file is validated stage-by-stage with `spirv-val --target-env vulkan1.3`.
 - Optional host verification (ASan/UBSan C++ parser + runtime reflection + optional GPU CRC replay):
@@ -142,21 +143,21 @@ This writes:
 
 ## 5. Copying Packs to the PS5 & Using the Shader Cache
 
-Transfer your locally generated files to the PS5 over FTP (using `ftpsrv` on port 2121 with any FTP client such as FileZilla/WinSCP, or `curl --upload-file`):
+Transfer your locally generated files to the PS5 over FTP (using `ftpsrv` on port 2121 and `tools/helixsr/ps5ctl.py`, or any FTP client):
 
 ```powershell
 # Example: Model E NT16 (720p -> 1440p), Model K (720p -> 1440p), and FSR4 external packs
-curl -T model-e-w32-1280x720-2560x1440.hxbin ftp://<PS5-IP>:2121/data/helixsr/
-curl -T model-k-w32-1280x720-2560x1440.hxbin ftp://<PS5-IP>:2121/data/helixsr/
-curl -T fsr4-f8-lite.f4bin                   ftp://<PS5-IP>:2121/data/helixsr/
-curl -T fsr4-f8-full.f4bin                   ftp://<PS5-IP>:2121/data/helixsr/
+python -B tools/helixsr/ps5ctl.py put artifacts/model-e-nt16/model-e-w32-1280x720-2560x1440.hxbin /data/helixsr/model-e-w32-1280x720-2560x1440.hxbin
+python -B tools/helixsr/ps5ctl.py put artifacts/model-k-ps5/model-k-w32-1280x720-2560x1440.hxbin  /data/helixsr/model-k-w32-1280x720-2560x1440.hxbin
+python -B tools/helixsr/ps5ctl.py put artifacts/external-f8-heap/fsr4-f8-lite.f4bin               /data/helixsr/fsr4-f8-lite.f4bin
+python -B tools/helixsr/ps5ctl.py put artifacts/external-f8-heap/fsr4-f8-full.f4bin               /data/helixsr/fsr4-f8-full.f4bin
 
 # Optional (only if you want LSFG alongside MOTION/FSR3):
-curl -T Lossless.dll                         ftp://<PS5-IP>:2121/data/ps5-lsfg/
+python -B tools/helixsr/ps5ctl.py put <path-to-your-Lossless.dll> /data/ps5-lsfg/Lossless.dll
 ```
 
 ### In-game activation & shader cache behavior
-1. Close the game, send `helixfx-external.elf` to port 9021, and launch the game.
+1. Close the game, send `vicefx-external.elf` (or `vicefx-latest.elf` via `tools/helixsr/send_ps5.ps1` / Windows Control Center) to port 9021, and launch the game.
 2. Open the in-game menu (`L1 + R1 + touchpad`) → **Upscaling** → choose **`HELIXSR E`**, **`HELIXSR K`**, **`FSR4-SOLIZ`**, or **`FSR4`**, and set **Game TAA under FSR4** to **`SKIP`**.
 3. **On-disk shader cache (`/data/ps5-framegen-cache/<driver-build>/`):**
    - The **first** time you select an upscaler on a new ELF build, the PS5 compiles its compute pipelines and stores the compiled binaries on disk (up to `64 MiB`).
@@ -171,3 +172,4 @@ curl -T Lossless.dll                         ftp://<PS5-IP>:2121/data/ps5-lsfg/
 - [Workspace & build commands](helixsr/workspace.md)
 - [Sandbox `nullfs` self-mount details](helixsr/shadowmount.md)
 - [Model K runtime & reflection notes](helixsr/k-runtime.md)
+- [Windows Control Center & daily scripts](helixsr/CENTRO-DE-CONTROLE.md)

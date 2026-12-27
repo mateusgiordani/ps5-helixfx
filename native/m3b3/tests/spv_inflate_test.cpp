@@ -49,6 +49,8 @@ static VkResult create(VkDevice, const VkShaderModuleCreateInfo *info,
 #define vkCreateShaderModule create
 #include MV_PACKED
 #include FS_PACKED
+#include "fsr4/hxk_easu_spv.h"
+#include "easu_raw.h"
 #undef vkCreateShaderModule
 #undef malloc
 #undef free
@@ -89,5 +91,8 @@ int main()
     static_assert(sizeof(mv_words) == 14 * 4 && sizeof(fs_words) == 26 * 4);
     check(g_mvfg_spv, mv_words, g_mvfg_spv_packed);
     check(g_fsr3_spv, fs_words, g_fsr3_spv_packed);
-    printf("%s + %s PASS 14+26 modules, %u -> %u bytes, peak %u\n", MV_HEADER, FS_HEADER, total, packed, peak);
+    const uint32_t *const easu[] = {easu_raw};
+    assert(sizeof(easu_raw) == g_hxk_easu_spv_words[0] * 4);
+    check(easu, g_hxk_easu_spv_words, g_hxk_easu_spv_packed);
+    printf("%s + %s + hxk_easu PASS 14+26+1 modules, %u -> %u bytes, peak %u\n", MV_HEADER, FS_HEADER, total, packed, peak);
 }

@@ -7,7 +7,7 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 tr -d '\r' < "$here/../fsr4_f4.inc" | awk '
 /^static void f4_tick\(void\)/ {tick=1}
-tick && /if \(hxk_requested_rg16 != hxk_rg16 && g_f4.phase == F4P_NONE\)/ {on=1}
+tick && /if \(\(hxk_requested_rg16 != hxk_rg16 \|\| hxk_requested_tiled != hxk_tiled\)/ {on=1}
 tick && /^#endif/ && !mode {on=0}
 tick && /const int mode =/ {mode=1;on=1}
 tick && /f4_key K;/ {on=0}
@@ -18,6 +18,8 @@ sed -n '/^struct f4_retry/,/^static f4_retry f4_wait/p; /^static bool f4_later_l
 sed -n '/^static bool f4_taa_warming(/,/^}/p; /^static void f4q_reset_hold(/,/^}/p; /^static uint64_t f4_selected_bytes(/,/^}/p' "$here/../fsr4_f4.inc" > "$t/policy.inc"
 sed -n '/^static volatile bool g_es_live_block/,/^static void es_live_resume/{ /^static void es_live_resume/!p; }' "$here/../../mvfg.inc" > "$t/es.inc"
 grep -q F4P_DRAINING "$t/select.inc"
+grep -q 'hxk_tiled = hxk_requested_tiled' "$t/select.inc"
+sed -n '/^static bool hxk_format_changed(/,/^}/p' "$here/../helixsr_k_f4.inc" > "$t/format.inc"
 tr -d '\r' < "$here/../fsr4_f4.inc" | awk '
 /^static bool f4_load_note\(int family,.*\)$/ {on=1}
 on {print}

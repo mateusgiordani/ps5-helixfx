@@ -4,7 +4,7 @@
 
 **ps5-helixfx** is a community **GPL-3.0** fork of **[windystrife/ps5-vicefx](https://github.com/windystrife/ps5-vicefx)** (built on **[Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)**) focused on running user-provided **DLSS upscalers built with HelixSR**, supporting **Model E** (DLSS 3.7 CNN, Preset E) and **Model K** (DLSS 4 transformer, Preset K), both built from NVIDIA's DLSS SDK 310.7.0 DLL, plus external **FSR4** neural upscalers, on jailbroken PS5 consoles through a **strict Bring Your Own File (BYOF)** runtime — with **no ShadowMount+ dependency**.
 
-One unified payload ELF (`helixfx-external.elf`, built with `NODLL=1`) provides **HELIXSR E**, **HELIXSR K**, **FSR4-SOLIZ LITE**, **FSR 4.1.2 Full**, and **MOTION / FSR3 / LSFG** frame generation side by side, with zero proprietary models, shaders, or DLLs embedded in Git or in the binary.
+One unified payload ELF (`helixfx-external.elf`, built with `NODLL=1`) provides **HELIXSR E**, **HELIXSR K**, **HELIXSR K HYBRID**, **FSR4-SOLIZ LITE**, **FSR 4.1.2 Full**, and **MOTION / MOTION-X / FSR3 / LSFG (`.pack`)** frame generation side by side, with zero proprietary models, shaders, or DLLs embedded in Git or in the binary.
 
 ---
 
@@ -23,6 +23,16 @@ Side-by-side PS5 captures, 2x/3x zoomed crops, and visual comparisons across Mod
 - **HelixSR Model E BYOF (`HXPS5B01`):** All 6 resolution pairs (`720p/1080p/1440p → 1440p/4K`) compiled for **Wave32 + Fast FMA32 + SPIR-V 1.6 Nontemporal (`NT16`)**, hardware-validated on a base PS5.
 - **HelixSR Model K BYOF (`HXPS5K01`):** **Wave32 + Fast FMA32**, D1 wave-id patch (`21 × s_bfe`, `0 LEFT`), set 0 `binding 32` push-constant collision fix in SPIR-V reflection, `PS5VK_MAX_EXTENT_2D=8192`, and dynamic 6-pair discovery. Hardware-validated at `720p → 1440p` both with FG OFF and with **`MOTION x2` FG ON locking 60 FPS** on a base PS5 (`720p → 4K` experimental with FG OFF).
 - **External FSR4 Lite / Full (`.f4bin`), chunked streaming & shader cache:** `f4_stream.h` streams model parts without holding full weights in RAM, and `shader_cache.h` caches compiled PS5 Vulkan pipelines on disk (`/data/ps5-framegen-cache/`), freeing **+104 MiB** of RAM and cutting warm chain reloads to `<0.3 s`.
+- **New in `v1.4.1` — `HELIXSR K HYBRID` (`236 MiB`, `41 → 60.5 fps` at 4K), Model K `--ro-weights` (`-5.58%` bit-exact) & `-16 MiB` Exposure Shrink (`410 MiB` Native Model K 4K + FG live on Base PS5!):**
+  - **`HELIXSR K HYBRID` as a dedicated Upscaler (`hxk_easu_4k.comp`, `236 MiB` pool):** Runs DLSS Model K `720p → 1440p` (`R16F`) followed by a single 12-tap edge-adaptive Lanczos2 **EASU `1440p → 4K`** spatial finish pass (`0.807 ms` on BC-250 Oberon, `2,884 B` Wave32 ISA, `0` extra raw views, native 4K game post-FX & HUD) — hardware-verified on Base PS5 at **`41.00 real → 60.52 total fps`** (`5.48–5.72 ms` chain, `gpu 23.15 + gfg 2.71 ms`, **`327.3 MiB` free VRAM**). Standard **`HELIXSR K`** stays cleanly scoped up to `1440P` (`208 MiB`), with `/data/ps5-fg-hxk-native-4k` unlocking experimental native **`720p → 4K`** (`410 MiB`).
+  - **Model K `--ro-weights` (Binding 14 `NonWritable`+`Restrict` + `GLK_INV`):** Moves static Model K weight tables out of the writable arena SSBO into a dedicated read-only binding (`ro_weights.py` / `pack_hxkbin.py --ro-weights`), converting vector loads to scalar `s_buffer_load` (`-41%` to `-78%` VMEM loads, **`-5.58%` bit-exact** across `7,680/7,680` CRC32C checks on BC-250 Oberon) with an `ACQUIRE_MEM` (`GLK_INV`) at block start for safe live model switching. Backward compatible with existing packs.
+  - **Proven `-16 MiB` Exposure Buffer Shrink & Optional `hxk-tiled` Diagnostic:** Shrunk Model K's two `8.29 MB` exposure buffers to `64 KiB` (`426 → 410 MiB` at native 4K, `252 → 236 MiB` Hybrid, `224 → 208 MiB` at 1440p — **`-144 MiB` total reclaimed** since `v1.3.1`!). Enabled **native Model K `720p → 4K` + `MOTION-X` `LOCK 60 FG`** to run live on Base PS5 at **`34.16 real → 59.54 total fps`** (`9.52–9.59 ms` K 4K chain, `157.3 MiB` free VRAM).
+  - **Clean-room `v1.5` Native Settings foundation (`native/one/hxtab_build.h`):** Landed host-verified GPL-3.0 chained `GX_SITE` / `GT_SITE` builders (coexisting with VI-Patch 1.9.5, `0 B` `.bss` overlap) ahead of `v1.5` overlay retirement (`+24 MiB` VRAM).
+- **New in `v1.4.0` — Per-Pass DEFLATE SPIR-V (`+880 KiB` early region), Oberon GPU Phase 2 (`-40%` `PASS 8` / `-45%` `PASS 11` / `-16–24%` `FSR3`), `HXLSFG01` `.pack` BYOF, Live Generator Switch & O(1) `sw_cache`:**
+  - **DEFLATE SPIR-V (`pack_spv.py`, `spv_inflate.h`):** Compresses embedded MOTION/FSR3/EASU SPIR-V modules at staging time and inflates on demand with CRC verification — early region jumps to **`7,040–7,056 KiB` free** (`25,728 KiB` mapped) and the ELF shrinks by `~900 KiB`.
+  - **Oberon GPU Phase 1 & 2 (`v1.3.3`–`v1.4.0`):** `PASS 6` Vulkan specialization + static fast path, `PASS 12` batched reads (`9.5×` faster on BC-250), `PASS 8` `2×2` Guard (`-39–40%` on BC-250), `PASS 11` `32×8` `uimask` (`-39–45%` on BC-250), and `FSR3` resolve specialization (`-16–24%`, SDR fits 32 KiB L1 I-cache). Live Base PS5 FG cost dropped from `~5.49 ms` (`v1.3.2`) → **`2.71–3.42 ms`**.
+  - **`HXLSFG01` Lossless `.pack` BYOF + `f4sc_scope` Cache + `F4FG_LIVE_SWITCHING`:** Offline `pack_lsfg.py` packer + streaming `lsfg_byof.inc` (`0` `Lossless.dll` / `vkd3d-shader` symbols in the ELF), disk-cached LSFG pipelines, and F4e-drained live cross-generator switching without restarting the game.
+  - **O(1) `sw_cache.h` (512 FNV-1a entries, `0` repeated `stat()` misses on PS5) & 4K boot-fragmentation fix (`f4q_4k_hold`).**
 - **New in `v1.3.2` (includes `v1.3.1`) — Model K `R16F` (`-56 / -126.6 MiB`), `heap.cpp` leak fixes, 4K Gate/Menu fixes, `FSR3` `LOCK 60 FG`, `Game TAA = SKIP` default & live `MOTION-X`:**
   - **Model K `R16F` history (`-56 MiB` at 1440p / `-126.6 MiB` at 4K):** Enabled `VK_FORMAT_R16_SFLOAT` storage in `driver/ps5vk_image.c` and switched Model K's 2× history pair to `R16F` (`~224 MiB` at 1440p, `~426 MiB` at 4K; opt-out `/data/ps5-fg-hxk-rg16f`).
   - **Heap & teardown hardening (`heap.cpp`, `fsr4_f4.inc`, `mvfg.inc`):** Fixed map-failure rollback, unchecked `unmap`/`release` returns, alignment overflow guards, ported upstream `6e95586` bounded spare chunks (`4–32 MiB`) with lock-free telemetry and spare/held budget return on reclaim, plus in-order GPU label-progress escape and safe quarantine on neural/FG/ES drain, per-tuple memory admission, and no silent pool spill.
@@ -66,6 +76,28 @@ Frozen-scene showcase capture (daylight pier, fixed camera, no game restart betw
 
 ---
 
+## Base PS5 `4K60` Benchmarks & Native GTA VI `1440p → 4K` Upscaler Analysis (`v1.4.1`)
+
+Live measurements on **Base PS5 (`CFI-1014A`, Oberon GFX1013, firmware 11.40)** with **`helixfx-external.elf` `v1.4.1`** and **zero game graphics settings lowered** (same parked world scene, SDR, `Game TAA = SKIP` `0.00 ms` under neural upscalers, `LOCK 60 FG` + `MOTION-X` at `59.94 Hz`):
+
+### What Rockstar natively uses for `1440p → 4K`
+A live GPU command-buffer capture (`dcbdump-deep` + `tools/helixsr/scale_trace.py`) in native **`1440P QUALITY` (`GAME TAA`, FG OFF)** identified the exact final scaling pass writing `2560×1440` (post-tonemap) directly into the `3840×2160` display scanout buffer right before 4K HUD/UI composition:
+- **Algorithm:** Single-pass **5-tap Catmull-Rom Bicubic** pixel shader (`5` bilinear `image_sample_lz` taps arranged in a cross — top, left, center, right, bottom — dropping the 4 corner taps of a 9-tap bicubic grid; **125 instructions** total).
+- **Trade-off:** Ultra-fast (`~0.2–0.3 ms` estimated), **purely isotropic** (no edge-direction steering, no `min/max` anti-ringing clamp), applied **after tonemapping** (so the entire post-FX chain runs at `1440p`, then stretches `1.5×` to `4K` before the 4K HUD).
+
+### Base PS5 Live `4K` Comparison (Zero Game Graphics Lowered)
+
+| Mode on Base PS5 (`CFI-1014A`) | Internal → Output | Upscaler Chain GPU | Total Frame GPU + FG | FPS (Real → Total) | Upscaler Pool / Free VRAM | Scaling & Image Quality Characteristics |
+|---|---|---:|---:|---:|---:|---|
+| **Native Game `1440P QUALITY`** *(baseline, FG OFF)* | `2560×1440 → 3840×2160` | Game TAA + 5-tap Catmull-Rom | `28.52 ms` *(no FG)* | `35.05 fps` | `0 MiB` | Native `1440p` post-FX + isotropic 5-tap Catmull-Rom (`125` insns, no edge steering or anti-ringing); 4K HUD. |
+| **Native DLSS Model K `4K`** *(`--ro-weights`, `R16F`, `hxk-native-4k` + `MOTION-X`)* | `1280×720 → 3840×2160` | **`9.52–9.59 ms`** *(linear)* | **`27.38 + 2.83 ms`** | **`34.16 → 59.54 fps`** | **`410 MiB` / `157.3 MiB` free** | Full Transformer temporal reconstruction natively at `4K` + native `4K` post-FX & HUD — **faster frame GPU than native `1440P QUALITY` while locking `~60 fps` with FG!** |
+| **`HELIXSR K HYBRID`** *(`--ro-weights`, `R16F`, 12-tap EASU + `MOTION-X`)* | `1280×720 → 1440p → 3840×2160` | **`5.48–5.72 ms`** | **`23.15 + 2.71 ms`** | **`41.00 → 60.52 fps`** | **`236 MiB` / `327.3 MiB` free** | Transformer `1440p` reconstruction + 12-tap edge-adaptive Lanczos2 EASU with `min/max` anti-ringing in 16-bit linear HDR before `4K` post-FX & HUD — **`+170 MiB` more VRAM & `-4 ms` GPU headroom** for heavy gunplay/traffic. |
+| **DLSS Model E `1080p → 4K`** *(`v1.4.0` + `MOTION-X`)* | `1920×1080 → 3840×2160` | `4.27–4.50 ms` | `26.64 + 3.42 ms` | `34.10 → 60.41 fps` | `320 MiB` / `177.3 MiB` free | Higher native `1080p` input with CNN reconstruction at `4K`; lighter than native K 4K but softer micro-detail than Model K. |
+
+*Note on `hxk-tiled` (`64KB_R_X` storage tiling on Base PS5): live A/B testing measured `9.78 ms` tiled vs `9.59 ms` linear at native Model K 4K (`+0.16 ms` and `+8 MiB`), so `linear` remains the default and `/data/ps5-fg-hxk-tiled` stays an opt-in diagnostic.*
+
+---
+
 ## Quickstart
 
 ### 1. Download the PS5 payload ELF
@@ -95,9 +127,10 @@ Copy only the packs you want to your PS5 over FTP:
 | PS5 Path | Feature |
 |---|---|
 | `/data/helixsr/model-e-w32-<in>-<out>.hxbin` | **HELIXSR E** (6 pairs, Wave32 + NT16) |
-| `/data/helixsr/model-k-w32-1280x720-2560x1440.hxbin` | **HELIXSR K** (`720p → 1440p`, FG OFF & FG ON; `720p → 4K` experimental FG OFF) |
+| `/data/helixsr/model-k-w32-1280x720-2560x1440.hxbin` | **HELIXSR K** (`720p → 1440p`, `208 MiB`) & **HELIXSR K HYBRID** (`720p → 1440p + EASU → 4K`, `236 MiB`, supports `--ro-weights`) |
+| `/data/helixsr/model-k-w32-1280x720-3840x2160.hxbin` | **HELIXSR K Native 4K** (`410 MiB`, `--ro-weights`, opt-in via `/data/ps5-fg-hxk-native-4k`) |
 | `/data/helixsr/fsr4-f8-lite.f4bin`, `fsr4-f8-full.f4bin` | **FSR4-SOLIZ LITE** / **FSR 4.1.2 Full** |
-| `/data/ps5-lsfg/Lossless.dll` | **LSFG** generator *(optional — `MOTION` and `FSR3` need no DLL)* |
+| `/data/ps5-lsfg/lsfg.pack` | **LSFG** generator *(optional `HXLSFG01` BYOF pack via `pack_lsfg.py` — `MOTION`, `MOTION-X`, and `FSR3` need no pack)* |
 
 ### 3. Send and play (no ShadowMount+ required)
 1. Make sure the game is closed on your jailbroken PS5 (with ELF loader on port `9021` and `kstuff` running).

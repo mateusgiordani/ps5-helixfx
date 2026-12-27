@@ -186,8 +186,10 @@ int main(int argc, char **argv)
         } else if (k >= 5 && k <= 31) {
             assert(m.has_push);
             assert(has_binding(m, 12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER));
+            const bool ro = (h.flags & HXK_FLAG_RO_WEIGHTS) && hxk_ro_part(k + 2);
+            assert(has_binding(m, 14, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) == ro);
             if (k == 15) assert(has_binding(m, 13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER));
-            else assert(m.nb == 1);
+            assert(m.nb == 1u + (k == 15) + ro);
         } else if (k == 32) {
             assert(m.has_push);
             assert(has_binding(m, 0, VK_DESCRIPTOR_TYPE_SAMPLER, 2));

@@ -5,6 +5,20 @@
 
 int main()
 {
+    // Synthetic x2 stores at the exact admission boundary for 720p K Hybrid.
+    constexpr uint64_t M = 1ull << 20, hybrid = 236*M, store = 128*M;
+    const f5_pools pools{store, 0, 0, store};
+    const int engines[] = {F5_ONE_MOTION, F5_ONE_FSR3, F5_ONE_LSFG};
+    for (int gen : engines) {
+        uint64_t take = 0;
+        bool passed = false;
+        const auto sum = hybrid + store + F5_HEADROOM;
+        const int tier = f5_tier_w(sum, hybrid, hybrid, 0, pools, {false,false,true}, gen, &passed, &take);
+        assert(tier == (gen == F5_ONE_LSFG ? F5_TIER_LSFG_4K : F5_TIER_BOTH));
+        assert(take == hybrid && f5_tier_pool(tier,pools) == store);
+        assert(!f5_fits_all(sum - 1, hybrid, hybrid, store));
+        assert(!f5_fits_all(sum, hybrid - 1, hybrid, store));
+    }
     f4fg_selection pick;
     int active = F5_ONE_MOTION;
     auto change = [&](int row) {

@@ -205,6 +205,7 @@ if [ "${G6_FSR4_F4:-0}" = 1 ]; then
       cp "$M3/fsr4/hxk_bundle.h" /tmp/hxk_bundle.h
       cp "$M3/fsr4/helixsr_k_byof.inc" /tmp/helixsr_k_byof.inc
       cp "$M3/fsr4/helixsr_k_f4.inc" /tmp/helixsr_k_f4.inc
+      cp "$M3/fsr4/hxk_easu_spv.h" /tmp/
       glslangValidator -V --target-env vulkan1.1 --vn hxk_par_copy_spv "$M3/fsr4/hxk_par_copy.comp" -o /tmp/hxk_par_copy_spv.h || exit 1
     fi
   fi

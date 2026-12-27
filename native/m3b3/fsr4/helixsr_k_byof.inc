@@ -50,12 +50,26 @@ inline bool spans(Model& m, const uint8_t* p) {
 }
 // Lower bound only. Backend must charge actual device requirements, alignments,
 // ring, pipelines and concurrent allocations independently of this preflight.
-inline uint64_t minimum(const HxkLayout& l, bool rg16=false) {
-    return l.win[3]+2*8294400ull+8+16ull*l.ow*l.oh+
+inline uint64_t minimum(const HxkHeader& h, bool rg16=false) {
+    const auto& l=h.layout;
+    return l.win[3]+2ull*hxk_expo_bytes(&h)+8+16ull*l.ow*l.oh+
            (rg16 ? 8ull : 4ull)*l.w84*l.h84+8ull*l.w86*l.h86;
 }
 // F4 also allocates a constant UBO. The generic replay backend does not.
-inline uint64_t f4_bytes(const HxkLayout& l, bool rg16=false) { return minimum(l,rg16)+2048u; }
+// Tiled: ps5vk stores a colour attachment as 64 KiB tiles, each image padded and aligned to
+// 2 MiB (ps5vk_image_storage). Roles 82..86 are allocated in a row, so one alignment gap.
+inline uint64_t tiled_bytes(uint64_t w,uint64_t h,unsigned texel) {
+    const uint64_t tw=texel==2?256:128, th=texel==8?64:128;
+    return ((((w+tw-1)/tw)*((h+th-1)/th)<<16)+0x1fffffull)&~0x1fffffull;
+}
+inline uint64_t tiled_extra(const HxkLayout& l, bool rg16) {
+    const unsigned t=rg16?4:2;
+    return 2*(tiled_bytes(l.ow,l.oh,8)-8ull*l.ow*l.oh)+2*(tiled_bytes(l.w84,l.h84,t)-uint64_t(t)*l.w84*l.h84)+
+           tiled_bytes(l.w86,l.h86,8)-8ull*l.w86*l.h86+(2ull<<20);
+}
+inline uint64_t f4_bytes(const HxkHeader& h, bool rg16=false, bool tiled=false) {
+    return minimum(h,rg16)+2048u+(tiled?tiled_extra(h.layout,rg16):0u);
+}
 inline bool large_pool_ok(uint64_t need,uint64_t big,uint64_t sum,uint64_t keep,bool fg,bool selected) {
     return selected && !fg && need<=big && keep<=sum && need<=sum-keep;
 }
@@ -68,7 +82,7 @@ bool load(Model& m, const char* path, Backend& b, uint64_t budget, unsigned exte
     auto& f=stream.file;
     auto& h=m.h;
     if(!f4_stream_open(&f,path) || !f4_stream_read(&f,0,&h,sizeof(h)) ||
-       !hxk_header_ok(&h,f.size) || extent<h.layout.w84 || minimum(h.layout)>budget)
+       !hxk_header_ok(&h,f.size) || extent<h.layout.w84 || minimum(h)>budget)
         return false;
     uint64_t checksum=14695981039346656037ull;
     if(!f4_stream_read(&f,0,nullptr,f.size,&checksum)) return false;
@@ -81,7 +95,7 @@ bool load(Model& m, const char* path, Backend& b, uint64_t budget, unsigned exte
     memcpy(&items,p,4);
     const auto end=p+h.part[1].size;
     p+=4;
-    if(!items || !b.allocate(h.layout)) return false;
+    if(!items || !b.allocate(h)) return false;
     while(items--) {
         if(end-p<12) return false;
         uint64_t off;

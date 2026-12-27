@@ -27,7 +27,7 @@ def prepare(tree,src,driver):
          ('if (!hx_bundle_check_header(hdr,','if (hdr.flags != (use32 ? 6u : 3u)) return refuse("wave profile changed");\n    if (!hx_bundle_check_header(hdr,'),
          ('w[2] == 0x4832u','((w[2] == 0x4832u) == hx_wave32[g_f4.var-F4_FSR4_NVAR])'))
     edit(m/'fsr4_f4.inc',('if (V.family == 2) {\n        static uint32_t noted = 0;', '''#if G6_HELIXSR_K_BYOF
-    if (V.family == 3 && hxk_live.wave32) {
+    if (V.family >= 3 && hxk_live.wave32) {
         static uint32_t k_noted = 0, k_last_build = ~0u;
         if (k_last_build != g_f4.build_id) { k_last_build = g_f4.build_id; k_noted = 0; }
         if (ndisp <= 0 || !hx_w32_guard(body, n, (uint32_t)ndisp)) {

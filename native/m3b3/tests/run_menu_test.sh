@@ -1,7 +1,7 @@
 #!/bin/bash
 # Host test of the in-game menu's Game graphics pages (native/m3b3/menu_draw.h md_build_gg_pages, F4z2 part B): page
 # and row states, lower-only choices, help widths, labels, md_render of every page, under ASan + UBSan. Needs g++ or
-# clang++ with AVX2 (menu_draw.h's blends). Built three times: as the default build, as an FSR4 build (-DG6_FSR4_F4=1:
+# clang++ with AVX2 (menu_draw.h's blends). Also builds K Hybrid alongside the default build, FSR4 (-DG6_FSR4_F4=1:
 # its main page's Frame gen row - F5d's ON X4, THIET-KE-F5D-X4.md S7), and as the owner's LSFG build (-DG6_FSR4_LSFG=1,
 # F4t: THIET-KE-F4T-LSFG.md 4.2 - LSFG's help in the Generator row; while LSFG is not offered the main page renders
 # byte for byte as the FSR4 build's, checked with --dump).
@@ -16,6 +16,11 @@ B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
     -fsanitize=address,undefined -fno-sanitize-recover=all -o "$B/menu_test_f4" "$HERE/menu_test.cpp"
 "$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 -DG6_FSR4_LSFG=1 \
     -fsanitize=address,undefined -fno-sanitize-recover=all -o "$B/menu_test_f4t" "$HERE/menu_test.cpp"
+"$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 -DG6_FSR4_LSFG=1 \
+    -DG6_HELIXSR_BYOF=1 -DG6_HELIXSR_K_BYOF=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -o "$B/menu_test_k" "$HERE/menu_test.cpp"
+echo "Model K Hybrid build:"
+"$B/menu_test_k"
 echo "default build:"
 "$B/menu_test"
 echo "FSR4 build (G6_FSR4_F4=1):"

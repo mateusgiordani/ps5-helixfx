@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def pack(source):
-    arrays = list(re.finditer(r"static const uint32_t (g_(mvfg|fsr3)_spv)(\d+)\[\] = \{([^}]+)\};", source))
+    arrays = list(re.finditer(r"static const uint32_t (g_(mvfg|fsr3|hxk_easu)_spv)(\d+)\[\] = \{([^}]+)\};", source))
     base = arrays[0][1]
     words = re.search(rf"static const uint32_t {base}_words\[(\d+)\] = \{{([^}}]+)\}};", source)
     sizes = list(map(int, words[2].split(",")))

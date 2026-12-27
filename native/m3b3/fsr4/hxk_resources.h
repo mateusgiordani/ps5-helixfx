@@ -12,7 +12,7 @@ struct Resources {
     VkImage images[7]{};   // roles 80..86
     VkImageView views[7]{};
     VkDeviceMemory memory[10]{};
-    VkDeviceSize charged{};
+    VkDeviceSize charged{}, expo{}; // expo: bytes of each exposure buffer
     Resources() = default;
     Resources(const Resources&) = delete;
     Resources& operator=(const Resources&) = delete;
@@ -27,8 +27,9 @@ struct Resources {
         dev={}; charged=0;
     }
 
-    bool allocate(VkPhysicalDevice gpu,VkDevice device,const HxkLayout& l,
+    bool allocate(VkPhysicalDevice gpu,VkDevice device,const HxkHeader& h,
                   VkDeviceSize remaining,bool tiles=false,bool rg16=false) {
+        const HxkLayout& l=h.layout;
         if(dev || !gpu || !device || l.ow!=2560 || l.oh!=1440 || l.w84!=5120 ||
            l.h84!=2880 || l.w86!=640 || l.h86!=384 || l.win[3]!=80946432) return false;
         VkPhysicalDeviceProperties props{};
@@ -37,7 +38,7 @@ struct Resources {
            props.limits.maxStorageBufferRange<l.win[3]) return false;
         VkPhysicalDeviceMemoryProperties types{};
         vkGetPhysicalDeviceMemoryProperties(gpu,&types);
-        dev=device;
+        dev=device; expo=hxk_expo_bytes(&h);
         auto fail=[&]() { release(); return false; };
         VkMemoryAllocateInfo alloc[10]{};
         VkFormat format[7]{};
@@ -46,7 +47,7 @@ struct Resources {
             if(j<3) {
                 VkBufferCreateInfo b{};
                 b.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-                b.size=j?8294400:l.win[3];
+                b.size=j?expo:l.win[3];
                 b.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
                 if(vkCreateBuffer(dev,&b,nullptr,&buffers[j])!=VK_SUCCESS) return fail();
                 vkGetBufferMemoryRequirements(dev,buffers[j],&req);

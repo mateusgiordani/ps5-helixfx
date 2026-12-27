@@ -1,0 +1,85 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-only
+// Original 12-tap spatial reconstruction. Linear RGB, straight auxiliary alpha.
+// Define PACKED_OUT for a separate rgb10_a2 UNORM output variant (no PQ conversion).
+#ifndef FULL_FLOAT
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+layout(set=0,binding=0) uniform sampler2D src;
+#ifdef PACKED_OUT
+layout(set=0,binding=1,rgb10_a2) uniform writeonly image2D dst;
+#else
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D dst;
+#endif
+layout(push_constant,std430) uniform Params {
+    ivec2 inSize;
+    ivec2 outSize;
+    float sharpness; // 0..1, recommended 0.65
+    float antiRing;  // 0..1, 1 = strict central 2x2 bounds
+} pc;
+
+vec4 readAt(ivec2 p) {
+    return texelFetch(src,clamp(p,ivec2(0),pc.inSize-1),0);
+}
+float lum(vec3 c) { return dot(c,vec3(0.25,0.625,0.125)); }
+
+// Least-squares fit to sinc(r)*sinc(r/2) over t=r^2 in [0,4].
+// Exact center, first zero and double zero at the support boundary.
+float kernel(float t) {
+    t=min(t,4.0);
+    float z=1.0-0.25*t;
+    return (1.0-t)*z*z*(1.0+t*(-0.55100924+t*(0.12776755-0.01230684*t)));
+}
+float weight(vec2 d,vec2 edge,float strength,float sharp) {
+    float n=dot(d,edge);
+    // Narrow along the normal. Never stretch the footprint beyond radius two.
+    float t=dot(d,d)+strength*n*n;
+    float w=kernel(t);
+    return max(w,0.0)+sharp*min(w,0.0);
+}
+
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(q,pc.outSize))) return;
+    vec2 p=(vec2(q)+0.5)*(vec2(pc.inSize)/vec2(pc.outSize))-0.5;
+    ivec2 b=ivec2(floor(p));
+    vec2 f=fract(p);
+    //    A B
+    //  C D E F
+    //  G H I J
+    //    K L
+    vec3 A=readAt(b+ivec2(0,-1)).rgb, B=readAt(b+ivec2(1,-1)).rgb;
+    vec3 C=readAt(b+ivec2(-1,0)).rgb, F=readAt(b+ivec2(2,0)).rgb;
+    vec3 G=readAt(b+ivec2(-1,1)).rgb, J=readAt(b+ivec2(2,1)).rgb;
+    vec3 K=readAt(b+ivec2(0,2)).rgb, L=readAt(b+ivec2(1,2)).rgb;
+    vec4 D=readAt(b), E=readAt(b+ivec2(1,0));
+    vec4 H=readAt(b+ivec2(0,1)), I=readAt(b+ivec2(1,1));
+    vec4 center=mix(mix(D,E,f.x),mix(H,I,f.x),f.y);
+    vec3 lo=min(min(D.rgb,E.rgb),min(H.rgb,I.rgb));
+    vec3 hi=max(max(D.rgb,E.rgb),max(H.rgb,I.rgb));
+    vec4 gx=vec4(lum(E.rgb)-lum(C),lum(F)-lum(D.rgb),lum(I.rgb)-lum(G),lum(J)-lum(H.rgb));
+    vec4 gy=vec4(lum(H.rgb)-lum(A),lum(I.rgb)-lum(B),lum(K)-lum(D.rgb),lum(L)-lum(E.rgb));
+    vec4 blend=vec4(1.0-f.x,f.x,1.0-f.x,f.x)*vec4(1.0-f.y,1.0-f.y,f.y,f.y);
+    float mag=dot(blend,abs(gx)+abs(gy));
+    vec2 v=vec2(dot(blend,gx),dot(blend,gy))/(mag+1e-5+0.002*abs(lum(center.rgb)));
+#ifdef FULL_FLOAT
+    float coherence=dot(v,v);
+#else
+    // Only the bounded [-1,1] direction confidence uses half precision.
+    f16vec2 h=f16vec2(v);
+    float coherence=float(dot(h,h));
+#endif
+    vec2 edge=v*inversesqrt(max(dot(v,v),1e-8));
+    float sharp=clamp(pc.sharpness,0.0,1.0);
+    float strength=(0.35+0.65*sharp)*min(1.0,1.7*coherence);
+    vec4 sum=vec4(0);
+#define TAP(X,Y,COLOR) sum+=vec4(COLOR,1.0)*weight(vec2(X,Y)-f,edge,strength,sharp)
+    TAP(0,-1,A); TAP(1,-1,B);
+    TAP(-1,0,C); TAP(0,0,D.rgb); TAP(1,0,E.rgb); TAP(2,0,F);
+    TAP(-1,1,G); TAP(0,1,H.rgb); TAP(1,1,I.rgb); TAP(2,1,J);
+    TAP(0,2,K); TAP(1,2,L);
+    vec3 rgb=sum.a>1e-5 ? sum.rgb/sum.a : center.rgb;
+    rgb=mix(rgb,clamp(rgb,lo,hi),clamp(pc.antiRing,0.0,1.0));
+    imageStore(dst,q,vec4(clamp(rgb,-65504.0,65504.0),center.a));
+}

@@ -124,6 +124,7 @@ static bool f4k_busy(void) { return g_f4k.st != F4K_IDLE; }
 static const char *f4k_ups_key(int u)
 {
 #if G6_HELIXSR_K_BYOF
+    if (u == UPS_HELIXSR_K_HYBRID) return "helixsr_k_hybrid";
     if (u == UPS_HELIXSR_K) return "helixsr_k";
 #endif
     return u == UPS_TAA ? "taa" : u == UPS_FSR4 ? "fsr4" : u == UPS_FSR4FULL ? "fsr4full" : u == UPS_HELIXSR ? "helixsr" : "off";
@@ -131,6 +132,7 @@ static const char *f4k_ups_key(int u)
 static const char *f4k_ups_label(int u)
 {
 #if G6_HELIXSR_K_BYOF
+    if (u == UPS_HELIXSR_K_HYBRID) return "K HYBRID";
     if (u == UPS_HELIXSR_K) return "HELIXSR K";
 #endif
     return u == UPS_TAA ? "GAME TAA" : u == UPS_FSR4 ? "FSR4-SOLIZ" : u == UPS_FSR4FULL ? "FSR4" : u == UPS_HELIXSR ? "HELIXSR E" : "OFF";
@@ -250,12 +252,13 @@ static bool f4k_live(int pick, uint64_t dcalls, uint64_t dins)
     case UPS_FSR4FULL:
     case UPS_HELIXSR:
 #if G6_HELIXSR_K_BYOF
+    case UPS_HELIXSR_K_HYBRID:
     case UPS_HELIXSR_K:
 #endif
     {
         const int fam =
 #if G6_HELIXSR_K_BYOF
-            pick == UPS_HELIXSR_K ? 3 :
+            pick == UPS_HELIXSR_K_HYBRID ? 4 : pick == UPS_HELIXSR_K ? 3 :
 #endif
             pick == UPS_HELIXSR ? 2 : pick == UPS_FSR4FULL ? 1 : 0;
         /* F4q: and the game's upscaler in its plain shape (in its Focus no block goes in: GAME TAA shows) */
@@ -298,7 +301,7 @@ static bool f4k_render_ok(int pick)
         return false;
     if (pick != UPS_FSR4 && pick != UPS_FSR4FULL && pick != UPS_HELIXSR
 #if G6_HELIXSR_K_BYOF
-        && pick != UPS_HELIXSR_K
+        && pick != UPS_HELIXSR_K && pick != UPS_HELIXSR_K_HYBRID
 #endif
     )
         return true;
@@ -616,7 +619,7 @@ static void f4k_next_step(void)
          * below the post chain FSR4 needs - the GAME TAA step before raises it); s8.83: for the step's render */
         if (pick == UPS_FSR4 || pick == UPS_FSR4FULL || pick == UPS_HELIXSR
 #if G6_HELIXSR_K_BYOF
-            || pick == UPS_HELIXSR_K
+            || pick == UPS_HELIXSR_K || pick == UPS_HELIXSR_K_HYBRID
 #endif
         )
         {
@@ -633,7 +636,7 @@ static void f4k_next_step(void)
                 known = menu_ups_sizes(sz);
             if (known && !f4_has_pair(
 #if G6_HELIXSR_K_BYOF
-                pick == UPS_HELIXSR_K ? 3 :
+                pick == UPS_HELIXSR_K_HYBRID ? 4 : pick == UPS_HELIXSR_K ? 3 :
 #endif
                 pick == UPS_HELIXSR ? 2 : pick == UPS_FSR4FULL ? 1 : 0, sz[0], sz[1], sz[2], sz[3]))
             {
@@ -1196,7 +1199,7 @@ static void f4k_tick(void)
         double cms = -1.0, tms = -1.0, rms = -1.0;
         if (pick == UPS_FSR4 || pick == UPS_FSR4FULL || pick == UPS_HELIXSR
 #if G6_HELIXSR_K_BYOF
-            || pick == UPS_HELIXSR_K
+            || pick == UPS_HELIXSR_K || pick == UPS_HELIXSR_K_HYBRID
 #endif
         )
             f4k_gpu_ms(&cms, &tms, &rms);
@@ -1274,7 +1277,7 @@ static void f4k_tick(void)
                  img, img, f4k_ups_key(pick), rht, sfx, f4k_ups_key(pick),
                  (pick == UPS_FSR4 || pick == UPS_FSR4FULL || pick == UPS_HELIXSR
 #if G6_HELIXSR_K_BYOF
-                  || pick == UPS_HELIXSR_K
+                  || pick == UPS_HELIXSR_K || pick == UPS_HELIXSR_K_HYBRID
 #endif
                  ) && lv >= 0 && lv < F4_NVAR ? f4_var_tab[lv].name : "-",
                  have ? K.lw : 0u, have ? K.lh : 0u, have ? K.ow : 0u, have ? K.oh : 0u, mode,

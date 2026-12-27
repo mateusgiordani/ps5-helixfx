@@ -61,6 +61,14 @@ int main(int argc, char **argv)
     size_t first = 0;
     for (int r = 0; r < 20; r++)
     {
+        // Synthetic K Hybrid compile sequence. The FP32 tail is unpacked while
+        // the stream buffer is still live, then freed before creating images.
+        void *stream = lsfg_malloc(149u << 10);
+        void *code = lsfg_malloc(4404u * sizeof(uint32_t));
+        if (!stream || !code) return 1;
+        load(false, 0, 4404u * sizeof(uint32_t), 1);
+        lsfg_free(code);
+        lsfg_free(stream);
         load(whole, 6080000, 393464, 16);  // HelixSR
         load(whole, 5200000, 160000, 14);  // FSR4 Lite
         load(whole, 11000000, 300000, 14); // FSR4 Full

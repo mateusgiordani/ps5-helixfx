@@ -386,7 +386,7 @@ static void vp_load(void)
 /* ---- presets ---- */
 #define MP_BUILTIN 4
 #define MP_USER_MAX 10
-#define MP_MAXNAMES 6 /* v1.3: MODE_LOCK60_FG == 5 requires 6 names (was 5, silently dropping lock60-fg) */
+#define MP_MAXNAMES 7
 #define MP_AUTO_VAL -2 /* a player's "key=auto": what AUTO picks on this console */
 #define MP_DIR "/data/ps5-fg-presets"
 #define MP_LIST "/data/ps5-framegen-logs/ps5-fg-preset-list.txt"
@@ -413,6 +413,9 @@ struct mp_key
     const char *names[MP_MAXNAMES];
 };
 static const mp_key MP_KEYS[] = {
+#if G6_HELIXSR_K_BYOF
+    {"upscaler", IT_UPSCALER, {"off", "taa", "fsr4", "fsr4full", "helixsr", "helixsr-k", "helixsr-k-hybrid"}},
+#endif
     {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off", "lock60-fg"}},
     {"generator", IT_GEN, {"motion", "lsfg", "fsr3", "motion-x", nullptr, nullptr}},
     {"sharpness", IT_RCAS, {"off", "low", "med", "high", nullptr, nullptr}},
@@ -572,8 +575,22 @@ static int g_out_pick = OUT_1440;   /* the Output picked (OUT_1440 / OUT_4K) */
  * out); PSSR, when the game runs it (mvview.inc hooked its apply), is shown only */
 /* GAME TAA's machinery runs (the live render / output rows apply): GAME TAA itself, or FSR4 on top of it (F4) */
 #if G6_HELIXSR_K_BYOF
-#define MENU_UPS_LIVE(v) ((v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR || (v) == UPS_HELIXSR_K)
+#define MENU_UPS_LIVE(v) ((v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR || (v) == UPS_HELIXSR_K || (v) == UPS_HELIXSR_K_HYBRID)
 static bool hxk_f4_any_present(void);
+static bool hxk_hybrid_present(void);
+static bool menu_k_native_4k;
+static bool menu_k_sizes()
+{
+    if (g_ival[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID)
+    {
+        g_render_size = 2;
+        g_out_pick = OUT_4K;
+        return true;
+    }
+    if (g_ival[IT_UPSCALER] != UPS_HELIXSR_K || menu_k_native_4k) return false;
+    g_out_pick = OUT_1440;
+    return true;
+}
 #else
 #define MENU_UPS_LIVE(v) ((v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR)
 #endif
@@ -729,8 +746,8 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
     {
 #if G6_FSR4_F4
         /* F4m: FSR4-SOLIZ / FSR4 at render = output run as native AA when the table has the pair */
-        const bool naa = (ups == UPS_FSR4 || ups == UPS_FSR4FULL || ups == UPS_HELIXSR) &&
-                         f4_has_pair(ups == UPS_HELIXSR ? 2 : ups == UPS_FSR4FULL ? 1 : 0, sz[0], sz[1], sz[2], sz[3]);
+        const int family = ups - UPS_FSR4;
+        const bool naa = family >= 0 && ups < MD_UPS_PICK && f4_has_pair(family, sz[0], sz[1], sz[2], sz[3]);
 #else
         const bool naa = false;
 #endif
@@ -762,7 +779,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
                                 : "OFF applies at the game’s next reset, or a restart.";
     else if (ups == UPS_FSR4 || ups == UPS_FSR4FULL || ups == UPS_HELIXSR
 #if G6_HELIXSR_K_BYOF
-             || ups == UPS_HELIXSR_K
+             || ups == UPS_HELIXSR_K || ups == UPS_HELIXSR_K_HYBRID
 #endif
     )
     {
@@ -770,7 +787,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
 #if G6_FSR4_F4
         const int fam =
 #if G6_HELIXSR_K_BYOF
-            ups == UPS_HELIXSR_K ? 3 :
+            ups == UPS_HELIXSR_K_HYBRID ? 4 : ups == UPS_HELIXSR_K ? 3 :
 #endif
             ups == UPS_HELIXSR ? 2 : ups == UPS_FSR4FULL ? 1 : 0;
         const bool pair = known && f4_has_pair(fam, sz[0], sz[1], sz[2], sz[3]);
@@ -1055,6 +1072,9 @@ static void menu_refresh(void)
     g_ival[IT_PRESET] = shown >= 0 ? shown : n;
     g_ival[IT_UPSCALER] = menu_upscaler_now(); /* PSSR: shows what runs */
     /* the Upscaling rows show the picks while they can change; greyed, what runs (the Output) or the launch render */
+#if G6_HELIXSR_K_BYOF
+    const bool fixed_k = menu_k_sizes();
+#endif
     const int out_now = menu_out_now();
     /* F5 / F5d: the x3 / x4 layout runs - FSR4 left its 4K pairs out at module start, Output is held at 1440P (it is
      * never live then anyway: f4n_after_fg's F4N_Y_NO). F4o: so does the LSFG layout (g_f4o_lsfg) */
@@ -1087,6 +1107,15 @@ static void menu_refresh(void)
                      : g_ival[IT_UPSCALER] == UPS_PSSR        ? MD_OUT_PSSR_HELP
                      : menu_ul_ready() && !menu_out_live() ? MD_OUT_NOLIVE_HELP
                                                               : MD_OUT_OFF_HELP;
+#if G6_HELIXSR_K_BYOF
+    if (fixed_k && !out_off)
+    {
+        s.out_off = true;
+        s.out_off_help = g_ival[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID
+            ? "K HYBRID runs at 4K. Choose K for 1440P."
+            : "K runs at 1440P. Choose K HYBRID for 4K.";
+    }
+#endif
     s.f4fg_now = __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE); /* F4i */
     s.f5_x3 = s.f4fg_now && g_f5_x3;                            /* F5: on the x3 layout */
     s.f5_x4 = s.f4fg_now && g_f5_x4;                            /* F5d: on the x4 layout */
@@ -1220,6 +1249,7 @@ static bool mp_parse(const char *file, mp_preset &p)
                 vi = UIM_SHOW; /* v1.3: accept uimask=debug alias alongside show */
         }
         const int id = ki >= 0 ? MP_KEYS[ki].id : -1;
+        if (id == IT_UPSCALER && vi == MP_AUTO_VAL) vi = -1;
         if (id >= 0 && vi >= MD_IT[id].nvals) /* FSR3 / HYBRID in a build without FSR3 */
             vi = -1;
         if (id < 0 || vi == -1)
@@ -1521,6 +1551,9 @@ static void menu_read_values(void)
     g_ival[IT_UPSCALER] = flag_on("upscaler-taa") ? UPS_TAA : UPS_OFF; /* OFF unless picked */
 #if G6_FSR4_F4
 #if G6_HELIXSR_K_BYOF
+    menu_k_native_4k = flag_on("hxk-native-4k");
+    if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k-hybrid"))
+        g_ival[IT_UPSCALER] = UPS_HELIXSR_K_HYBRID;
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k"))
         g_ival[IT_UPSCALER] = UPS_HELIXSR_K;
     else
@@ -1752,6 +1785,7 @@ static void menu_write_switches(void)
         flag_set("upscaler-taa", MENU_UPS_LIVE(g_ival[IT_UPSCALER]));
 #if G6_FSR4_F4
 #if G6_HELIXSR_K_BYOF
+        flag_set("upscaler-helixsr-k-hybrid", g_ival[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID);
         flag_set("upscaler-helixsr-k", g_ival[IT_UPSCALER] == UPS_HELIXSR_K);
 #endif
         flag_set("upscaler-helixsr", g_ival[IT_UPSCALER] == UPS_HELIXSR);
@@ -2123,6 +2157,7 @@ static void menu_input(uint32_t b, uint64_t now)
                 (next != UPS_HELIXSR || hx_byof_any_present())
 #if G6_HELIXSR_K_BYOF
                 && (next != UPS_HELIXSR_K || hxk_f4_any_present())
+                && (next != UPS_HELIXSR_K_HYBRID || (hxk_hybrid_present() && menu_out_live() && menu_render_launch_top() >= 0))
 #endif
                )
                 break;
