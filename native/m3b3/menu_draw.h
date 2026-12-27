@@ -165,8 +165,10 @@ enum
     GEN_LSFG,
     GEN_FSR3,
     GEN_XRS,   /* v1.3.1: MOTION-X side-by-side rules on the MOTION backend (0 extra VRAM, live A/B) */
+    GEN_LSFG4, // Keep saved indices 0..3 stable.
     GEN_COUNT
 };
+static inline bool md_is_lsfg(int gen) { return gen == GEN_LSFG || gen == GEN_LSFG4; }
 static inline bool md_is_motion_family(int g)
 {
     return g == GEN_MOTION || g == GEN_XRS;
@@ -347,7 +349,7 @@ struct md_item
     bool info = false;             /* an action row that only tells something: no chevron */
     bool greyed = false;           /* shown, not changeable now (help says why) */
 };
-static const char *const MD_GEN_NAMES[GEN_COUNT] = {"MOTION", "LSFG", "FSR3", "MOTION-X"};
+static const char *const MD_GEN_NAMES[GEN_COUNT] = {"MOTION", "LSFG 3.1", "FSR3", "MOTION-X", "LSFG 4.0"};
 static const md_item MD_IT[IT_COUNT] = {
     {"★", "Preset", 0, {}, ""}, /* values and help from md_state: the built-in presets and the players' own */
 #if G6_FSR4_F4 /* F4d: no generated frames in FSR4 builds - the same modes and switches, named for the real frames */
@@ -355,7 +357,7 @@ static const md_item MD_IT[IT_COUNT] = {
 #else
     {"⚡", "Mode", 6, {"40→120", "60→120", "30→60", "UNLOCKED", "OFF", "LOCK 60 FG", "OTHER"}, ""}, /* help: MD_MODE_HELP */
 #endif
-    {"✦", "Generator", G6_FSR3 ? GEN_COUNT : 2, {"MOTION", "LSFG", "FSR3", "MOTION-X"}, ""},  /* help: MD_GEN_HELP */
+    {"✦", "Generator", G6_FSR3 ? GEN_COUNT : 2, {"MOTION", "LSFG 3.1", "FSR3", "MOTION-X", "LSFG 4.0"}, ""},  /* help: MD_GEN_HELP */
     {"◈", "Sharpness", 4, {"OFF", "LOW", "MED", "HIGH"},
      "FidelityFX RCAS sharpening on real & generated frames.\nSkips HUD elements. Applies at once (SDR + HDR)."},
     {"☀", "Color & contrast", 4, {"OFF", "SUBTLE", "VIVID", "CINEMA"},
@@ -578,7 +580,8 @@ static const char *const MD_GEN_HELP[GEN_COUNT] = {
     "The game’s own motion vectors: the sharpest picture.\nThe character guard (Tuning) keeps the player clean.",
     "Lossless Scaling’s frame generation: the cleanest HUD\nand menus. Its flow scale (Tuning) sets its cost.",
     "AMD FidelityFX FSR 3.1 frame generation: sharp, and\nnative in HDR.",
-    "MOTION-X: FGNG hold 9 + car depth & taillight guard.\nLive A/B beside MOTION in LOCK 60 FG (0 extra VRAM)."};
+    "MOTION-X: FGNG hold 9 + car depth & taillight guard.\nLive A/B beside MOTION in LOCK 60 FG (0 extra VRAM).",
+    "LSFG 4.0 uses image history and 25% flow by default.\nRequires lsfg4.pack in /data/ps5-lsfg."};
 #if G6_FSR4_F4
 /* F4s step 4: the Generator row in FSR4 builds - MOTION / FSR3 beside FSR4 (no LSFG there yet), live. [F4S_MS_*] for
  * FSR3 picked; MOTION's own; LSFG set by hand; Frame gen not running (greyed) */
@@ -623,21 +626,24 @@ static const char *const MD_GEN_F4_OFF_HELP =
  * launch. [pick][run]: the pick differs from the generator this session runs (GEN_*; the diagonal is never shown) */
 static const char *const MD_GEN_NEXT_HELP[GEN_COUNT][GEN_COUNT] = {
     {nullptr, "MOTION at the next launch: restart the game to apply.\nLSFG runs until then.",
-     "MOTION at the next launch: restart the game to apply.\nFSR3 runs until then.", nullptr},
+     "MOTION at the next launch: restart the game to apply.\nFSR3 runs until then.", nullptr, "MOTION selected.\nLSFG 4.0 is running."},
     {"LSFG at the next launch: restart the game to apply.\nMOTION runs until then.", nullptr,
      "LSFG at the next launch: restart the game to apply.\nFSR3 runs until then.",
-     "LSFG at the next launch: restart the game to apply.\nMOTION-X runs until then."},
+     "LSFG at the next launch: restart the game to apply.\nMOTION-X runs until then.", "LSFG 3.1 selected.\nLSFG 4.0 is running."},
     {"FSR3 at the next launch: restart the game to apply.\nMOTION runs until then.",
      "FSR3 at the next launch: restart the game to apply.\nLSFG runs until then.", nullptr,
-     "FSR3 at the next launch: restart the game to apply.\nMOTION-X runs until then."},
+     "FSR3 at the next launch: restart the game to apply.\nMOTION-X runs until then.", "FSR3 selected.\nLSFG 4.0 is running."},
     {nullptr, "MOTION-X at the next launch: restart to apply.\nLSFG runs until then.",
-     "MOTION-X at the next launch: restart to apply.\nFSR3 runs until then.", nullptr}};
+     "MOTION-X at the next launch: restart to apply.\nFSR3 runs until then.", nullptr, "MOTION-X selected.\nLSFG 4.0 is running."},
+    {"LSFG 4.0 selected.\nMOTION is running.", "LSFG 4.0 selected.\nLSFG 3.1 is running.",
+     "LSFG 4.0 selected.\nFSR3 is running.", "LSFG 4.0 selected.\nMOTION-X is running.", nullptr}};
 /* ... and no frame gen this session (Frame gen ON at the next launch, nothing built now): [pick] */
 static const char *const MD_GEN_NONE_HELP[GEN_COUNT] = {
     "MOTION at the next launch: restart the game to apply.\nNo frame gen this session (the FSR4 log says why).",
     "LSFG at the next launch: restart the game to apply.\nNo frame gen this session (the FSR4 log says why).",
     "FSR3 at the next launch: restart the game to apply.\nNo frame gen this session (the FSR4 log says why).",
-    "MOTION-X at the next launch: restart to apply.\nNo frame gen this session (the FSR4 log says why)."};
+    "MOTION-X at the next launch: restart to apply.\nNo frame gen this session (the FSR4 log says why).",
+    "LSFG 4.0 selected.\nFrame generation is inactive."};
 /* F6f: the Multiplier row while the Generator row is on MOTION (x2 only) */
 static const char *const MD_FGMULT_X2_HELP =
     "MOTION is x2 only: 1 generated after each real frame.\nPick Generator FSR3 for DYNAMIC / X3 / X4.";
@@ -759,6 +765,8 @@ static inline int md_f4_gen_next(int cur, int d, int n, bool lsfg_offered)
         order[k++] = GEN_FSR3;
     if (lsfg_offered)
         order[k++] = GEN_LSFG;
+    if (lsfg_offered && n > GEN_LSFG4)
+        order[k++] = GEN_LSFG4;
     int i = -1;
     for (int j = 0; j < k; j++)
         if (order[j] == cur)
@@ -770,11 +778,13 @@ static inline int md_f4_gen_next_for_mode(int cur, int d, int n, bool lsfg_offer
 {
     if (allow_motion)
         return md_f4_gen_next(cur, d, n, lsfg_offered);
-    int order[2], k = 0;
+    int order[3], k = 0;
     if (n > GEN_FSR3)
         order[k++] = GEN_FSR3;
     if (lsfg_offered)
         order[k++] = GEN_LSFG;
+    if (lsfg_offered && n > GEN_LSFG4)
+        order[k++] = GEN_LSFG4;
     if (k == 0)
         return GEN_MOTION;
     int i = -1;
@@ -789,7 +799,7 @@ static inline int md_f4_gen_next_for_mode(int cur, int d, int n, bool lsfg_offer
  * ON, leave it */
 static inline int md_f4fg_for_gen(int f4fg, int gen, int last_on)
 {
-    if (f4fg >= 1 || (gen != GEN_FSR3 && gen != GEN_LSFG))
+    if (f4fg >= 1 || (gen != GEN_FSR3 && !md_is_lsfg(gen)))
         return f4fg;
     return md_f4fg_press(0, last_on);
 }
@@ -896,10 +906,14 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
                       : !same_live    ? MD_GEN_NEXT_HELP[pk][run]
                       : v == GEN_FSR3 ? MD_GEN_F4_FSR3_HELP[s.f4s_gen >= 0 && s.f4s_gen < F4S_MS_COUNT ? s.f4s_gen : 0]
 #if G6_FSR4_LSFG
-                      : v == GEN_LSFG && s.f4t_gen >= 0 /* F4t: offered (/data/ps5-fg-f4t-on) */
+                      : v == GEN_LSFG4 && s.f4t_gen == F4S_MS_FAILED
+                          ? "LSFG 4.0 could not start. Check lsfg4.pack\nin /data/ps5-lsfg and the worker log."
+                      : v == GEN_LSFG4 && (s.f4t_gen <= 0 || s.f4t_gen == F4S_MS_LIVE)
+                          ? MD_GEN_HELP[GEN_LSFG4]
+                      : md_is_lsfg(v) && s.f4t_gen >= 0 /* F4t: offered (/data/ps5-fg-f4t-on) */
                           ? (s.gen_lean ? MD_GEN_F4T_LEAN_HELP : MD_GEN_F4T_HELP)[s.f4t_gen < MD_F4T_MS_COUNT ? s.f4t_gen : 0]
 #endif
-                      : v == GEN_LSFG ? MD_GEN_F4_LSFG_HELP
+                      : md_is_lsfg(v) ? MD_GEN_F4_LSFG_HELP
                       : v == GEN_XRS  ? MD_GEN_F4_XRS_HELP
                                       : MD_GEN_F4_MOTION_HELP;
         }
@@ -1018,17 +1032,17 @@ static void md_build_pages(const md_state &s)
 #endif
     const int npatches = (int)(sizeof(PATCHES) / sizeof(PATCHES[0]));
     /* F4s step 4: an FSR4 build has no LSFG - LSFG set by hand runs MOTION there, and its rows stay away */
-    const int gen = G6_FSR4_F4 && s.v[IT_GEN] == GEN_LSFG ? GEN_MOTION : s.v[IT_GEN];
+    const int gen = G6_FSR4_F4 && md_is_lsfg(s.v[IT_GEN]) ? GEN_MOTION : s.v[IT_GEN];
     int tuning[MD_MAX_ITEMS], n = 0;
     tuning[n++] = IT_HUD;
-    if (gen != GEN_LSFG || s.hdr) /* MOTION, FSR3 and LSFG in HDR read the exact UI masks */
+    if (!md_is_lsfg(gen) || s.hdr) /* MOTION, FSR3 and LSFG in HDR read the exact UI masks */
         tuning[n++] = IT_UIMASK;
     tuning[n++] = IT_SCENE;
-    if (gen == GEN_LSFG || (md_is_motion_family(gen) && !s.hdr))
+    if (md_is_lsfg(gen) || (md_is_motion_family(gen) && !s.hdr))
         tuning[n++] = IT_GUARD;
-    if (gen == GEN_LSFG)
+    if (md_is_lsfg(gen))
         tuning[n++] = IT_FLOW;
-    if (gen == GEN_LSFG && s.hdr)
+    if (md_is_lsfg(gen) && s.hdr)
         tuning[n++] = IT_LSFGHDR;
     /* Overlay position (owner 12-16), before Anti-Lag when Tuning keeps room for it, Anti-Lag, Fan, Save as preset and
      * Look & world (an FSR4 build always: 10 rows at most then); else under Overlay on Game patches (a build with

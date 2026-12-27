@@ -470,7 +470,9 @@ static void test_map(void)
         CHECK(f4o_row_of_one(f4o_one_of_row(v)) == v, "row -> one -> row");
         CHECK(f4o_one_of_row(f4o_row_of_one(v)) == v, "one -> row -> one");
     }
-    CHECK(f4o_row_of_one(-1) == -1 && f4o_row_of_one(3) == -1, "no generator: -1");
+    CHECK(f4o_row_of_one(F5_ONE_LSFG4)==F4O_ROW_LSFG4 && f4o_one_of_row(F4O_ROW_LSFG4)==F5_ONE_LSFG4,
+          "LSFG 4.0 has a distinct live target");
+    CHECK(f4o_row_of_one(-1) == -1 && f4o_row_of_one(99) == -1, "no generator: -1");
     CHECK(f4o_one_of_row(-1) == F5_ONE_MOTION && f4o_one_of_row(3) == F5_ONE_MOTION, "an unknown row: MOTION");
     printf("(12) GEN_* <-> F5_ONE_*\n");
 }

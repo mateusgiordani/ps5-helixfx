@@ -76,14 +76,17 @@ static inline const char *f4o_wait_name(int w)
 #define F4O_ROW_MOTION 0
 #define F4O_ROW_LSFG 1
 #define F4O_ROW_FSR3 2
+#define F4O_ROW_LSFG4 4
 /* a row value -> F5_ONE_* (anything else: MOTION, as menu_read_values reads an unknown flag set) */
 static inline int f4o_one_of_row(int row)
 {
+    if (row == F4O_ROW_LSFG4) return F5_ONE_LSFG4;
     return row == F4O_ROW_FSR3 ? F5_ONE_FSR3 : row == F4O_ROW_LSFG ? F5_ONE_LSFG : F5_ONE_MOTION;
 }
 /* F5_ONE_* -> the row's value; anything else (-1: no frame gen this session) -> -1 */
 static inline int f4o_row_of_one(int one)
 {
+    if (one == F5_ONE_LSFG4) return F4O_ROW_LSFG4;
     return one == F5_ONE_MOTION ? F4O_ROW_MOTION : one == F5_ONE_FSR3 ? F4O_ROW_FSR3 : one == F5_ONE_LSFG ? F4O_ROW_LSFG : -1;
 }
 

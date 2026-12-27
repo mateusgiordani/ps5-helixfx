@@ -9,3 +9,9 @@ CXX=${CXX:-g++}
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
 "$CXX" -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o "$B/f4t_pick_test" "$HERE/f4t_pick_test.cpp"
 "$B/f4t_pick_test"
+
+# Compile the worker's placement code against a counting VMA double.
+sed -n '/^static void f4t_destroy_pool()/,/^static bool f4t_place_after(bool made)/p' "$HERE/../fsr4_f4t.inc" > "$B/placement.inc"
+sed -n '/^static bool f4t_place_after(bool made)/,/^}/p' "$HERE/../fsr4_f4t.inc" | tail -n +2 >> "$B/placement.inc"
+"$CXX" -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$B" "$HERE/f4t_pool_test.cpp" -o "$B/pool"
+"$B/pool"

@@ -54,6 +54,21 @@ int main(int argc,char** argv) {
         assert(r.allocate(gpu,d,h,budget,tiled));
         r.release();
     }
+    // Hybrid's finish: +28.1 MiB for EASU's source, +42.2 MiB more for LS1. The caller's UBO slot is not an image.
+    VkDeviceSize bytes[3]{};
+    for(auto f:{hxk::Finish::none,hxk::Finish::easu,hxk::Finish::ls1}) {
+        assert(r.allocate(gpu,d,h,320ull<<20,false,false,f));
+        const auto budget=bytes[int(f)]=r.charged;
+        assert(!!r.views[7]==(f!=hxk::Finish::none) && !!r.views[9]==(f==hxk::Finish::ls1));
+        r.release();
+        assert(!r.allocate(gpu,d,h,budget-1,false,false,f) && !r.images[9] && !r.memory[12]);
+        assert(r.allocate(gpu,d,h,budget,false,false,f));
+        r.release();
+    }
+    printf("finish: EASU +%llu, LS1 +%llu more\n",(unsigned long long)(bytes[1]-bytes[0]),(unsigned long long)(bytes[2]-bytes[1]));
+    // Host drivers pad images. ps5vk's 256-byte rows give the exact sums.
+    assert(bytes[1]-bytes[0]>=HXK_MID_BYTES && bytes[1]-bytes[0]<HXK_MID_BYTES+(1u<<20));
+    assert(bytes[2]-bytes[1]>=HXK_LS1_BYTES-256 && bytes[2]-bytes[1]<HXK_LS1_BYTES+(1u<<20));
     vkDestroyDevice(d,nullptr);
     vkDestroyInstance(instance,nullptr);
 }

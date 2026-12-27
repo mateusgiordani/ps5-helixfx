@@ -417,7 +417,7 @@ static const mp_key MP_KEYS[] = {
     {"upscaler", IT_UPSCALER, {"off", "taa", "fsr4", "fsr4full", "helixsr", "helixsr-k", "helixsr-k-hybrid"}},
 #endif
     {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off", "lock60-fg"}},
-    {"generator", IT_GEN, {"motion", "lsfg", "fsr3", "motion-x", nullptr, nullptr}},
+    {"generator", IT_GEN, {"motion", "lsfg", "fsr3", "motion-x", "lsfg4", nullptr}},
     {"sharpness", IT_RCAS, {"off", "low", "med", "high", nullptr, nullptr}},
     {"color", IT_COLOR, {"off", "subtle", "vivid", "cinema", nullptr, nullptr}},
     {"blur", IT_BLUR, {"on", "off", nullptr, nullptr, nullptr, nullptr}},
@@ -1050,7 +1050,7 @@ static int menu_f4fg_mult(void)
             __atomic_load_n(&g_f4fg_retrying, __ATOMIC_ACQUIRE) ? 6 : 0;
     const uint32_t c = f5_gens_cap(), cap = c > 1u ? c : 1u, g = __atomic_load_n(&g_gens, __ATOMIC_RELAXED);
     const uint32_t gn = g > cap ? cap : g;
-    if (gn >= 1u && g_fg_size_blocked && g_ival[IT_GEN] != GEN_LSFG)
+    if (gn >= 1u && g_fg_size_blocked && !md_is_lsfg(g_ival[IT_GEN]))
         return 5;
     return gn >= 1u ? (int)gn + 1 : 0;
 }
@@ -1475,11 +1475,18 @@ static void fov_live(void)
              MD_FOV_VA_LIVE, word, pick ? "" : " (OFF: as shipped; no view code at the next launch)");
     }
 }
+#if G6_FSR4_F4 && G6_FSR4_LSFG
+static bool f4t_v2_verified();
+#endif
+static bool menu_lsfg4_available;
 static void menu_read_values(void)
 {
     g_ival[IT_MODE] = menu_mode_from_switches();
 #if G6_FSR3
     g_ival[IT_GEN] = flag_on("fsr3") ? GEN_FSR3
+#if G6_FSR4_F4 && G6_FSR4_LSFG
+                     : menu_lsfg4_available && flag_on("lsfg4") ? GEN_LSFG4
+#endif
                      : flag_on("lsfg") ? GEN_LSFG
                      : (flag_on("xrs") && !flag_on("noxrs")) ? GEN_XRS
                      : GEN_MOTION;
@@ -1591,6 +1598,10 @@ static void menu_read_switches(void)
 {
     vp_load(); /* before mx_load: VI-Patch's entries are left off page 3 */
     mx_load();
+#if G6_FSR4_F4 && G6_FSR4_LSFG
+    // Verify only at launch, never under the pad lock on menu reopen.
+    menu_lsfg4_available = f4t_v2_verified();
+#endif
     menu_read_values();
     g_vp.bmask = md_vp_bmask_of(g_ival[IT_WSTORY], g_ival[IT_FOV], g_ival[IT_OVERLAY]);
     mp_load_user();
@@ -1647,6 +1658,9 @@ static void menu_write_switches(void)
     flag_set("fsr3", gen == GEN_FSR3);
     flag_set("xrs", gen == GEN_XRS);
     flag_set("hybrid", false); /* the hybrid is gone (2026-12-03): an old switch is cleared */
+#endif
+#if G6_FSR4_F4 && G6_FSR4_LSFG
+    flag_set("lsfg4", gen == GEN_LSFG4);
 #endif
     flag_set("lsfg", gen == GEN_LSFG);
     flag_set("mvfg", md_is_motion_family(gen)); /* MOTION and MOTION-X share the mvfg backend */
@@ -2172,7 +2186,9 @@ static void menu_input(uint32_t b, uint64_t now)
         // NODLL build has no LSFG backend.
         next = md_f4_gen_next_for_mode(cur, d, n, false, allow_motion);
 #else
-        next = md_f4_gen_next_for_mode(cur, d, n, f4t_offered(), allow_motion);
+        // Only expose 4.0 with a verified pack. Live preflight rechecks it.
+        const int choices = menu_lsfg4_available ? n : GEN_LSFG4;
+        next = md_f4_gen_next_for_mode(cur, d, choices, f4t_offered(), allow_motion);
 #endif
         g_ival[IT_F4FG] = md_f4fg_for_gen(g_ival[IT_F4FG], next, g_f4fg_last_on); /* all4: FSR3 / LSFG need it ON */
         if (md_is_motion_family(next) && g_ival[IT_FGMULT] > 1)

@@ -52,6 +52,8 @@ int main(int argc,char** argv) {
         const auto pool = (scratch + (16ull<<20) + 0x1fffffull) & ~0x1fffffull;
         assert(mid == 29491200 && scratch == 230501640 && pool == (236ull<<20));
         assert((410ull<<20) - pool == (174ull<<20));
+        assert(mid == HXK_MID_BYTES && HXK_LS1_BYTES == 44237056u);
+        assert(((scratch + HXK_LS1_BYTES + (16ull<<20) + 0x1fffffull) & ~0x1fffffull) == (280ull<<20));
     }
     hxk::Frame f{};
     assert(!hxk::frame(m,f,0,1,0,0));

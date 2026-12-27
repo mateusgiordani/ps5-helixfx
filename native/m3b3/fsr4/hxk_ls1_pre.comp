@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-only
+// Model K Hybrid, optional LS1 finish, pass 1 of 3: scene-linear 1440p colour to the bounded gamma 2.2
+// picture the LS1 network expects. Max-RGB Reinhard keeps hue. Only the network reads this image, so
+// eight bits are enough: hxk_ls1_post.comp takes colour and alpha from the original again.
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D src;
+layout(set=0,binding=1,rgba8) uniform writeonly image2D dst;
+const ivec2 SIZE=ivec2(2560,1440);
+
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(q,SIZE))) return;
+    vec3 c=clamp(texelFetch(src,q,0).rgb,0.0,65504.0);
+    float m=max(c.r,max(c.g,c.b));
+    imageStore(dst,q,vec4(pow(c/(1.0+m),vec3(1.0/2.2)),1.0));
+}

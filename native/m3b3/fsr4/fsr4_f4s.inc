@@ -86,7 +86,7 @@ static struct
  * LSFG in fsr4_f4t.inc), then the new one is built. MOTION is never freed (FSR3 reads its pyramid, LSFG needs its
  * store, and it runs meanwhile). Worker thread. */
 #include "f4o_pick.h"
-static_assert(F4O_ROW_MOTION == GEN_MOTION && F4O_ROW_LSFG == GEN_LSFG && F4O_ROW_FSR3 == GEN_FSR3,
+static_assert(F4O_ROW_MOTION == GEN_MOTION && F4O_ROW_LSFG == GEN_LSFG && F4O_ROW_FSR3 == GEN_FSR3 && F4O_ROW_LSFG4 == GEN_LSFG4,
               "F4W: f4o_pick.h's row values are menu_draw.h's GEN_* (f4o_one_of_row / f4o_row_of_one map them)");
 static struct
 {
@@ -118,7 +118,7 @@ static bool f4o_menu_lean(void)
 }
 static const char *f4o_row_name(int row)
 {
-    return row == GEN_MOTION ? "MOTION" : row == GEN_XRS ? "MOTION-X" : row == GEN_LSFG ? "LSFG" : row == GEN_FSR3 ? "FSR3" : "OTHER";
+    return row == GEN_MOTION ? "MOTION" : row == GEN_XRS ? "MOTION-X" : row == GEN_LSFG4 ? "LSFG 4.0" : row == GEN_LSFG ? "LSFG 3.1" : row == GEN_FSR3 ? "FSR3" : "OTHER";
 }
 /* f4_poll, before f4t_poll / f4s_poll. F4W S2: one generator a session - each change of the row (a press, a preset) is
  * the next launch's; logged with what this session runs (also a row that disagrees with it at the first poll) */
@@ -271,7 +271,7 @@ static int f4o_launch_gen(void)
                                                                                                  : F5_ONE_FSR3;
 #if G6_FSR4_LSFG
     if (f4t_launch_pick())
-        return F5_ONE_LSFG;
+        return f4t_v2 >= 0 ? F5_ONE_LSFG4 : F5_ONE_LSFG;
 #endif
     return F5_ONE_MOTION;
 }
@@ -312,7 +312,7 @@ static uint32_t f4s_default_unused(uint64_t unused[VK_MAX_MEMORY_TYPES])
     uint32_t pt = ~0u;
     if (vmaFindMemoryTypeIndex(g_f4.va, ~0u, &aci, &pt) != VK_SUCCESS)
         pt = ~0u;
-    const uint64_t pf = f4s_pool_free(g_f4.pool) + f4s_pool_free(g_f4fg_pool);
+    const uint64_t pf = f4s_pool_free(g_f4.pool) + f4s_pool_free(g_f4fg_pool) + f4s_pool_free(g_f4t_pool);
     for (uint32_t t = 0; t < VK_MAX_MEMORY_TYPES; t++)
     {
         const VmaStatistics &s = ts.memoryType[t].statistics;

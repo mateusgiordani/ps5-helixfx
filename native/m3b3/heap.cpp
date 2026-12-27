@@ -105,7 +105,7 @@ static void heap_write(const char *b, size_t n)
     if (fd >= 0) {
         if (first) {
             char header[128];
-            char *o = put_s(header, "HelixFX 1.4.1 session pid=");
+            char *o = put_s(header, "HelixFX 1.4.2 session pid=");
             o = put_u(o, getpid());
             o = put_s(o, " offsets relative to heap_write\n");
             (void)!write(fd, header, o-header);
@@ -435,22 +435,29 @@ extern "C" void lsfg_heap_hold_stats(unsigned long long *refused, size_t *larges
     *taken = g_hold_taken;
     heap_unlock();
 }
-/* F4t: the largest freed block kept for reuse (what the compiler's 32 MiB stack takes again; the hold keeps it for
- * that), the largest unused end of a chunk, and the module's chunks (never given back) */
+/* Only page-aligned direct allocations can serve the compiler stack. Ignore
+ * detached mappings pending a kernel release retry. */
+static size_t stack_room_locked(size_t *tail)
+{
+    size_t room = 0, t = 0;
+    for (int i = 0; i < g_nlarge; ++i)
+        if (g_large[i].freed && !((uintptr_t)g_large[i].ptr & (LSFG_PAGE - 1)) && g_large[i].cap > room)
+            room = g_large[i].cap;
+    for (int i = 0; i < g_nchunks; ++i) {
+        const chunk &ch = g_chunks[i];
+        if (!ch.base) continue;
+        const size_t pad = (-(uintptr_t)(ch.base + ch.used)) & (LSFG_PAGE - 1);
+        const size_t left = ch.size - ch.used;
+        if (left > pad && left - pad > t) t = left - pad;
+    }
+    if (tail) *tail = t;
+    return room > t ? room : t;
+}
 extern "C" size_t lsfg_heap_room(size_t *tail, int *chunks)
 {
     heap_lock();
-    size_t room = 0, t = 0;
-    for (int i = 0; i < g_nlarge; i++)
-        if (g_large[i].freed && g_large[i].cap > room)
-            room = g_large[i].cap;
-    for (int i = 0; i < g_nchunks; i++)
-        if (g_chunks[i].size - g_chunks[i].used > t)
-            t = g_chunks[i].size - g_chunks[i].used;
-    if (tail)
-        *tail = t;
-    if (chunks)
-        *chunks = g_nchunks;
+    const size_t room = stack_room_locked(tail);
+    if (chunks) *chunks = g_nchunks;
     heap_unlock();
     return room;
 }
@@ -724,6 +731,19 @@ static bool direct_free(void *p)
     }
     heap_unlock();
     return i >= 0;
+}
+
+/* Turn an available tail into a protected reusable block before shader
+ * uploads. Never fall back to malloc on the game heap. */
+extern "C" int lsfg_heap_prime_stack(int allow_growth)
+{
+    heap_lock();
+    const bool fits = stack_room_locked(nullptr) >= LSFG_HOLD_KEEP;
+    const bool grow = allow_growth && g_nchunks == 1 && !g_pending_chunks;
+    void *p = (fits || grow) && !g_hold
+        ? direct_alloc_locked(LSFG_HOLD_KEEP, LSFG_PAGE, "LSFG stack", __builtin_return_address(0)) : nullptr;
+    heap_unlock();
+    return p && direct_free(p);
 }
 
 /* ---- the arena: the module's own small blocks while a shader is compiled (2026-12-02) ----

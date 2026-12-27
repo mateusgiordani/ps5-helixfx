@@ -1,6 +1,6 @@
 # Uma árvore de desenvolvimento
 
-Desde 21/12/2026, trabalhe em `C:/Users/estum/Projects/ps5-helixsr`, branch `main`. Abra o terminal nessa raiz. A consolidação está na cópia local, inclusive fontes novas ainda fora do índice. Um clone de origin/main ou um arquivo de HEAD não reproduz este estado.
+Desde 21/12/2026, trabalhe na raiz do repositório (`ps5-helixsr` / `ps5-helixfx`), branch `main`. Abra o terminal nessa raiz. A consolidação está na cópia local, inclusive fontes novas ainda fora do índice. Um clone de origin/main ou um arquivo de HEAD não reproduz este estado.
 
 | Área | Local |
 |---|---|

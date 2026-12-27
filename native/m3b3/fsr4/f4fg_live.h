@@ -21,7 +21,9 @@ struct f4fg_selection {
     void reject(int request, int previous)
     {
         rejected = request;
-        fallback = previous == F5_ONE_FSR3 ? F5_ONE_FSR3 : F5_ONE_MOTION;
+        // A failed preflight must retain the other LSFG version if active.
+        fallback = previous != request && (f5_is_lsfg(previous) || previous == F5_ONE_FSR3)
+                     ? previous : F5_ONE_MOTION;
     }
 
     void reset() { rejected = -1; fallback = F5_ONE_MOTION; }

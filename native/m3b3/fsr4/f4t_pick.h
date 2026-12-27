@@ -63,6 +63,12 @@ static inline int f4t_eng(int g)
 /* the flow scale (read once, at the build): 0.5, or 0.375 with /data/ps5-fg-f4t-flow38. The menu's flow75 / flow100
  * (LSFG's own rows in the builds without FSR4) do not fit beside FSR4 (76.9 and 136.7 MiB): passed over, *ignored names
  * the file for the log line (nullptr: none there) */
+#define F4T_FLAG_V2 "/data/ps5-fg-lsfg4"
+static inline unsigned f4t_v2_profile(bool flow25, bool flow33, bool flow50)
+{
+    return flow25 ? 0 : flow33 ? 1 : flow50 ? 2 : 0;
+}
+
 #define F4T_FLOW_DEFAULT 0.5f
 #define F4T_FLOW_SMALL 0.375f
 static inline float f4t_flow_pick(bool flow38, bool flow75, bool flow100, const char **ignored)
@@ -77,6 +83,7 @@ struct f4t_chain_size
 {
     uint32_t images;  /* with memory: 150 + the 1x1 black one */
     uint64_t bytes;   /* w x h x bytes per pixel of each, summed */
+    uint64_t rows;    /* ps5vk_image_storage: non-attachment rows */
     uint64_t rounded; /* each one rounded up to 64 KiB (the console's own sizes are not measured: the placed line says) */
     uint64_t largest; /* the largest one */
     uint32_t fw, fh;  /* the flow extent (mip level 0) */
@@ -86,6 +93,7 @@ static inline void f4t_cs_add(f4t_chain_size &c, uint32_t w, uint32_t h, uint32_
     w = w ? w : 1u; /* lsfg-vk makes every image at least 1x1 */
     h = h ? h : 1u;
     const uint64_t b = (uint64_t)w * h * bpp;
+    c.rows += (((uint64_t)w * bpp + 255) & ~255ull) * h;
     c.images++;
     c.bytes += b;
     c.rounded += (b + 65535u) / 65536u * 65536u;
@@ -156,6 +164,20 @@ static inline f4t_chain_size f4t_chain_bytes(uint32_t w, uint32_t h, float flow,
     }
     f4t_cs_add(c, 1u, 1u, RGBA8); /* lsfg_chain.cpp: the black 1x1 image */
     return c;
+}
+
+/* Six generation slots share five timestamps. Each uses three flag
+ * combinations, plus the mipmaps' zero timestamp. 48 B constants, 256 B binding. */
+#define F4T_UBO_BYTES (16ull * 256)
+#define F4T_PRIME_BYTES (64ull << 20)
+#define F4T_FLAG_FLOW38 "/data/ps5-fg-f4t-flow38"
+static inline uint64_t f4t_pool_bytes(uint32_t w, uint32_t h, float flow)
+{
+    const uint64_t bytes = f4t_chain_bytes(w, h, flow, 4).rows + F4T_UBO_BYTES;
+    /* ps5vk bufferImageGranularity is 128 KiB. Reserve both boundaries
+     * of every UBO even if VMA packs some on the same page. */
+    const uint64_t padding = 2ull * 16 * (128ull << 10);
+    return (bytes + padding + (2ull << 20) - 1) & ~((2ull << 20) - 1);
 }
 
 /* the placement verdict (design 1.1 rung 1, 3.2): YES only when every image and buffer of the chain was made inside the
@@ -272,7 +294,7 @@ static inline int f4t_pick(uint32_t gens, int win_gen, bool freezing, int row, b
         return F4T_GEN_MOTION;
     if (row == 2 && fsr3_can)
         return F4T_GEN_FSR3_LIVE;
-    if (row == 1 && lsfg_offered && lsfg_can)
+    if ((row == 1 || row == 4) && lsfg_offered && lsfg_can)
         return F4T_GEN_LSFG_LIVE;
     return F4T_GEN_MOTION;
 }
@@ -324,13 +346,17 @@ static inline int f4t_menu_state(bool want, int build, bool no_room, bool held4k
  * only with room for the compiler's 32 MiB stack in the heap's own chunks, runs with the heap held (no new chunk), and
  * before each compile stops at the first budget crossed - the chain is taken down, MOTION stays, the game runs on. */
 #define F4T_STACK_NEED (32ull << 20) /* a freed heap block of the compiler's stack size (ps5vk_pipeline.c) */
+static inline uint64_t f4t_prime_cost(uint64_t room, int chunks)
+{
+    return room < F4T_STACK_NEED && chunks == 1 ? F4T_PRIME_BYTES : 0;
+}
 enum
 {
     F4T_ROOM_OK = 0,
     F4T_ROOM_KERNEL = 1, /* the kernel has less than F4T_KFREE_NEED free */
     F4T_ROOM_STACK = 2   /* the heap keeps no freed block of F4T_STACK_NEED: a compile would take a new 64 MiB chunk */
 };
-/* kfree: the kernel's free memory; stack_room: the heap's largest freed block (lsfg_heap_room) */
+/* kfree: the kernel's free memory; stack_room: max(aligned freed block, aligned tail) */
 static inline int f4t_build_room(uint64_t kfree, uint64_t stack_room)
 {
     if (kfree < F4T_KFREE_NEED)
@@ -364,7 +390,7 @@ static inline int f4t_compile_stop(uint64_t refused0, uint64_t refused, uint64_t
 static inline const char *f4t_stop_name(int s)
 {
     return s == F4T_STOP_HEAP    ? "the held heap refused a new chunk (a request went to the game's heap)"
-           : s == F4T_STOP_STACK ? "the heap keeps no freed 32 MiB block for the compiler's stack"
+           : s == F4T_STOP_STACK ? "the heap keeps no usable 32 MiB block for the compiler's stack"
            : s == F4T_STOP_ARENA ? "the compile arena sent requests to the game's heap"
            : s == F4T_STOP_KERNEL ? "the kernel's free memory went down past the build's budget"
                                   : "none";

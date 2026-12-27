@@ -54,12 +54,13 @@ static uint32_t es_marker, *g_es_marker=&es_marker;
 #include "es.inc"
 enum { F4_FSR4_NVAR=1, HX_BYOF_PAIRS=1, HXK_BYOF_PAIRS=1 };
 static bool hxk_requested_rg16, hxk_rg16, hxk_requested_tiled, hxk_tiled;
+static int hxk_requested_ls1, hxk_ls1;
 #include "format.inc"
 #define G6_HELIXSR_K_BYOF 1 /* the K lines of f4_tick are part of what is tested */
 static bool hxk_f4_dump_hold(void) { return false; }
-static constexpr int hxk_hybrid_bytes=236;
+static int hxk_hybrid_bytes=236;
 static struct { int vram_bytes; } g_hxk_pairs[1];
-static void hxk_f4_probe(int) { g_hxk_pairs[0].vram_bytes = hxk_rg16 ? 2 : 1; }
+static void hxk_f4_probe(int) { g_hxk_pairs[0].vram_bytes = hxk_rg16 ? 2 : 1; hxk_hybrid_bytes = hxk_ls1 ? 280 : 236; }
 static void tick(){
 #include "select.inc"
 }
@@ -186,5 +187,11 @@ int main(){
     f4_var_tab[3].scratch=0;g_f4_flag=0;tick();
     assert(hxk_tiled && !hxk_format_changed(4) && !hxk_format_changed(5));
     assert(!g_f4.failed[3] && f4_var_tab[3].scratch==236 && f4_var_tab[2].scratch==1);
-    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images and 4K hold passed");
+    // LS1 finish: only Hybrid drains for it, and it is applied once the old chain is gone. The sharpness counts too.
+    hxk_requested_ls1=3;
+    assert(hxk_format_changed(5) && !hxk_format_changed(4) && !hxk_format_changed(0));
+    tick();assert(hxk_ls1==3 && !hxk_format_changed(5) && f4_var_tab[3].scratch==280);
+    hxk_requested_ls1=5;assert(hxk_format_changed(5));tick();assert(hxk_ls1==5 && f4_var_tab[3].scratch==280);
+    hxk_requested_ls1=0;tick();assert(!hxk_ls1 && f4_var_tab[3].scratch==236);
+    puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images, LS1 finish and 4K hold passed");
 }

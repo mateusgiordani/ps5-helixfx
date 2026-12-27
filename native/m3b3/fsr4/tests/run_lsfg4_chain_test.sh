@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+(
+    cd "$here/../../../../tools/helixsr-byof"
+    python3 -B -c 'import sys,test_pack_lsfg4 as t; sys.stdout.buffer.write(t.fixture())' > "$tmp/synthetic.pack"
+)
+inc=${VULKAN_INCLUDE:-${HX_PSBC:-$HOME/psbc}/t/third_party/Vulkan-Headers/include}
+"${CXX:-c++}" -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-missing-field-initializers \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -I"$inc" "$here/lsfg4_chain_test.cpp" -o "$tmp/test"
+"$tmp/test" "$tmp/synthetic.pack" "$@"

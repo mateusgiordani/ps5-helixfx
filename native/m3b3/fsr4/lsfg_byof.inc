@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SHA-256 compression adapted from native/tool/hash.hpp, Copyright (C) 2026 BlackBearReloaded.
 #pragma once
+#include "lsfg4_graph.h"
+#include <new>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -111,6 +113,7 @@ public:
 // A worker owns the handle from validation through the last module creation.
 // The table stays private, and each payload is checked again on the same fd.
 class ShaderPack {
+    friend class ShaderPackV2;
     int fd = -1;
     uint8_t rows[25][24];
     bool ready = false;
@@ -133,9 +136,9 @@ class ShaderPack {
         return true;
     }
 
-    static uint32_t crc(const uint8_t *p, size_t n)
+    static uint32_t crc(const uint8_t *p, size_t n, uint32_t previous = 0)
     {
-        uint32_t c = ~0u;
+        uint32_t c = ~previous;
         while (n--) {
             c ^= *p++;
             for (int j = 0; j < 8; j++)
@@ -234,6 +237,147 @@ public:
             if (!ok) return false;
         }
         return true;
+    }
+};
+
+// Same fd and bounded shader scratch model as v1. Verification consumes
+// every byte once, including shader structure and all four heap plans.
+// Streaming rechecks each row against the verified in-memory table.
+class ShaderPackV2 {
+    ShaderPack file;
+    v2::Row rows[33];
+    v2::Section sections[5];
+    bool ready = false;
+
+    bool seek(uint32_t pos) { return lseek(file.fd, pos, SEEK_SET) == off_t(pos); }
+
+    // prepare() has already checked the instruction extents and compute entry.
+    // Enforce the per-row storage format, including the two specializations.
+    static bool profile(const uint32_t *code, const v2::Row &row)
+    {
+        unsigned id = row.logical;
+        unsigned format = row.flags == 2 ? 11 : // Rgb10A2
+                          id == 410 || id == 415 ? 7 : // Rg16f
+                          id == 403 || id == 426 || id == 431 ? 9 : 4; // R16f or Rgba8
+        bool storage = false;
+        for (unsigned i = 5; i < row.words; i += code[i] >> 16) {
+            unsigned n = code[i] >> 16, op = code[i] & 65535;
+            if (op == 54 && n != 5) return false;
+            if (op == 17 && (n != 2 || (code[i+1] != 1 && code[i+1] != 49 && code[i+1] != 50)))
+                return false;
+            if (op == 25) {
+                if (n < 9) return false;
+                if (code[i+7] == 2) {
+                    if (code[i+8] != format) return false;
+                    storage = true;
+                }
+            }
+        }
+        return storage;
+    }
+
+    template<class Sink>
+    bool shaders(Sink create, PackSha256 *sha, void *(*allocate)(size_t))
+    {
+        uint32_t crc = 0;
+        for (const auto &r : rows) {
+            size_t n = 4*r.words, changed = 0;
+            auto code = static_cast<uint32_t *>(allocate(n));
+            if (!code) return false;
+            auto raw = reinterpret_cast<uint8_t *>(code);
+            bool ok = file.exact(code, n) && ShaderPack::crc(raw, n) == r.crc;
+            if (ok && sha) {
+                sha->update(raw, n);
+                crc = ShaderPack::crc(raw, n, crc);
+            }
+            auto entry = ok ? ShaderPack::prepare(code, r.words, false, changed) : nullptr;
+            ok = entry && !strcmp(entry, "main") && code[1] >= 0x10000 && code[1] <= 0x10300 &&
+                 code[3] && !code[4] && profile(code, r) &&
+                 create(r.logical, r.flags, code, r.words, entry);
+            free(code);
+            if (!ok) return false;
+        }
+        return !sha || crc == sections[0].crc;
+    }
+
+    bool readGraph(unsigned i, v2::Plan &plan, PackSha256 *sha, uint8_t **keep = nullptr)
+    {
+        auto &s = sections[i+1];
+        auto data = static_cast<uint8_t *>(malloc(s.bytes));
+        auto planner = static_cast<v2::Planner *>(calloc(1, sizeof(v2::Planner)));
+        bool ok = data && planner && file.exact(data, s.bytes) &&
+                  ShaderPack::crc(data, s.bytes) == s.crc &&
+                  planner->validate(data, s.bytes, v2::profiles[i], plan);
+        if (ok && sha) sha->update(data, s.bytes);
+        free(planner);
+        if (ok && keep) *keep = data; // Caller owns this exact validated snapshot.
+        else free(data);
+        return ok;
+    }
+
+public:
+    uint64_t bytes = 0;
+
+    bool verify(const char *path = "/data/ps5-lsfg/lsfg4.pack")
+    {
+        if (file.fd >= 0) return false;
+        file.fd = open(path, O_RDONLY);
+        struct stat st{};
+        v2::Header h;
+        v2::Directory dir;
+        uint64_t end = sizeof h + sizeof rows + sizeof dir + sizeof sections;
+        if (file.fd < 0 || fstat(file.fd, &st) || !S_ISREG(st.st_mode) ||
+            st.st_size < off_t(end) || st.st_size > (16 << 20) || !file.exact(&h, sizeof h) ||
+            !file.exact(rows, sizeof rows) || !file.exact(&dir, sizeof dir) ||
+            !file.exact(sections, sizeof sections)) return false;
+        bytes = uint64_t(st.st_size);
+        if (memcmp(h.magic, "HXLSFG01", 8) || h.headerSize != 96 || h.rowSize != 24 ||
+            h.major != 4 || h.minor || h.count != 33 || h.abi != 2 || h.bytes != bytes ||
+            dir.count != 5 || dir.reserved) return false;
+        for (unsigned i = 0; i < 5; ++i) {
+            auto &s = sections[i];
+            if (memcmp(s.tag, i ? "GRPH" : "SHDR", 4) || s.offset != end ||
+                !s.bytes || s.bytes > bytes-end || (i && s.bytes > v2::maxGraph)) return false;
+            end += s.bytes;
+        }
+        if (end != bytes) return false;
+        end = sections[0].offset;
+        for (unsigned i = 0; i < 33; ++i) {
+            auto &r = rows[i];
+            unsigned id = i == 32 ? 404 : 401+i;
+            if (r.logical != id || r.resource != id || r.offset != end ||
+                r.words < 5 || r.words > 131072 || r.flags != (i == 32 ? 2u : unsigned(i == 30)))
+                return false;
+            end += 4*r.words;
+        }
+        if (end != sections[1].offset) return false;
+
+        PackSha256 sha;
+        uint8_t zeros[32]{};
+        sha.update(reinterpret_cast<const uint8_t *>(&h), 64);
+        sha.update(zeros, 32);
+        sha.update(reinterpret_cast<const uint8_t *>(rows), sizeof rows);
+        sha.update(reinterpret_cast<const uint8_t *>(&dir), sizeof dir);
+        sha.update(reinterpret_cast<const uint8_t *>(sections), sizeof sections);
+        if (!shaders([](auto...) { return true; }, &sha, malloc)) return false;
+        v2::Plan plan;
+        for (unsigned i = 0; i < 4; ++i)
+            if (!readGraph(i, plan, &sha)) return false;
+        ready = sha.matches(h.digest);
+        return ready;
+    }
+
+    bool graph(unsigned i, v2::Plan &plan, uint8_t **keep = nullptr)
+    {
+        return ready && i < 4 && seek(sections[i+1].offset) && readGraph(i, plan, nullptr, keep);
+    }
+
+    template<class Sink>
+    bool stream(Sink create, void *(*allocate)(size_t) = malloc)
+    {
+        if (!ready) return false;
+        ready = false;
+        return seek(sections[0].offset) && shaders(create, nullptr, allocate);
     }
 };
 } // namespace lsfg

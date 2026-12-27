@@ -8,6 +8,7 @@
  * (9) f4t_chain_bytes: the performance set's images at 3840x2160 for flow 0.5 / 0.375 / 0.25 / 0.75 / 1.0 (the design's
  *     numbers, + the 1x1 black image); (10) the status line's eng= and the dry windows. */
 #include "../f4t_pick.h"
+#include "../f5_pick.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -80,6 +81,10 @@ static void test_pick(void)
                   "MOTION window: MOTION whatever the row");
         }
     CHECK(f4t_pick(2, -1, true, 1, true, true, true, true) == F4T_GEN_MOTION, "the freeze: MOTION");
+    CHECK(f4t_pick(1, -1, false, 4, false, true, true, false) == F4T_GEN_LSFG_LIVE,
+          "LSFG 4.0 records the F4t block");
+    CHECK(f4t_pick(1, -1, false, 4, false, true, false, false) == F4T_GEN_MOTION,
+          "unbuilt LSFG 4.0 cannot dispatch");
     CHECK(f4t_pick(2, -1, false, 1, true, true, true, true) == F4T_GEN_LSFG_LIVE, "the LSFG row, gens 2: one LSFG frame");
     CHECK(f4t_pick(1, -1, false, 1, true, false, true, true) == F4T_GEN_MOTION, "the LSFG row not offered: MOTION");
 }
@@ -302,6 +307,19 @@ static void test_row_offer()
 
 int main()
 {
+    constexpr uint64_t MiB = 1ull << 20;
+    CHECK(f4t_chain_bytes(3840,2160,.5f,4).rows + F4T_UBO_BYTES == 37146880, "4K rows and UBOs");
+    CHECK(f4t_chain_bytes(3840,2160,.375f,4).rows + F4T_UBO_BYTES == 21588992, "4K small rows and UBOs");
+    CHECK(f4t_chain_bytes(2560,1440,.5f,4).rows + F4T_UBO_BYTES == 16507392, "1440p rows and UBOs");
+    CHECK(f4t_pool_bytes(3840,2160,.5f) == 40*MiB && f4t_pool_bytes(3840,2160,.375f) == 26*MiB &&
+          f4t_pool_bytes(2560,1440,.5f) == 20*MiB, "one block, 2 MiB rounding");
+    CHECK(!f4t_prime_cost(40*MiB,2) && !f4t_prime_cost(16*MiB,2), "only cold one-chunk heaps may grow");
+    const f5_lsfg_budget cold{40*MiB, f4t_prime_cost(16*MiB,1), F4T_KFREE_NEED};
+    CHECK(cold.fits(216*MiB,64*MiB) && !cold.fits(216*MiB-1,64*MiB) &&
+          !cold.fits(230*MiB,64*MiB-1), "cold admission preserves 80 MiB and checks fragmentation");
+    const f5_lsfg_budget warm{40*MiB, 0, F4T_KFREE_NEED};
+    CHECK(warm.fits(152*MiB,40*MiB) && !warm.fits(152*MiB-1,40*MiB), "warm admission");
+
     test_pick();
     test_guard();
     test_can();

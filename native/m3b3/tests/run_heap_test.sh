@@ -34,4 +34,4 @@ echo "parts, the stack kept:"; "$B/models_heap_keep" 0 16
 "$B/start" 0 208; "$B/start" 1 144
 
 "$CXX" -O1 -std=c++17 "$HERE/heap_spare_test.cpp" "$B/heap_keep.o" "$B/release.o" -o "$B/spare"
-for mode in replay refuse cap slots rollback reclaim; do "$B/spare" "$mode"; done
+for mode in replay refuse cap slots rollback reclaim prime tail; do "$B/spare" "$mode"; done

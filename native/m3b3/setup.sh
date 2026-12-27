@@ -103,7 +103,7 @@ if [ "$G6_FSR4_LSFG" = 1 ]; then
     echo "setup.sh: G6_FSR4_LSFG=1 runs the performance set: not with G6_LSFG_QUALITY=1" >&2
     exit 1
   fi
-  cp "$M3/fsr4/lsfg_byof.inc" /tmp/lsfg-src/
+  cp "$M3/fsr4/lsfg4_chain.inc" "$M3/fsr4/lsfg_byof.inc" "$M3/fsr4/lsfg4_abi.h" "$M3/fsr4/lsfg4_graph.h" /tmp/lsfg-src/
   python3 "$M3/patch_lsfg_diet.py"
 fi
 # 2d. G6_LSFG_QUALITY=1: LSFG 3.1's quality shader set (four channels through alpha..delta, less ghosting, more GPU)
@@ -206,6 +206,7 @@ if [ "${G6_FSR4_F4:-0}" = 1 ]; then
       cp "$M3/fsr4/helixsr_k_byof.inc" /tmp/helixsr_k_byof.inc
       cp "$M3/fsr4/helixsr_k_f4.inc" /tmp/helixsr_k_f4.inc
       cp "$M3/fsr4/hxk_easu_spv.h" /tmp/
+      cp "$M3/fsr4/hxk_ls1_spv.h" "$M3/fsr4/ls1_byof.h" /tmp/
       glslangValidator -V --target-env vulkan1.1 --vn hxk_par_copy_spv "$M3/fsr4/hxk_par_copy.comp" -o /tmp/hxk_par_copy_spv.h || exit 1
     fi
   fi

@@ -14,8 +14,8 @@ namespace lsfg { using u8 = uint8_t; using u32 = uint32_t; }
 EOF
 (
     cd "$here/../../../tools/helixsr-byof"
-    python3 -B -c 'import sys, pathlib, test_pack_lsfg as t; d=pathlib.Path(sys.argv[1]); t.fixtures(d); (d.parent/"source").write_bytes(t.spirv())' "$tmp/packs"
+    python3 -B -c 'import sys, pathlib, test_pack_lsfg as t, test_pack_lsfg4 as v2; d=pathlib.Path(sys.argv[1]); t.fixtures(d); v2.fixtures(d.parent/"v2"); (d.parent/"source").write_bytes(t.spirv())' "$tmp/packs"
 )
 "${CXX:-c++}" -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -fno-sanitize-recover=all -fno-omit-frame-pointer -I"$tmp" "$tmp/lsfg_translate.cpp" "$here/lsfg_byof_test.cpp" -o "$tmp/test"
-"$tmp/test" "$tmp/packs"
+"$tmp/test" "$tmp/packs" "$@"

@@ -35,6 +35,21 @@ enum
 #define F5_HEADROOM (80ull << 20) /* left free for the game after both pools (fsr4_f4.inc F4FG_HEADROOM) */
 #define F5_M8 (8ull << 20)
 
+/* The store, chain and possible compiler chunk are separate allocations.
+ * Charge all three to the sum, only the largest to the contiguous limit. */
+static inline uint64_t f5_lsfg4_pool(unsigned profile)
+{
+    return uint64_t(profile == 0 ? 12 : profile == 2 ? 36 : 18) << 20;
+}
+
+struct f5_lsfg_budget {
+    uint64_t chain, prime, scratch;
+    uint64_t extra() const { return chain + prime + scratch; }
+    bool fits(uint64_t sum, uint64_t big) const {
+        return big >= chain && big >= prime && sum >= extra() + F5_HEADROOM;
+    }
+};
+
 /* X3 / X4: FSR4 with its 1440p pairs only (need_1440) beside `pool`, F5_HEADROOM left, the largest block holding each.
  * need_1440 0 (the table has no 1440p-output pair) or pool 0 (refused): never - the Output rule: x3 and x4 run with
  * Output 1440P only, so without a 1440p pair there is no such layout */
@@ -92,15 +107,20 @@ enum
 {
     F5_ONE_MOTION = 0,
     F5_ONE_FSR3 = 1,
-    F5_ONE_LSFG = 2
+    F5_ONE_LSFG = 2,
+    F5_ONE_LSFG4 = 3
 };
+static inline bool f5_is_lsfg(int one)
+{
+    return one == F5_ONE_LSFG || one == F5_ONE_LSFG4;
+}
 static inline int f5_tier_one(uint64_t sum, uint64_t big, uint64_t need_all, uint64_t need_1440, uint64_t pool1,
                               uint64_t pool2, uint64_t pool3, bool x3_asked, bool x4_asked, int gen, bool *passed,
                               uint64_t *take)
 {
     const bool fsr3 = gen == F5_ONE_FSR3;
     *passed = !fsr3 && (x3_asked || x4_asked);
-    if (gen == F5_ONE_LSFG && f5_fits_1440(sum, big, need_1440, pool1))
+    if (f5_is_lsfg(gen) && f5_fits_1440(sum, big, need_1440, pool1))
     {
         *take = need_1440;
         return F5_TIER_LSFG;
@@ -146,7 +166,7 @@ static inline int f5_tier_w(uint64_t sum, uint64_t big, uint64_t need_all, uint6
 {
     const bool fsr3 = gen == F5_ONE_FSR3;
     *passed = !fsr3 && (a.x3 || a.x4);
-    if (gen == F5_ONE_LSFG)
+    if (f5_is_lsfg(gen))
     {
         if (a.lsfg_4k && f5_fits_all(sum, big, need_all, p.lsfg))
         {
@@ -291,7 +311,7 @@ static inline bool f5_mode_asks_x3(bool hz120, bool gens0, bool gens1, bool fps_
                                    bool out_4k)
 {
     return hz120 && !gens0 && !gens1 && !fps_unlock && (fps_40 || !fps_full) && !out_4k &&
-           (gen == F5_ONE_FSR3 || gen == F5_ONE_LSFG);
+           (gen == F5_ONE_FSR3 || f5_is_lsfg(gen));
 }
 
 /* How many generated frames a real frame may carry in an FSR4 build. fg_on: Frame gen was built this session.

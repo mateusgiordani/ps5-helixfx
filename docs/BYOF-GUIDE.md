@@ -25,7 +25,9 @@ The payload automatically creates these directories on `/data` (mode `0777`) and
 | `/data/helixsr/model-k-w32-<in>-<out>.hxbin` | **HelixSR K** (remaining 4 pairs) | `HXPS5K01` (Wave32) | Dynamically probed by runtime once verified traces & signatures are registered in `pack_hxkbin.py` and `hxk_bundle.h` |
 | `/data/helixsr/fsr4-f8-lite.f4bin` | **FSR4-SOLIZ LITE** (external F8) | `F4PS5B01` | Streamed on demand; size and FNV-64 matched against the compiled ELF |
 | `/data/helixsr/fsr4-f8-full.f4bin` | **FSR 4.1.2 Full** (external F8) | `F4PS5B01` | Streamed on demand (`~4.0–4.5 ms` GPU at `720p → 1440p`, `149.7 MiB` VRAM) |
-| `/data/ps5-lsfg/Lossless.dll` | **LSFG** frame generator (optional) | User's own Steam DLL | Required **only** if selecting LSFG; `MOTION` and `FSR3` work without it |
+| `/data/ps5-lsfg/lsfg.pack` | **LSFG 3.1** frame generator (optional) | `HXLSFG01` ABI v1 (`pack_lsfg.py`) | Built offline from your own Steam LS 3.1/3.2 `Lossless.dll` (`1.68–1.74 ms` GPU on Base PS5, `40 MiB` pool, `76/76` disk-cached) |
+| `/data/ps5-lsfg/lsfg4.pack` | **LSFG 4.0** frame generator (optional) | `HXLSFG01` ABI v2 (`pack_lsfg4.py`) | Built offline from your own Steam LS 3.3.0.0 `Lossless.dll` (`8.1 MiB` aliased network at `4K 25%`, separate `LSFG 4.0` menu entry) |
+| `/data/ps5-lsfg/ls1.pack` | **LS1 Performance** finish for `HELIXSR K HYBRID` (optional) | `HXLS1001` (`pack_ls1.py`) | Built offline from your own Steam `Lossless.dll` (`+0.22 ms` over EASU on Base PS5, `+3.45 dB` PSNR-Y; opt-in `/data/ps5-fg-hxk-ls1`) |
 
 **Filename fallback & partial installs:**
 - You only need to install the files for the upscalers and resolution pairs you actually want to use. At startup, ViceFX reads only the small headers of present bundles and reserves VRAM solely for eligible installed profiles; any unmatched pair safely falls back to `GAME TAA`.

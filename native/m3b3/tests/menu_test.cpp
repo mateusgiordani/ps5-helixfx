@@ -2957,6 +2957,12 @@ static void test_f4t_menu(void)
           "offered: from OTHER, an end");
     CHECK(md_f4_gen_next(GEN_MOTION, 1, 2, true) == GEN_LSFG && md_f4_gen_next(GEN_LSFG, 1, 2, true) == GEN_MOTION,
           "offered, no FSR3: MOTION <-> LSFG");
+    CHECK(md_f4_gen_next(GEN_LSFG4,-1,GEN_COUNT,true)==GEN_LSFG &&
+          md_f4_gen_next(GEN_LSFG,1,GEN_LSFG4,true)==GEN_MOTION &&
+          md_f4_gen_next_for_mode(GEN_LSFG,1,GEN_LSFG4,true,false)==GEN_FSR3 &&
+          md_f4fg_for_gen(0,GEN_LSFG4,1)==1, "4.0 reverse, absent pack and FG activation");
+    CHECK(!strcmp(MD_IT[IT_GEN].vals[GEN_LSFG],"LSFG 3.1") &&
+          !strcmp(MD_IT[IT_GEN].vals[GEN_LSFG4],"LSFG 4.0"), "distinct LSFG names");
     /* v1.3.1: GEN_XRS (MOTION-X) side-by-side stepping inside LOCK 60 FG and gated out outside it */
     CHECK(md_f4_gen_next(GEN_MOTION, 1, GEN_COUNT, false) == GEN_XRS &&
               md_f4_gen_next(GEN_XRS, 1, GEN_COUNT, false) == GEN_FSR3 &&
@@ -2965,11 +2971,13 @@ static void test_f4t_menu(void)
     CHECK(md_f4_gen_next(GEN_MOTION, 1, GEN_COUNT, true) == GEN_XRS &&
               md_f4_gen_next(GEN_XRS, 1, GEN_COUNT, true) == GEN_FSR3 &&
               md_f4_gen_next(GEN_FSR3, 1, GEN_COUNT, true) == GEN_LSFG &&
-              md_f4_gen_next(GEN_LSFG, 1, GEN_COUNT, true) == GEN_MOTION,
+              md_f4_gen_next(GEN_LSFG, 1, GEN_COUNT, true) == GEN_LSFG4 &&
+              md_f4_gen_next(GEN_LSFG4, 1, GEN_COUNT, true) == GEN_MOTION,
           "v1.3.1 offered: MOTION -> MOTION-X -> FSR3 -> LSFG -> MOTION");
     CHECK(md_f4_gen_next_for_mode(GEN_XRS, 1, GEN_COUNT, false, false) == GEN_FSR3 &&
               md_f4_gen_next_for_mode(GEN_FSR3, 1, GEN_COUNT, true, false) == GEN_LSFG &&
-              md_f4_gen_next_for_mode(GEN_LSFG, 1, GEN_COUNT, true, false) == GEN_FSR3,
+              md_f4_gen_next_for_mode(GEN_LSFG, 1, GEN_COUNT, true, false) == GEN_LSFG4 &&
+              md_f4_gen_next_for_mode(GEN_LSFG4, 1, GEN_COUNT, true, false) == GEN_FSR3,
           "v1.3.1: MOTION & MOTION-X gated out outside LOCK 60 FG");
     check_help(MD_GEN_HELP[GEN_XRS], "Generator MOTION-X (non-F4)");
 #if G6_FSR4_F4
@@ -2993,6 +3001,13 @@ static void test_f4t_menu(void)
 #endif
     CHECK(cases == 20, "%d cases", cases);
 #if G6_FSR4_F4 && G6_FSR4_LSFG
+    for (int st=0; st<MD_F4T_MS_COUNT; ++st) {
+        md_item rows[3];
+        gen_rows(true,GEN_LSFG4,F4S_MS_WAIT,rows,st,GEN_LSFG4,-1,true);
+        check_help(rows[0].help,"LSFG 4.0 state");
+        if (st==F4S_MS_FAILED)
+            CHECK(strstr(rows[0].help,"lsfg4.pack")!=nullptr,"LSFG 4 needs its own pack");
+    }
     static_assert((int)MD_F4T_MS_4K == (int)F4S_MS_COUNT && (int)MD_F4T_MS_COUNT == (int)F4S_MS_COUNT + 2, "LSFG's states after FSR3's");
     for (int i = 0; i < MD_F4T_MS_COUNT; i++)
     {

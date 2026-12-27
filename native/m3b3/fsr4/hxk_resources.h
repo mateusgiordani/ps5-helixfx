@@ -6,12 +6,14 @@
 #include "hxk_bundle.h"
 
 namespace hxk {
+// Hybrid's 4K finish: K's 1440p output for EASU, and the network's input and residual for LS1.
+enum class Finish { none, easu, ls1 };
 struct Resources {
     VkDevice dev{};
     VkBuffer buffers[3]{}; // arena, exposure sums, reduction
-    VkImage images[7]{};   // roles 80..86
-    VkImageView views[7]{};
-    VkDeviceMemory memory[10]{};
+    VkImage images[10]{};  // roles 80..86, then the finish: 1440p output, LS1 input, LS1 residual
+    VkImageView views[10]{};
+    VkDeviceMemory memory[13]{};
     VkDeviceSize charged{}, expo{}; // expo: bytes of each exposure buffer
     Resources() = default;
     Resources(const Resources&) = delete;
@@ -28,7 +30,7 @@ struct Resources {
     }
 
     bool allocate(VkPhysicalDevice gpu,VkDevice device,const HxkHeader& h,
-                  VkDeviceSize remaining,bool tiles=false,bool rg16=false) {
+                  VkDeviceSize remaining,bool tiles=false,bool rg16=false,Finish finish=Finish::none) {
         const HxkLayout& l=h.layout;
         if(dev || !gpu || !device || l.ow!=2560 || l.oh!=1440 || l.w84!=5120 ||
            l.h84!=2880 || l.w86!=640 || l.h86!=384 || l.win[3]!=80946432) return false;
@@ -40,9 +42,10 @@ struct Resources {
         vkGetPhysicalDeviceMemoryProperties(gpu,&types);
         dev=device; expo=hxk_expo_bytes(&h);
         auto fail=[&]() { release(); return false; };
-        VkMemoryAllocateInfo alloc[10]{};
-        VkFormat format[7]{};
-        for(unsigned j=0;j<10;j++) {
+        const unsigned total=finish==Finish::ls1 ? 13 : finish==Finish::easu ? 11 : 10;
+        VkMemoryAllocateInfo alloc[13]{};
+        VkFormat format[10]{};
+        for(unsigned j=0;j<total;j++) {
             VkMemoryRequirements req{};
             if(j<3) {
                 VkBufferCreateInfo b{};
@@ -58,13 +61,15 @@ struct Resources {
                 a.imageType=VK_IMAGE_TYPE_2D;
                 a.format=format[i]=i<2 ? VK_FORMAT_R16G16_SFLOAT :
                     i==4 || i==5 ? (rg16 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16_SFLOAT) :
+                    i==8 ? VK_FORMAT_R8G8B8A8_UNORM : i==9 ? VK_FORMAT_R16_SFLOAT :
                                                             VK_FORMAT_R16G16B16A16_SFLOAT;
                 a.extent=i<2 ? VkExtent3D{1,1,1} : i<4 ? VkExtent3D{l.ow,l.oh,1} :
-                         i<6 ? VkExtent3D{l.w84,l.h84,1} : VkExtent3D{l.w86,l.h86,1};
+                         i<6 || i==9 ? VkExtent3D{l.w84,l.h84,1} : i==6 ? VkExtent3D{l.w86,l.h86,1} :
+                         VkExtent3D{l.ow,l.oh,1};
                 a.samples=VK_SAMPLE_COUNT_1_BIT;
                 a.mipLevels=a.arrayLayers=1;
                 a.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-                if(tiles && i>=2) a.usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+                if(tiles && i>=2 && i<7) a.usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
                 if(vkCreateImage(dev,&a,nullptr,&images[i])!=VK_SUCCESS) return fail();
                 vkGetImageMemoryRequirements(dev,images[i],&req);
             }
@@ -81,7 +86,7 @@ struct Resources {
             m.memoryTypeIndex=t;
         }
         // Separate allocations at offset zero meet each resource's alignment.
-        for(unsigned j=0;j<10;j++) {
+        for(unsigned j=0;j<total;j++) {
             if(vkAllocateMemory(dev,&alloc[j],nullptr,&memory[j])!=VK_SUCCESS) return fail();
             if(j<3) {
                 if(vkBindBufferMemory(dev,buffers[j],memory[j],0)!=VK_SUCCESS) return fail();

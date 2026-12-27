@@ -23,6 +23,7 @@ void lsfg_heap_init(void *(*)(size_t), void (*)(void *), void *(*)(size_t, size_
 size_t lsfg_heap_room(size_t *tail, int *chunks);
 size_t lsfg_heap_stack_taken(size_t *cap);
 int lsfg_heap_stack_ready(void);
+int lsfg_heap_prime_stack(int);
 size_t lsfg_heap_spared(int *chunks);
 void lsfg_heap_hold(int, size_t);
 void lsfg_heap_hold_stats(unsigned long long *, size_t *, size_t *);
@@ -233,6 +234,24 @@ static int slots_case(void)
 int main(int argc, char **argv)
 {
     lsfg_heap_init(sys_malloc, sys_free, sys_calloc, sys_realloc, sys_pm);
+    if (argc > 1 && (!strcmp(argv[1], "prime") || !strcmp(argv[1], "tail"))) {
+        const bool cold = !strcmp(argv[1], "prime");
+        void *fill = lsfg_malloc((cold ? 48 : 24)*M);
+        CHECK(fill && lsfg_heap_room(nullptr, nullptr) == (cold ? 16 : 40)*M, "initial tail");
+        if (cold) CHECK(!lsfg_heap_prime_stack(0) && g_kernel_allocs == 1, "growth not admitted");
+        CHECK(lsfg_heap_prime_stack(cold) && lsfg_heap_prime_stack(0), "prime once and reuse");
+        lsfg_heap_hold(1, 0);
+        void *upload = lsfg_malloc(2*M);
+        void *stack = lsfg_malloc(STACK);
+        CHECK(upload && stack && g_kernel_allocs == (cold ? 2 : 1), "held stack after upload");
+        lsfg_free(stack);
+        lsfg_free(upload);
+        lsfg_heap_hold(0, 0);
+        CHECK(lsfg_heap_room(nullptr, nullptr) >= STACK, "room for next compile");
+        lsfg_free(fill);
+        CHECK(lsfg_heap_reclaim() == (cold ? 128 : 64)*M, "all chunks released");
+        return done("LSFG compiler stack");
+    }
     if (argc > 1 && !strcmp(argv[1], "reclaim")) {
         setup(M/2);
         int own = 0;

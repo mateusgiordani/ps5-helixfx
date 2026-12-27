@@ -1561,7 +1561,7 @@ static void f4_mem_report(const char *when, uint64_t want, bool worker)
         size_t tail = 0;
         int chunks = 0;
         const size_t room = lsfg_heap_room(&tail, &chunks);
-        n += snprintf(s + n, sizeof(s) - (size_t)n, " | module heap %d chunks, largest freed block %.1f MiB, chunk end %.1f MiB",
+        n += snprintf(s + n, sizeof(s) - (size_t)n, " | module heap %d chunks, stack room %.1f MiB, chunk end %.1f MiB",
                       chunks, (double)room / 1048576.0, (double)tail / 1048576.0);
         lsfg_heap_space_t h;
         lsfg_heap_space(&h);
@@ -1778,6 +1778,7 @@ static void hx_byof_init_variants(void)
     static_assert(HXK_BYOF_NVAR == HXK_BYOF_PAIRS + 1, "K variant count");
     hxk_requested_rg16 = hxk_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_requested_tiled = hxk_tiled = sw_on(HXK_TILED_FLAG);
+    hxk_requested_ls1 = hxk_ls1 = hxk_ls1_pick();
     hxk_native_4k = sw_on(HXK_NATIVE_4K_FLAG);
     hxk_f4_probe(g_f4.max_extent_2d);
     for (int i = 0; i < HXK_BYOF_PAIRS; i++)
@@ -1995,7 +1996,7 @@ static VkResult f4_dpool_make(void)
 #if G6_HELIXSR_BYOF
     VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1024}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 257}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 512},
-                                  {VK_DESCRIPTOR_TYPE_SAMPLER, 256}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}};
+                                  {VK_DESCRIPTOR_TYPE_SAMPLER, 256}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5}};
     VkDescriptorPoolCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dci.maxSets = 257;
 #else
@@ -2277,7 +2278,12 @@ static int f4_build_steps(const f4_variant &V)
 /* one step: one of the chain's compiles (13 or 14), the memory, the sets */
 static void f4_build_step(void)
 {
-    if (g_f4.step == 0 && !f4_pool_ensure(g_f4.var))
+    bool pool_ok = g_f4.step != 0 || f4_pool_ensure(g_f4.var);
+#if G6_HELIXSR_K_BYOF
+    if (!pool_ok && f4_var_tab[g_f4.var].family == 4 && hxk_ls1_drop("not enough VRAM"))
+        pool_ok = f4_pool_ensure(g_f4.var); /* the smaller EASU chain */
+#endif
+    if (!pool_ok)
     {
         f4_variant_fail("NOT ENOUGH MEMORY", true, true);
         return;
@@ -3154,6 +3160,7 @@ static bool f4t_holds_4k(void); /* Output 4K waits while LSFG is still to be bui
 static bool worker_run(void (*fn)(void *), void *arg, uint32_t timeout_ms); /* loop_label_inline.inc (below) */
 static bool g_f4fg_asked = false; /* Frame gen ON at launch */
 static VmaPool g_f4fg_pool = VK_NULL_HANDLE;
+static VmaPool g_f4t_pool = VK_NULL_HANDLE; /* F4t chain, independent of the store */
 static uint64_t g_f4fg_pool_bytes = 0;
 static uint64_t g_f4fg_need = 0; /* F4m: the pool f4fg_build sized (kept even when it then refused) */
 static uint64_t g_f4fg_store_bytes = 0; /* F4n: the store's share of it (the frame ring + the output images, placed first) */
@@ -3323,6 +3330,20 @@ static uint64_t f4fg_size(VkDevice device, VmaAllocator allocator, const f5_layo
  * switch. The x4 layout is the x3 layout and more: g_f5_x3 is set with it, so everything x3 does (the 1440p pairs
  * only, Output held, Mode 40->120 with two) holds there too; g_f5_x4 adds the third output */
 #define F5_X4_FLAG "/data/ps5-fg-f4-x4"
+#if G6_FSR4_LSFG
+#include "f4t_pick.h"
+// Latched at launch or live preflight, before charging the store.
+static int f4t_v2 = -1;
+static f5_lsfg_budget f4fg_lsfg_budget()
+{
+    int chunks = 0;
+    const size_t room = lsfg_heap_room(nullptr, &chunks);
+    const float flow = sw_on(F4T_FLAG_FLOW38) ? F4T_FLOW_SMALL : F4T_FLOW_DEFAULT;
+    return {f4t_v2 >= 0 ? f5_lsfg4_pool(f4t_v2) : f4t_pool_bytes(LSFG_W, LSFG_H, flow), f4t_prime_cost(room, chunks), F4T_KFREE_NEED};
+}
+#else
+static f5_lsfg_budget f4fg_lsfg_budget() { return {}; }
+#endif
 static_assert(F5_HEADROOM == F4FG_HEADROOM, "f5_pick.h keeps the game's headroom of f4fg_build");
 /* F4o (f5_pick.h f5_tier_one, f4o_pick.h): the Generator row's pick at launch - F5_ONE_* (fsr4_f4s.inc) */
 static int f4o_launch_gen(void);
@@ -3347,7 +3368,11 @@ static bool f4_menu_own_block(void)
     return !asked || (f4o_launch_gen() == F5_ONE_MOTION && !f4o_live_why());
 }
 static void f4o_row_poll(void); /* f4_poll: when the Generator row last changed */
-static const char *const F4O_GEN_NAME[3] = {"MOTION", "FSR3", "LSFG"};
+static const char *const F4O_GEN_NAME[4] = {"MOTION", "FSR3", "LSFG 3.1", "LSFG 4.0"};
+static inline const char *f4o_gen_name(int gen)
+{
+    return (unsigned)gen < 4u ? F4O_GEN_NAME[gen] : "OTHER";
+}
 /* F4W S0 (THIET-KE-F4W-ONE-GEN.md 1.3, 6.2): what one generator a session would leave the game, from this launch's own
  * sizes (the parts f4fg_size had the driver size, the kernel now): MOTION x2 beside FSR4's 4K pairs; FSR3 lean (no dilated
  * image, no level 0, its share of the keys) at x2 beside the 4K pairs, at x3 / x4 beside the 1440p pairs only / the 4K
@@ -3368,7 +3393,7 @@ static void f4w_dry_line(uint64_t sum, uint64_t all, uint64_t n1440)
     const uint64_t p2 = f5_fg_pool_parts(&q, g, f5_fg_layout(true, false, false), pf, F4FG_MARGIN, &s, &m);
     const uint64_t p3 = f5_fg_pool_parts(&q, g, f5_fg_layout(true, true, false), pf, F4FG_MARGIN, &s, &m);
     const uint64_t p4 = f5_fg_pool_parts(&q, g, f5_fg_layout(true, true, true), pf, F4FG_MARGIN, &s, &m);
-    const uint64_t pl = f5_fg_pool_parts(&q, g, f5_fg_layout(true, false, false), F5_PARTS_LSFG, F4FG_MARGIN, &s, &m);
+    const uint64_t pl = f4fg_lsfg_budget().extra() + f5_fg_pool_parts(&q, g, f5_fg_layout(true, false, false), F5_PARTS_LSFG, F4FG_MARGIN, &s, &m);
     const auto kept = [&](uint64_t fsr4, uint64_t pool) {
         return (double)((int64_t)sum - (int64_t)fsr4 - (int64_t)pool) / 1048576.0;
     };
@@ -3422,18 +3447,19 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
      * F5_PARTS_LSFG, the parts the driver sized above) and f5_tier_w tries FSR4's 4K pairs first with
      * /data/ps5-fg-f4t-4k, then its 1440p pairs; neither fits: no frame gen this session, never MOTION's layout.
      * MOTION and FSR3 picks, and the legacy layout: f5_tier_one, to the byte (FSR3's lean pools are S4) */
-    const bool lean = !g_f4o_live && gen == F5_ONE_LSFG;
+    const bool lean = !g_f4o_live && f5_is_lsfg(gen);
     uint64_t store_l = 0, tags_l = 0;
     const uint64_t pool_l = lean && !off && pool ? f5_fg_pool_parts(&g_f4w_q, g_f4w_gran, f5_fg_layout(true, false, false),
                                                                    F5_PARTS_LSFG, F4FG_MARGIN, &store_l, &tags_l)
                                                  : 0;
+    const auto lsfg = lean ? f4fg_lsfg_budget() : f5_lsfg_budget{};
     const bool l4k_asked = lean && f4t_4k_asked();
     int tier = F5_TIER_F4N;
     if (lean)
     {
         const f5_pools pp = {off ? 0 : pool, pool3, pool4, pool_l};
         const f5_asks aa = {x3_flag, x4_flag, l4k_asked};
-        tier = f5_tier_w(sum, big, all, n1440, pp, aa, gen, &passed, take);
+        tier = f5_tier_w(lsfg.fits(sum, big) ? sum - lsfg.extra() : 0, big, all, n1440, pp, aa, gen, &passed, take);
     }
     else
         tier = f5_tier_one(sum, big, all, n1440, off ? 0 : pool, pool3, pool4, x3_flag, x4_flag, gen, &passed, take);
@@ -3449,27 +3475,27 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
         F4L("F4o: one generator at a time - the Generator row at launch: %s; the layout is sized for it alone (MOTION: x2; "
             "FSR3: x2 / x3 / x4 as asked; LSFG: FSR4's 1440p pairs + the x2 store). FSR3 and LSFG are built only while the "
             "row picks them, each freed when the row leaves it - F4W's legacy layout (%s): the row switches live\n",
-            F4O_GEN_NAME[gen], live_why);
+            f4o_gen_name(gen), live_why);
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4o: legacy layout (%s): the Generator row switches live\n",
              live_why);
     }
     else
     {
         F4L("F4o: one active generator - built for %s (the row at launch); a generator change drains the current layout before rebuilding\n",
-            F4O_GEN_NAME[gen]);
+            f4o_gen_name(gen));
         flog("/data/ps5-framegen-logs/ps5-worker.txt",
              "fsr4 F4o: one active generator - built for %s (the row at launch); generator changes drain before rebuilding\n",
-             F4O_GEN_NAME[gen]);
+             f4o_gen_name(gen));
     }
     f4w_dry_line(sum, all, n1440); /* F4W S0: the layouts one generator a session would have (a log line) */
     if (passed)
     {
         F4L("F4o: %s%s%s passed over: x3 / x4 are FSR3's (two / three generated frames a real one), the row is %s (one a "
             "block) - the x2 store (pool %.1f MiB) and the rule below\n",
-            x3_flag ? F5_X3_FLAG : "", x3_flag && x4_flag ? " and " : "", x4_flag ? F5_X4_FLAG : "", F4O_GEN_NAME[gen],
+            x3_flag ? F5_X3_FLAG : "", x3_flag && x4_flag ? " and " : "", x4_flag ? F5_X4_FLAG : "", f4o_gen_name(gen),
             (double)pool / 1048576.0);
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4o: x3 / x4 asked, the Generator is %s at launch: x2 layout\n",
-             F4O_GEN_NAME[gen]);
+             f4o_gen_name(gen));
     }
     if (lean)
     {
@@ -3477,8 +3503,8 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
          * 1440p pairs only + the store alone - or no frame gen this session */
         const bool k4 = tier == F5_TIER_LSFG_4K;
         const uint64_t fsr4 = k4 ? all : n1440;
-        const int64_t keptl = (int64_t)sum - (int64_t)fsr4 - (int64_t)pool_l;
-        const int64_t kept4 = (int64_t)sum - (int64_t)all - (int64_t)pool_l;
+        const int64_t keptl = (int64_t)sum - (int64_t)fsr4 - (int64_t)pool_l - (int64_t)lsfg.extra();
+        const int64_t kept4 = (int64_t)sum - (int64_t)all - (int64_t)pool_l - (int64_t)lsfg.extra();
         if (g_f4o_nogen)
         {
             const int64_t short1 = (int64_t)F4FG_HEADROOM - keptl;
@@ -3533,7 +3559,7 @@ static bool f4q_diet_decide(VkDevice device, VmaAllocator allocator, uint64_t al
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr4 F4o: LSFG layout (FSR4 1440p pairs + the x2 store)\n");
         return true; /* the diet store's paths, one output and one pyramid */
     }
-    if (gen == F5_ONE_LSFG)
+    if (f5_is_lsfg(gen))
         F4L("F4o: LSFG at launch: FSR4's 1440p pairs + the x2 store do not fit (%s) - the x2 rule below, as MOTION\n",
             !pool ? "the diet store was refused or switched off" : !n1440 ? "no 1440p-output pair" : "the game's 80 MiB");
     if (x4_asked)
@@ -3725,8 +3751,13 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
     F4L("FG admission: render %u output %u, selected pair %.1f MiB, FG %.1f MiB, free %.1f MiB\n",
         rh, oh, (double)pair / 1048576.0, (double)need / 1048576.0, (double)sum / 1048576.0);
     fg_retry_block = pending > recoverable + need ? pending - recoverable : need;
-    fg_retry_need = need + pending - recoverable;
-    if (big < need || big + recoverable < pending || sum + recoverable < need + pending + F4FG_HEADROOM)
+    const auto lsfg = lean ? f4fg_lsfg_budget() : f5_lsfg_budget{};
+    if (lean)
+        F4L("FG admission: additional LSFG chain %.1f, compiler chunk %.1f, build reserve %.1f MiB\n",
+            (double)lsfg.chain / 1048576., (double)lsfg.prime / 1048576., (double)lsfg.scratch / 1048576.);
+    fg_retry_need = need + pending - recoverable + lsfg.extra();
+    if (big < need || big + recoverable < pending || sum + recoverable < need + pending ||
+        !lsfg.fits(sum + recoverable - need - pending, big))
     {
         __atomic_store_n(&g_f4fg_low_memory, true, __ATOMIC_RELEASE);
         f4fg_refuse("not enough memory for the selected pair and FG: the FG pool needs %.1f MiB in one block (the largest is %.1f) and %.0f MiB "
@@ -4089,7 +4120,8 @@ static void f4q_reset_hold(void)
 #include "f4fg_live.h"
 #if G6_FSR4_LSFG
 static f4fg_selection fg_selection;
-static bool f4t_preflight();
+static bool f4t_preflight(int target);
+static int f4t_v2_flow();
 static bool f4t_failed_live();
 static bool f4t_views_returned();
 static uint64_t f4fg_last_recorded();
@@ -4098,6 +4130,7 @@ static bool f4fg_measuring();
 static int f4fg_request()
 {
     const int row = g_ival[IT_GEN];
+    if (row == GEN_LSFG4) return F5_ONE_LSFG4;
     return row == GEN_LSFG ? F5_ONE_LSFG : row == GEN_FSR3 ? F5_ONE_FSR3 : F5_ONE_MOTION;
 }
 #endif
@@ -4183,7 +4216,7 @@ static void f4fg_live_poll(void)
 #if G6_FSR4_LSFG
         if (managed)
         {
-            if (target == F5_ONE_LSFG && !f4t_preflight())
+            if (f5_is_lsfg(target) && !f4t_preflight(target))
             {
                 fg_selection.reject(request, fg_selection.fallback);
                 target = fg_selection.target(request);
@@ -4192,7 +4225,8 @@ static void f4fg_live_poll(void)
             // memory and the selected neural pair, including the game reserve.
             g_f4o_live = false;
             __atomic_store_n(&g_f4o_gen, target, __ATOMIC_RELEASE);
-            g_fg_nomotion = target == F5_ONE_LSFG;
+            f4t_v2 = target == F5_ONE_LSFG4 ? f4t_v2_flow() : -1;
+            g_fg_nomotion = f5_is_lsfg(target);
             g_f4o_lsfg = g_fg_nomotion && !f4t_4k_asked();
             g_f4o_lsfg4k = g_fg_nomotion && !g_f4o_lsfg;
         }
@@ -4224,7 +4258,7 @@ static void f4fg_live_poll(void)
         else
         {
 #if G6_FSR4_LSFG
-            if (managed && target == F5_ONE_LSFG)
+            if (managed && f5_is_lsfg(target))
             {
                 fg_selection.reject(request, fg_selection.fallback);
                 if (g_menu_pick_t != 0) __atomic_store_n(&g_f4fg_switch_note, 2, __ATOMIC_RELEASE);
@@ -4246,7 +4280,7 @@ static void f4fg_live_poll(void)
         if (want && managed)
         {
             const int active = g_f4o_gen;
-            if (active == F5_ONE_LSFG && target == active && f4t_failed_live())
+            if (f5_is_lsfg(active) && target == active && f4t_failed_live())
             {
                 fg_selection.reject(request, fg_selection.fallback);
                 target = fg_selection.target(request);
@@ -4257,15 +4291,17 @@ static void f4fg_live_poll(void)
                 g_f4.phase != F4P_BUILDING && g_f4.phase != F4P_DRAINING &&
                 !__atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE);
             next = f4fg_next_state(true, active, target, settled);
-            if (next == F4FG_LIVE_SWITCHING && target == F5_ONE_LSFG)
+            if (next == F4FG_LIVE_SWITCHING && f5_is_lsfg(target))
             {
-                if (!f4t_preflight())
+                if (!f4t_preflight(target))
                 {
                     fg_selection.reject(request, active);
                     if (g_menu_pick_t != 0) __atomic_store_n(&g_f4fg_switch_note, 2, __ATOMIC_RELEASE);
                     F4L("F4i: LSFG pack unavailable, keeping the current generator\n");
                     return;
                 }
+                // After retirement the previous LSFG pack can also disappear.
+                // Keep a pack-independent fallback for a failed attach.
                 fg_selection.fallback = active == F5_ONE_FSR3 ? F5_ONE_FSR3 : F5_ONE_MOTION;
             }
             if (next == F4FG_LIVE_SWITCHING)
@@ -4903,8 +4939,8 @@ static void f4m_fsr3_verdict(const char *when)
         for (uint32_t i = 0; i < VK_MAX_MEMORY_HEAPS; i++)
             blk += bud[i].statistics.blockBytes, used += bud[i].statistics.allocationBytes;
         uint64_t pool_free = 0;
-        const VmaPool pools[2] = {g_f4.pool, g_f4fg_pool};
-        for (int i = 0; i < 2; i++)
+        const VmaPool pools[] = {g_f4.pool, g_f4fg_pool, g_f4t_pool};
+        for (int i = 0; i < 3; i++)
             if (pools[i] != VK_NULL_HANDLE)
             {
                 VmaDetailedStatistics st = {};
@@ -5143,10 +5179,18 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
             const unsigned render = sw_on(UL_FLAG_720) ? 720u :
                 sw_on(UL_FLAG_1080) || (out4k && launch > 1080) ? 1080u : launch;
             // Zero denotes an unavailable layout in f5_tier, so GAME TAA uses a one-byte sentinel.
-            const uint64_t a = f4_selected_bytes(render, out4k ? 2160u : 1440u);
-            const uint64_t b = f4_selected_bytes(render, 1440u);
-            const uint64_t all = a ? a : 1, n1440 = b ? b : 1;
-            g_f4q_diet = f4q_diet_decide(device, allocator, all, n1440, &diet_take);
+            const auto decide = [&] {
+                const uint64_t a = f4_selected_bytes(render, out4k ? 2160u : 1440u);
+                const uint64_t b = f4_selected_bytes(render, 1440u);
+                const uint64_t all = a ? a : 1, n1440 = b ? b : 1;
+                g_f4q_diet = f4q_diet_decide(device, allocator, all, n1440, &diet_take);
+            };
+            decide();
+#if G6_HELIXSR_K_BYOF
+            /* Frame gen beside Hybrid does not fit with LS1's 42 MiB: once more with EASU */
+            if (out4k && (!g_f4q_diet || g_f4o_lsfg) && f4_selected_mode() == 5 && hxk_ls1_drop("Frame gen needs its memory"))
+                decide();
+#endif
         }
         const bool fg_holds_4k = g_f4fg_asked && (!g_f4q_diet || g_f5_x3 || g_f4o_lsfg);
 #endif
@@ -5271,6 +5315,7 @@ static void f4_poll(void)
 #if G6_HELIXSR_K_BYOF
     hxk_requested_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_requested_tiled = sw_on(HXK_TILED_FLAG);
+    hxk_requested_ls1 = hxk_ls1_pick();
     const bool changing_k = hxk_format_changed(selected);
 #else
     const bool changing_k = false;
@@ -5595,10 +5640,12 @@ static void f4_tick(void)
     if (!g_f4.deferred || g_label == nullptr)
         return;
 #if G6_HELIXSR_K_BYOF
-    if ((hxk_requested_rg16 != hxk_rg16 || hxk_requested_tiled != hxk_tiled) && g_f4.phase == F4P_NONE)
+    if ((hxk_requested_rg16 != hxk_rg16 || hxk_requested_tiled != hxk_tiled ||
+         hxk_requested_ls1 != hxk_ls1) && g_f4.phase == F4P_NONE)
     {
         hxk_rg16 = hxk_requested_rg16;
         hxk_tiled = hxk_requested_tiled;
+        hxk_ls1 = hxk_requested_ls1;
         hxk_f4_probe(g_f4.max_extent_2d);
         for (int i = 0; i <= HXK_BYOF_PAIRS; ++i) /* the last one is Hybrid */
         {

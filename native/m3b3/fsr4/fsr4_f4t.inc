@@ -3,8 +3,8 @@
  * release (its shaders are read from the owner's lsfg.pack at run time).
  *   - the chain: the performance set at flow 0.5 (/data/ps5-fg-f4t-flow38: 0.375), x2, on F4q's diet store with BORROWED
  *     frames (patch_lsfg_diet.py): the current frame is the game's display buffer through g_f4q_gview, the previous one P,
- *     the generated frame goes to the store's output [0][0]. Its 150 images and buffers are placed inside the blocks the
- *     allocator holds already (NEVER_ALLOCATE on one host-visible type, as FSR3's - F4s); nothing from the kernel.
+ *     the generated frame goes to the store's output [0][0]. Its 151 images and 16 buffers share one dedicated,
+ *     preallocated host-visible block. NEVER_ALLOCATE prevents spillover.
  *   - /data/ps5-fg-f4t-ms at launch (T0, the dry measure lsfg-ms): LSFG is built on the worker right after Frame gen
  *     READY - before FSR3 and before Output 4K's reset (the 4K gate waits for it) - and F4s' measure runs its windows
  *     MOTION, LSFG, FSR3, MOTION again: LSFG's frames are written, never shown. Its numbers: the "F4s ms" line, the first
@@ -47,7 +47,7 @@ static_assert(F4T_SAME(F4T_MS_NONE, F4S_MS_NONE) && F4T_SAME(F4T_MS_WAIT, F4S_MS
 #define F4T_FLAG_OFF "/data/ps5-fg-f4t-off"
 #define F4T_FLAG_4K "/data/ps5-fg-f4t-4k" /* F8: not needed any more - the 4K layout is the default */
 #define F4T_FLAG_NO4K "/data/ps5-fg-f4t-no4k" /* F8: an LSFG session holds Output at 1440P (the old default) */
-#define F4T_FLAG_FLOW38 "/data/ps5-fg-f4t-flow38"
+
 #define F4T_FLAG_RAWCHECK "/data/ps5-fg-f4t-rawcheck"
 #define F4T_BUILDING "/data/ps5-fg-f4t-building"
 #define F4T_DRYRUN "/data/ps5-fg-f4t-dryrun"
@@ -74,7 +74,7 @@ static struct
     char wait_said[120];
     float flow;
     /* the build's placement (lsfg_alloc_typebits / lsfg_alloc_note: lsfg_vk.cpp's makers, while it runs) */
-    uint32_t typebits, type, blocks0, ntypes, made_img, made_buf, refused;
+    uint32_t typebits, type, blocks0, made_img, made_buf, refused;
     uint64_t made_bytes, largest, kfree0, unused0;
     /* the views */
     VkImageView pview, oview;
@@ -99,6 +99,7 @@ static volatile int g_f4t_menu = -1; /* the Generator row's LSFG help (F4T_MS_*)
  * heap.cpp: the hold while the chain is built, and what the module's heap keeps */
 extern "C" void lsfg_heap_hold(int on, size_t budget);
 extern "C" void lsfg_heap_hold_stats(unsigned long long *refused, size_t *largest, size_t *taken);
+extern "C" int lsfg_heap_prime_stack(int allow_growth);
 extern "C" size_t lsfg_heap_room(size_t *tail, int *chunks);
 static struct
 {
@@ -122,7 +123,7 @@ static void f4t_heap_line(const char *what)
     unsigned long long a_allocs = 0, a_full = 0;
     lsfg_heap_arena_stats(&a_size, &a_cut, &a_live, &a_peak, &a_allocs, &a_full);
     const uint64_t k = f4q_kfree();
-    f4s_log("F4t: %s: kernel free %.1f MiB | module heap %d chunks, largest freed block %.1f MiB, largest chunk end %.1f MiB, "
+    f4s_log("F4t: %s: kernel free %.1f MiB | module heap %d chunks, stack room %.1f MiB, largest chunk end %.1f MiB, "
             "held: %llu refused (largest %zu bytes), %.1f MiB taken | arena cut %zu of %zu KiB, %zu KiB live, %llu "
             "requests without room\n",
             what, f4s_mib(k), chunks, f4s_mib(room), f4s_mib(tail), refused, largest, f4s_mib(taken), a_cut >> 10,
@@ -143,7 +144,8 @@ extern "C" const char *lsfg_f4t_compile_check(void)
     size_t a_size = 0, a_cut = 0, a_live = 0, a_peak = 0;
     unsigned long long a_allocs = 0, a_full = 0;
     lsfg_heap_arena_stats(&a_size, &a_cut, &a_live, &a_peak, &a_allocs, &a_full);
-    const uint64_t k = f4q_kfree();
+    uint64_t big = 0, k = 0;
+    f4fg_free(&big, &k);
     const int st = f4t_compile_stop(g_f4t_bc.refused0, refused, room, g_f4t_bc.full0, a_full, g_f4t_bc.kfree0, k);
     const uint32_t n = ++g_f4t_bc.compiles;
     if (st != F4T_STOP_NONE || n == 1u || n % 4u == 0u) /* 19 lines over 76 compiles */
@@ -217,18 +219,42 @@ static int f4t_menu_gen(void) /* menu.inc -> md_state.f4t_gen */
  * pick, f4o_pick_row) */
 static bool f4t_want(void)
 {
-    return f4t_offered_now() && f4o_pick_row() == GEN_LSFG;
+    return f4t_offered_now() && md_is_lsfg(f4o_pick_row());
 }
 /* F4o (fsr4_f4s.inc): LSFG's chain is built and placed */
 static bool f4t_built(void)
 {
     return g_f4t.build == 1;
 }
-/* F4o: the Generator row is LSFG at launch, for the layout (before f4t_start): its flag and the offer switch, less what
- * f4t_start's guard takes away */
+#include "lsfg4_chain.inc"
+// 333 graph dispatches plus the diet copy. Include the driver's optional
+// 17-word barrier on every dispatch and reserve space for stamps and markers.
+static_assert((lsfg::v2::Chain::maxDispatches+1)*(102+17)+F4S_TS_ROOM+64 <= INLINE_MAX_WORDS);
+static lsfg::v2::Chain *lsfg4_chain;
+static bool f4t_v2_verified()
+{
+    lsfg::ShaderPackV2 pack;
+    return pack.verify();
+}
+static int f4t_v2_flow()
+{
+    return int(f4t_v2_profile(sw_on(F4T_FLAG_V2 "-flow25"), sw_on(F4T_FLAG_V2 "-flow33"),
+                              sw_on(F4T_FLAG_V2 "-flow50")));
+}
+static void f4t_detach()
+{
+    if (!lsfg4_chain) {
+        g_backend->DetachDietChain();
+        return;
+    }
+    lsfg4_chain->destroy();
+    free(lsfg4_chain);
+    lsfg4_chain = nullptr;
+}
 static bool f4t_launch_pick(void)
 {
-    if (!sw_on(F4T_LSFG_FLAG) || !f4t_on_switch() || sw_on(F4T_FLAG_OFF))
+    f4t_v2 = sw_on(F4T_FLAG_V2) && f4t_v2_verified() ? f4t_v2_flow() : -1;
+    if ((f4t_v2 < 0 && !sw_on(F4T_LSFG_FLAG)) || !f4t_on_switch() || sw_on(F4T_FLAG_OFF))
         return false;
     struct stat st;
     const f4t_guard_out gd =
@@ -237,7 +263,8 @@ static bool f4t_launch_pick(void)
 }
 static bool f4t_ok(void)
 {
-    return g_f4t.build == 1 && g_backend && g_backend->DietChainReady() && !g_f4t.slots_bad;
+    return g_f4t.build == 1 && g_backend && (lsfg4_chain || g_backend->DietChainReady()) &&
+           !g_f4t.slots_bad && (f4o_pick_row() != GEN_LSFG4 || lsfg4_chain);
 }
 static f4t_can_in f4t_can_state(void)
 {
@@ -264,7 +291,7 @@ static bool f4t_can_now(bool dry)
 static const char *f4t_why_not(void)
 {
     const f4t_can_in c = f4t_can_state();
-    return f4o_pick_row() != GEN_LSFG            ? (g_f4o_live ? "the Generator row is not LSFG"
+    return !md_is_lsfg(f4o_pick_row())            ? (g_f4o_live ? "the Generator row is not LSFG"
                                                                : "this session runs another generator (the row: next launch)")
            : g_f4t.build == 0                    ? "not built yet"
            : g_f4t.build != 1 || g_f4t.slots_bad ? "not built this session (the F4t lines say why)"
@@ -279,7 +306,7 @@ static const char *f4t_why_not(void)
 static bool f4t_first(void)
 {
     if (!__atomic_load_n(&g_f4t.started, __ATOMIC_ACQUIRE))
-        return !sw_on(F4T_FLAG_OFF) && (sw_on(F4T_FLAG_MS) || (f4t_on_switch() && sw_on(F4T_LSFG_FLAG)));
+        return !sw_on(F4T_FLAG_OFF) && (sw_on(F4T_FLAG_MS) || (f4t_on_switch() && (sw_on(F4T_LSFG_FLAG) || f4t_v2 >= 0)));
     return (g_f4t.ms || g_f4t.want0) && g_f4t.build == 0 && !g_f4t.gate_gave_up;
 }
 static bool f4t_holds_4k(void)
@@ -323,6 +350,11 @@ static void f4t_dry_mark(bool on)
 }
 static void f4t_flow_size(uint32_t *w, uint32_t *h)
 {
+    if (lsfg4_chain) {
+        *w = uint32_t(LSFG_W*g_f4t.flow + 0.5f);
+        *h = uint32_t(LSFG_H*g_f4t.flow + 0.5f);
+        return;
+    }
     const VkExtent2D e = g_backend ? g_backend->DietFlowExtent() : VkExtent2D{0, 0};
     *w = e.width;
     *h = e.height;
@@ -333,10 +365,11 @@ static bool f4t_guard_blocked;
 static bool f4t_views_returned() { return f4t_slots_held == 0; }
 static bool f4fg_measuring() { return g_f4s.ms || g_f4t.ms; }
 
-static bool f4t_preflight()
+static bool f4t_preflight(int target)
 {
     if (f4t_guard_blocked || sw_on(F4T_FLAG_OFF) || (f5_out_4k() && !f4t_4k_asked()))
         return false;
+    if (target == F5_ONE_LSFG4) return f4t_v2_verified();
     // Check every row before giving up a working store. The actual attach
     // checks again on its own handle in case the owner replaced the file.
     lsfg::ShaderPack pack;
@@ -391,7 +424,8 @@ static void f4t_start(void)
     if (gd.clear_flag)
     {
         sw_set(F4T_LSFG_FLAG, false);
-        if (g_ival[IT_GEN] == GEN_LSFG)
+        if (sw_on(F4T_FLAG_V2)) sw_set(F4T_FLAG_V2, false);
+        if (md_is_lsfg(g_ival[IT_GEN]))
         {
             /* the menu read the flag before it was taken away: the row shows MOTION now */
             g_ival[IT_GEN] = GEN_MOTION;
@@ -415,7 +449,7 @@ static void f4t_start(void)
     g_f4t.ms = !why && ms && gd.measure;
     __atomic_store_n(&g_f4t.offered, !why && on && gd.show && !f4t_guard_blocked, __ATOMIC_RELEASE);
     g_f4t.build = why ? -2 : 0;
-    g_f4t.want0 = g_f4t.offered && f4o_pick_row() == GEN_LSFG; /* F4W S2: this session's generator */
+    g_f4t.want0 = g_f4t.offered && md_is_lsfg(f4o_pick_row()); /* F4W S2: this session's generator */
     __atomic_store_n(&g_f4t_menu, !g_f4t.offered ? -1 : g_f4t.want0 ? F4T_MS_WAIT : F4T_MS_NONE, __ATOMIC_RELEASE);
     __atomic_store_n(&g_f4t.started, true, __ATOMIC_RELEASE);
     f4s_log(F4T_TAG ": built with G6_FSR4_LSFG=1 (the player's own lsfg.pack in /data/ps5-lsfg); offered, Output 4K "
@@ -439,35 +473,45 @@ static void f4t_start(void)
 }
 
 /* ================================================================ the build */
-/* the memory type with the most unused room in the blocks held (host-visible: the chain's uniform buffers are mapped) */
-static bool f4t_place_before(void)
+/* The diet patch already routes all three VMA makers through g_alloc_pool
+ * with NEVER_ALLOCATE. Preallocate exactly one block before sampling the
+ * compiler and leak baselines. The store and borrowed views outlive it. */
+static void f4t_destroy_pool()
 {
-    uint64_t unused[VK_MAX_MEMORY_TYPES] = {};
-    g_f4t.ntypes = f4s_default_unused(unused);
-    const VkPhysicalDeviceMemoryProperties *mp = nullptr;
-    vmaGetMemoryProperties(g_f4.va, &mp);
-    uint32_t best = ~0u;
-    for (uint32_t t = 0; t < g_f4t.ntypes && mp; t++)
-        if (unused[t] > 0 && (mp->memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
-            (best == ~0u || unused[t] > unused[best]))
-            best = t;
+    if (!g_f4t_pool) return;
+    vmaDestroyPool(g_f4.va, g_f4t_pool);
+    g_f4t_pool = VK_NULL_HANDLE;
+}
+static bool f4t_place_before(uint64_t bytes = 0)
+{
+    if (!bytes) bytes = f4t_pool_bytes(LSFG_W, LSFG_H, g_f4t.flow);
+    uint64_t big = 0, sum = 0;
+    f4fg_free(&big, &sum);
+    if (g_f4t_pool || big < bytes || sum < bytes + F5_HEADROOM + F4T_KFREE_NEED)
+        return false;
+    VmaAllocationCreateInfo aci = {};
+    aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+    aci.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    if (vmaFindMemoryTypeIndex(g_f4.va, ~0u, &aci, &g_f4t.type) != VK_SUCCESS) return false;
+    VmaPoolCreateInfo pci = {};
+    pci.memoryTypeIndex = g_f4t.type;
+    pci.blockSize = bytes;
+    pci.minBlockCount = pci.maxBlockCount = 1;
+    if (vmaCreatePool(g_f4.va, &pci, &g_f4t_pool) != VK_SUCCESS) return false;
+    g_f4t.unused0 = f4s_pool_free(g_f4t_pool);
     f4s_kernel_blocks(&g_f4t.kfree0, &g_f4t.blocks0);
     g_f4t.made_img = g_f4t.made_buf = g_f4t.refused = 0;
     g_f4t.made_bytes = g_f4t.largest = 0;
-    if (best == ~0u)
-        return false;
-    g_f4t.type = best;
-    g_f4t.unused0 = unused[best];
-    return true;
+    if (g_f4t.kfree0 >= F5_HEADROOM + F4T_KFREE_NEED) return true;
+    f4t_destroy_pool();
+    return false;
 }
 static bool f4t_place_after(bool made)
 {
     uint64_t k1 = 0;
     uint32_t b1 = 0;
     f4s_kernel_blocks(&k1, &b1);
-    uint64_t unused[VK_MAX_MEMORY_TYPES] = {};
-    (void)f4s_default_unused(unused);
-    const uint64_t u1 = g_f4t.type < VK_MAX_MEMORY_TYPES ? unused[g_f4t.type] : 0;
+    const uint64_t u1 = f4s_pool_free(g_f4t_pool);
     const int v = !made && g_f4t.refused == 0u ? F4T_PLACED_NOTHING
                                                : f4t_placed(g_f4t.made_img + g_f4t.made_buf, g_f4t.refused, g_f4t.kfree0,
                                                             k1, g_f4t.blocks0, b1);
@@ -482,7 +526,7 @@ static bool f4t_place_after(bool made)
     else if (v == F4T_PLACED_KERNEL)
         snprintf(why, sizeof(why), "the kernel's free memory went down %.1f MiB (%.1f allowed)",
                  f4s_mib(g_f4t.kfree0 - k1), f4s_mib(F4T_KDROP_MAX));
-    f4s_log("F4t: LSFG chain %u images + %u buffers %.1f MiB (largest %.1f) placed in the module's own blocks: %s%s%s(type "
+    f4s_log("F4t: LSFG chain %u images + %u buffers %.1f MiB (largest %.1f) placed in the chain pool: %s%s%s(type "
             "%u, %.1f -> %.1f MiB unused; kernel free %.1f -> %.1f, blocks %u -> %u)%s\n",
             g_f4t.made_img, g_f4t.made_buf, f4s_mib(g_f4t.made_bytes), f4s_mib(g_f4t.largest),
             v == F4T_PLACED_YES ? "YES " : "NO (", why, v == F4T_PLACED_YES ? "" : "; ", g_f4t.type,
@@ -526,15 +570,17 @@ static void f4t_build(void)
         }
     }
     const char *ignored = nullptr;
-    g_f4t.flow = f4t_flow_pick(sw_on(F4T_FLAG_FLOW38), sw_on("/data/ps5-fg-flow75"), sw_on("/data/ps5-fg-flow100"),
-                               &ignored);
+    const bool v2 = f4t_v2 >= 0;
+    g_f4t.flow = v2 ? lsfg::v2::profiles[f4t_v2].scale / 65536.f
+                    : f4t_flow_pick(sw_on(F4T_FLAG_FLOW38), sw_on("/data/ps5-fg-flow75"),
+                                    sw_on("/data/ps5-fg-flow100"), &ignored);
     if (ignored)
         f4s_log("F4t: %s passed over: flow 0.75 / 1.0 do not fit beside FSR4 (flow %.3f)\n", ignored, (double)g_f4t.flow);
     size_t a_size = 0, a0 = 0, a1 = 0, a_live = 0, a_peak = 0;
     unsigned long long a_allocs = 0, a_full = 0;
     lsfg_heap_arena_stats(&a_size, &a0, &a_live, &a_peak, &a_allocs, &a_full);
-    const uint64_t k0 = f4q_kfree();
-    uint64_t k1 = k0, pack_bytes = 0;
+    uint64_t big = 0, k0 = 0, pack_bytes = 0;
+    f4fg_free(&big, &k0);
     const uint64_t t0 = tsc();
     bool attached = false, placed = false;
     std::string err;
@@ -542,13 +588,16 @@ static void f4t_build(void)
     lsfg_heap_scope(1); /* the compiler's small blocks from our own arena, not the game's heap (heap.cpp) */
     {
         lsfg::ShaderPack pack;
-        const bool verified = pack.verify();
-        pack_bytes = pack.bytes;
-        k1 = f4q_kfree();
+        lsfg::ShaderPackV2 pack4;
+        const bool verified = v2 ? g_fg_nomotion && pack4.verify() : pack.verify();
+        pack_bytes = v2 ? pack4.bytes : pack.bytes;
         if (!verified)
-            err = "missing or invalid /data/ps5-lsfg/lsfg.pack";
-        else if (!f4t_place_before())
-            err = "no host-visible memory type has unused room in the module's blocks";
+            err = v2 ? "LSFG 4 requires its verified pack and a store without MOTION" : "missing or invalid /data/ps5-lsfg/lsfg.pack";
+        else if (!f4t_place_before(v2 ? f5_lsfg4_pool(f4t_v2) : 0))
+        {
+            g_f4t.no_room = true;
+            err = "LSFG chain pool unavailable";
+        }
         else
         {
             /* the heap held (no 64 MiB chunk), the budgets checked before each compile (lsfg_f4t_compile_check) */
@@ -561,7 +610,7 @@ static void f4t_build(void)
             g_f4t_bc.stop = F4T_STOP_NONE;
             g_f4t_bc.compiles = 0;
             g_f4t_bc.t0 = tsc();
-            g_f4t_bc.kfree0 = k0;
+            k0 = g_f4t_bc.kfree0 = g_f4t.kfree0;
             g_f4t_bc.refused0 = hl_refused;
             g_f4t_bc.full0 = b_full;
             g_f4t_bc.why[0] = 0;
@@ -574,7 +623,24 @@ static void f4t_build(void)
                 f4sc_lsfg_scope cache;
                 const int quiet = __atomic_load_n(&g_drv_quiet, __ATOMIC_ACQUIRE);
                 __atomic_store_n(&g_drv_quiet, f4sc_scope && !g_f4_drv_dbg, __ATOMIC_RELEASE);
-                attached = g_backend->AttachDietChain(pack, g_f4t.flow, LSFG_FORMAT, g_f4q_gview, err);
+                const VmaPool saved = g_alloc_pool;
+                g_alloc_pool = g_f4t_pool;
+                if (v2) {
+                    lsfg4_chain = static_cast<lsfg::v2::Chain *>(calloc(1, sizeof(lsfg::v2::Chain)));
+                    attached = lsfg4_chain && lsfg4_chain->attach(pack4, f4t_v2, g_f4.dev, g_f4.va,
+                        g_f4t_pool, f5_lsfg4_pool(f4t_v2), g_f4q_gview, g_backend->FrameView(0),
+                        g_backend->OutputView(0, 0));
+                    if (attached) {
+                        g_f4t.made_img = lsfg4_chain->owned;
+                        g_f4t.made_buf = 1;
+                        g_f4t.made_bytes = g_f4t.largest = lsfg4_chain->arenaBytes;
+                    } else {
+                        if (lsfg4_chain) f4t_detach();
+                        err = "LSFG 4 graph attach failed";
+                    }
+                } else
+                    attached = g_backend->AttachDietChain(pack, g_f4t.flow, LSFG_FORMAT, g_f4q_gview, err);
+                g_alloc_pool = saved;
                 __atomic_store_n(&g_drv_quiet, quiet, __ATOMIC_RELEASE);
             }
             f4s_log("F4t cache: hits=%u misses=%u stored=%u bad=%u failed=%u load_ms=%.3f\n",
@@ -589,13 +655,15 @@ static void f4t_build(void)
             f4t_heap_line(attached ? "the chain is built" : "the chain did not come up");
             placed = f4t_place_after(attached);
             if (attached && !placed)
-                g_backend->DetachDietChain();
+                f4t_detach();
         }
     } /* close the pack on every path */
+    if (!placed) f4t_destroy_pool();
     lsfg_heap_scope(-1);
     const uint64_t ms = TSC_NS(t0, tsc()) / 1000000ull;
     lsfg_heap_arena_stats(&a_size, &a1, &a_live, &a_peak, &a_allocs, &a_full);
-    const uint64_t k2 = f4q_kfree();
+    uint64_t k2 = 0;
+    f4fg_free(&big, &k2);
     g_f4t.leak = f4t_leak(k0, k2);
     if (rmdir(F4T_BUILDING) != 0)
         (void)unlink(F4T_BUILDING);
@@ -606,12 +674,12 @@ static void f4t_build(void)
         char leak[96] = "";
         if (g_f4t.leak)
             snprintf(leak, sizeof(leak), " - LEAK: the kernel did not get %.1f MiB back", f4s_mib(k0 - k2));
-        f4s_log("F4t: LSFG beside FSR4: lsfg.pack %llu bytes read, performance set, flow %.3f (%ux%u), %s (%llu ms), "
-                "arena %zu -> %zu of %zu KiB; kernel free %.1f -> %.1f -> %.1f MiB (before / shaders loaded / built)%s\n",
-                (unsigned long long)pack_bytes, (double)g_f4t.flow, fw, fh,
-                attached ? "76 pipelines ok" : "the chain did not come up", (unsigned long long)ms, a0 >> 10, a1 >> 10,
-                a_size >> 10, f4s_mib(k0), f4s_mib(k1), f4s_mib(k2), leak);
-        if (attached)
+        f4s_log("F4t: LSFG beside FSR4: %s %llu bytes read, performance set, flow %.3f (%ux%u), %s (%llu ms), "
+                "arena %zu -> %zu of %zu KiB; kernel free %.1f -> %.1f MiB (compile baseline / built)%s\n",
+                v2 ? "lsfg4.pack" : "lsfg.pack", (unsigned long long)pack_bytes, (double)g_f4t.flow, fw, fh,
+                attached ? (v2 ? "33 pipelines ok" : "76 pipelines ok") : "the chain did not come up", (unsigned long long)ms, a0 >> 10, a1 >> 10,
+                a_size >> 10, f4s_mib(k0), f4s_mib(k2), leak);
+        if (attached && !v2)
             f4s_log("F4t: %s\n", g_backend->Notes().c_str());
     }
     if (!placed)
@@ -640,7 +708,7 @@ static void f4t_menu_note(bool short_k)
         __atomic_store_n(&g_f4t_menu, -1, __ATOMIC_RELEASE);
         return;
     }
-    const bool want = f4o_pick_row() == GEN_LSFG; /* F4W S2: this session's generator (legacy: the row) */
+    const bool want = md_is_lsfg(f4o_pick_row()); /* F4W S2: this session's generator (legacy: the row) */
     const int b = g_f4t.build == 1 && (g_f4t.leak || g_f4t.slots_bad) ? -1 : g_f4t.build;
     const int st = f4t_menu_state(want, b, short_k || g_f4t.no_room, f5_out_4k() && !g_f4t.allow4k,
                                   g_fg_hdr && !g_f4t.views_ok);
@@ -660,7 +728,7 @@ static void f4t_live_marker_poll(void)
     f4s_log("F4t: %u shown LSFG blocks have run - " F4T_LIVE " taken away\n", F4T_LIVE_BLOCKS);
 }
 /* F4o: the Generator row left LSFG, settled, and the GPU has run LSFG's last block: the chain goes back
- * (DetachDietChain: its 76 pipelines' code pages to the kernel, its images and buffers' room in the module's blocks,
+ * (DetachDietChain: its 76 pipelines' code pages to the kernel, its dedicated image and buffer pool,
  * its shader modules and descriptor pools to the heap). The store, P and the output stay (MOTION's). Built again
  * (f4t_build) when the row picks it */
 static void f4t_free(void)
@@ -672,7 +740,8 @@ static void f4t_free(void)
     f4_mem_report("F4o: before LSFG is freed - the Generator row left it", 0, true);
     f4t_heap_line("before LSFG is freed");
     g_f4t.build = 0; /* first: no block records it from here (this is the worker) */
-    g_backend->DetachDietChain();
+    f4t_detach();
+    f4t_destroy_pool();
     g_f4t.want0 = false;
     g_f4t.gate_gave_up = true; /* a build later in the session never holds the 4K gate */
     g_f4t.t_first = 0;
@@ -740,21 +809,26 @@ static void f4t_poll(void)
     bool short_k = false;
     if (!why[0])
     {
-        const uint64_t k = f4q_kfree();
-        size_t tail = 0;
-        int chunks = 0;
-        const size_t room = lsfg_heap_room(&tail, &chunks);
-        const int r = f4t_build_room(k, room);
-        short_k = r != F4T_ROOM_OK;
-        if (r == F4T_ROOM_KERNEL)
-            snprintf(why, sizeof(why), "the kernel has %.1f MiB free, %.0f wanted (at Output 1440P it has more)",
-                     f4s_mib(k), f4s_mib(F4T_KFREE_NEED));
-        else if (r == F4T_ROOM_STACK)
-            snprintf(why, sizeof(why), "the module's heap keeps no freed 32 MiB block for the compiler (largest %.1f MiB, "
-                     "chunk end %.1f MiB, %d chunks): a compile would take a new 64 MiB chunk from the kernel (%.1f MiB free)",
-                     f4s_mib(room), f4s_mib(tail), chunks, f4s_mib(k));
+        uint64_t big = 0, sum = 0;
+        f4fg_free(&big, &sum);
+        const auto budget = f4fg_lsfg_budget();
+        if (!budget.fits(sum, big))
+        {
+            short_k = true;
+            snprintf(why, sizeof(why), "LSFG needs %.1f MiB including game reserve, %.1f free (largest %.1f)",
+                     f4s_mib(budget.extra() + F5_HEADROOM), f4s_mib(sum), f4s_mib(big));
+        }
+        else if (!lsfg_heap_prime_stack(budget.prime != 0) ||
+                 f4t_build_room(f4q_kfree(), lsfg_heap_room(nullptr, nullptr)) != F4T_ROOM_OK)
+        {
+            short_k = true;
+            snprintf(why, sizeof(why), "no reusable compiler stack after heap preflight");
+        }
+        /* Waits before a build are retryable. Only a persistent shortage
+         * after the existing gate timeout retires a lean store. */
+        if (short_k && g_fg_nomotion && TSC_NS(g_f4t.t_first, now) > 60000000000ull)
+            g_f4t.no_room = true;
     }
-    if (short_k && g_fg_nomotion) g_f4t.no_room = true;
     f4t_menu_note(short_k);
     if (why[0])
     {
@@ -796,12 +870,13 @@ static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip
     f4q_diet_begin(seq); /* the game's frame under g_f4q_gview, word 56 */
     const bool hdr = g_fg_hdr;
     const uint32_t target = f4t_target(hdr, g_f4t.views_ok, g_f4t.rawcheck);
-    const bool reset = f4t_reset_due(seq, g_f4t.last_seq, g_f4q_prev_ok, target, g_f4t.last_target);
-    if (reset)
+    bool reset = f4t_reset_due(seq, g_f4t.last_seq, g_f4q_prev_ok, target, g_f4t.last_target);
+    if (reset && !lsfg4_chain)
     {
         g_backend->DietReset();
         g_f4t.resets++;
     }
+    const auto previous = g_f4t.last_seq;
     g_f4t.last_seq = seq;
     g_f4t.last_target = target;
     const uint32_t fmt = hdr ? 50u : 56u; /* 2_10_10_10 / 8_8_8_8 (rawcheck) */
@@ -812,7 +887,7 @@ static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip
         ps5vk_ps5_set_raw_view(g_f4q_gview, gw);
         f4t_slots_take(fmt);
     }
-    const uint64_t n = g_backend->RecordDietShared(cmd);
+    uint64_t n = lsfg4_chain ? 0 : g_backend->RecordDietShared(cmd);
     /* the motion snapshot's stale / cut (mvfg.inc lsfg_guard_record's rule, LSFG's own counters) */
     const uint64_t calls = g_mv_calls, new_calls = calls - g_f4t.calls_seen;
     g_f4t.calls_seen = calls;
@@ -821,9 +896,26 @@ static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip
     const uint64_t cuts = g_mv_cuts;
     const bool cut = g_fg_cut_on && cuts != g_f4t.cuts_seen && new_calls != 0;
     g_f4t.cuts_seen = cuts;
-    const bool active = !skip_gen && n >= 3u;
-    f4s_mark(cmd, F4S_MARK_RES, active); /* F4s: shared = RES - 0, generation = COPY - RES */
-    const bool made = active && g_backend->RecordDietGeneration(cmd, n);
+    bool made = false;
+    if (lsfg4_chain) {
+        reset |= cut || lsfg4_chain->frames == 0 || hdr != lsfg4_chain->wasHdr;
+        if (reset && previous != ~0ull && !marker_reached(previous)) {
+            // Continue the diet copy while the last graph drains. Keep the
+            // last graph sequence until its GPU marker permits a host clear.
+            g_f4t.last_seq = previous;
+            lsfg4_chain->frames = 0;
+            f4s_mark(cmd, F4S_MARK_RES, false);
+        } else {
+            g_f4t.resets += reset;
+            made = lsfg4_chain->record(cmd, seq, 0.5f, hdr, reset, skip_gen,
+                [&](bool active) { f4s_mark(cmd, F4S_MARK_RES, active); });
+            n = lsfg4_chain->frames;
+        }
+    } else {
+        const bool active = !skip_gen && n >= 3u;
+        f4s_mark(cmd, F4S_MARK_RES, active);
+        made = active && g_backend->RecordDietGeneration(cmd, n);
+    }
     if (target == 1u)
     {
         f4t_slots_give();
@@ -900,12 +992,10 @@ static void f4t_minute(double secs)
 {
     if (g_f4t.build != 1)
         return;
-    uint64_t unused[VK_MAX_MEMORY_TYPES] = {};
-    (void)f4s_default_unused(unused);
-    f4s_log("F4t: memory (the last %.0f s): chain %u images + %u buffers %.1f MiB in type %u, its blocks %.1f MiB unused; "
+    f4s_log("F4t: memory (the last %.0f s): chain %u images + %u buffers %.1f MiB in type %u, its pool %.1f MiB unused; "
             "kernel free %.1f MiB | blocks %llu, generated %llu, resets %llu, held back (stale / cut) %llu%s\n",
             secs, g_f4t.made_img, g_f4t.made_buf, f4s_mib(g_f4t.made_bytes), g_f4t.type,
-            f4s_mib(g_f4t.type < VK_MAX_MEMORY_TYPES ? unused[g_f4t.type] : 0), f4s_mib(f4q_kfree()),
+            f4s_mib(f4s_pool_free(g_f4t_pool)), f4s_mib(f4q_kfree()),
             (unsigned long long)g_f4t.blocks, (unsigned long long)g_f4t.generated, (unsigned long long)g_f4t.resets,
             (unsigned long long)g_f4t.held_back, g_f4t.slots_bad ? " | OFF: raw-view slots not given back" : "");
 }
