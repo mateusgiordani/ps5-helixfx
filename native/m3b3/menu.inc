@@ -65,12 +65,25 @@ static char g_f4k_last[3][160] = {"", "", ""}; /* the rows' last results: compar
 /* F6g: the Frame gen row's layout before a press turned it OFF (1 ON, 2 ON X3, 3 ON X4): ON comes back at it */
 static int g_f4fg_last_on = 1;
 static uint32_t f5_gens_cap(void); /* fsr4/fsr4_f4s.inc (F5): the generated frames a real one may carry */
-/* v1.4.3b: R1 on the Upscaling page - GAME TAA in place of the picked model, at its sizes, with the pick and every switch
- * as they are (fsr4_f4.inc f4_selected_mode). Written under the pad lock */
-static ab_compare g_ab = {};
-static bool g_ab_refused = false;         /* the last R1 had nothing to compare: the help says so until the next press */
-static bool f4_compare_ready(void);       /* fsr4/fsr4_f4.inc: the picked model's chain is live */
-static bool f4_compare_chain(void);       /* ... and still loaded, while GAME TAA shows */
+/* R1 on the Upscaling page: ROCKSTAR NATIVE in place of the picked upscaler, the pick and every switch as they are
+ * (g_ab: upscale_live.inc ul_poll takes the game there and back). All of it is written under the pad lock */
+static int g_ab_refused = 0;              /* the last R1 was refused (AB_NO_*): the help says so until the next press */
+static volatile bool g_ab_pick = false;   /* a pick changed while comparing: over once the worker writes the switches */
+static volatile int g_ab_note = 0;        /* AB_NOTE_*: the pad or the worker says it, the menu thread's banner */
+enum
+{
+    AB_NO_NONE,
+    AB_NO_NATIVE, /* ROCKSTAR NATIVE is what runs */
+    AB_NO_BUSY
+};
+enum
+{
+    AB_NOTE_NONE,
+    AB_NOTE_ON,
+    AB_NOTE_OFF,
+    AB_NOTE_STUCK,
+    AB_NOTE_PICK /* no banner of its own: the change's */
+};
 static volatile uint64_t g_ups_press_t = 0; /* tsc of the last press on the Upscaler row, until its switches are written */
 #endif
 static bool g_menu_was_open = false;
@@ -653,39 +666,61 @@ static int f4t_menu_gen(void)
 }
 #endif
 #endif
+static bool menu_ups_sizes(uint32_t sz[4]);
+static bool menu_upscaler_stuck(void);
+static bool menu_ul_ready(void);
 #if G6_FSR4_F4
-/* a model's chain can be compared now: live, no pick or reset on its way, no capture running (the pad, the worker) */
-static bool menu_compare_ready(void)
+/* why R1 cannot compare now (AB_NO_*; the pad, the worker): only an upscaler that runs, with no pick or reset on its way
+ * and no capture running */
+static int menu_compare_blocked(void)
 {
-    return !g_ups_press_t && g_menu_values == g_menu_values_applied && ul_menu_state() == 0 && !g_ul_req_open &&
-           !f4k_busy() && f4_compare_ready();
-}
-static bool menu_compare_over(void)
-{
-    const bool resetting = ul_menu_state() != 0 || g_ul_req_open ||
-                           *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING != 0 ||
-                           *(volatile uint8_t *)(uintptr_t)UL_IN_RESET != 0;
-    return ab_compare_over(g_ab, g_menu_open && g_menu_page == 4, resetting,
-                           __atomic_load_n(&g_ul_resets_done, __ATOMIC_ACQUIRE), f4_compare_chain(), tsc(),
-                           NS_TO_TSC(AB_COMPARE_NS));
+    const bool on = __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE);
+    if (g_ival[IT_UPSCALER] == UPS_OFF && !on)
+        return AB_NO_NATIVE;
+    return MENU_UPS_LIVE(g_ival[IT_UPSCALER]) && on && menu_ul_ready() && !g_ups_press_t &&
+                   g_menu_values == g_menu_values_applied && ul_menu_state() == 0 && !ul_reset_open() &&
+                   *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 &&
+                   *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0 && !f4k_busy()
+               ? AB_NO_NONE
+               : AB_NO_BUSY;
 }
 static void menu_refresh(void);
-/* the worker, every frame: the comparison ends by itself (the menu closed or on another page, a reset, 60 s) */
+static bool menu_compare_over(void)
+{
+    return ab_compare_over(g_ab, menu_upscaler_stuck(), tsc(), NS_TO_TSC(AB_COMPARE_NS));
+}
+/* the worker, every frame: the comparison ends by itself (the game did not go back to native, or 120 s) */
 static void menu_compare_poll(void)
 {
     if (!menu_compare_over())
         return;
     bool ended = false;
     mpad_lock();
+    const bool stuck = menu_upscaler_stuck();
     if (menu_compare_over()) /* R1 may have ended it, or begun another, meanwhile */
     {
         ab_compare_end(g_ab);
+        __atomic_store_n(&g_ab_note, stuck ? AB_NOTE_STUCK : AB_NOTE_OFF, __ATOMIC_RELEASE);
         menu_refresh();
         ended = true;
     }
     mpad_unlock();
     if (ended)
-        flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: comparison over: the picked upscaler again\n");
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: comparison over (%s): the picked upscaler again\n",
+             stuck ? "the game did not go back to native" : "120 s");
+}
+/* ... and with a changed Upscaler, Render or Output, in the poll that writes its switches: the game goes from native to
+ * the new pick, not back to the old one first */
+static void menu_compare_picked(void)
+{
+    if (!__atomic_exchange_n(&g_ab_pick, false, __ATOMIC_ACQ_REL) || !ab_compare_on(g_ab))
+        return;
+    mpad_lock();
+    ab_compare_end(g_ab);
+    __atomic_store_n(&g_ab_note, AB_NOTE_PICK, __ATOMIC_RELEASE);
+    menu_refresh();
+    mpad_unlock();
+    flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: comparison over: another pick\n");
 }
 /* the Upscaler row was pressed less than 0.6 s ago: passing over a value must not reset the game or load a model */
 static bool menu_ups_waits(void)
@@ -698,7 +733,6 @@ static bool menu_ups_due(void)
     return g_ups_press_t != 0 && !menu_ups_waits();
 }
 #endif
-static bool menu_ups_sizes(uint32_t sz[4]);
 static int menu_upscaler_now(void)
 {
 #if G6_MVVIEW
@@ -807,7 +841,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
         const bool naa = false;
 #endif
 #if G6_FSR4_F4
-        const char *const hint = menu_compare_ready() ? MD_UPS_R1_HINT : "";
+        const char *const hint = menu_compare_blocked() == AB_NO_NONE ? MD_UPS_R1_HINT : "";
 #else
         const char *const hint = "";
 #endif
@@ -1163,20 +1197,10 @@ static void menu_refresh(void)
     s.ups_greyed = menu_upscaler_greyed();
     menu_ups_helps(g_ival[IT_UPSCALER], s.ups_greyed, &s.ups_help, &s.render_help);
 #if G6_FSR4_F4
-    if (ab_compare_on(g_ab)) /* the sizes are the picked mode's: only the network is left out */
-    {
-        static char cmp[2][160];
-        static int ci = 0;
-        uint32_t sz[4];
-        if (menu_ups_sizes(sz))
-        {
-            ci ^= 1;
-            md_compare_help(cmp[ci], sizeof(cmp[ci]), sz);
-            s.compare_help = cmp[ci];
-        }
-    }
+    if (ab_compare_on(g_ab))
+        s.compare_help = __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? MD_COMPARE_GOING_HELP : MD_COMPARE_HELP;
     else if (g_ab_refused)
-        s.compare_help = MD_COMPARE_REFUSED_HELP;
+        s.compare_help = g_ab_refused == AB_NO_NATIVE ? MD_COMPARE_NATIVE_HELP : MD_COMPARE_BUSY_HELP;
 #endif
     s.out_off_help = !out_off                                 ? nullptr
                      : g_ival[IT_UPSCALER] == UPS_PSSR        ? MD_OUT_PSSR_HELP
@@ -2068,11 +2092,19 @@ static void menu_input(uint32_t b, uint64_t now)
         return;
 #if G6_FSR4_F4
     if (g_ab_refused && pressed) /* the refusal was for the press before this one */
-        g_ab_refused = false, menu_refresh();
+        g_ab_refused = AB_NO_NONE, menu_refresh();
     if (g_menu_page == 4 && ab_compare_button(pressed, recent, MB_R1, MB_L1 | MB_TOUCHPAD | MB_L3 | MB_R3))
     {
-        g_ab_refused = ab_compare_press(g_ab, menu_compare_ready(),
-                                        __atomic_load_n(&g_ul_resets_done, __ATOMIC_ACQUIRE), now) == AB_CMP_REFUSED;
+        if (ab_compare_on(g_ab) && g_ab_pick)
+            return; /* it ends with the new pick, which is on its way */
+        const int no = menu_compare_blocked(), did = ab_compare_press(g_ab, no == AB_NO_NONE, now);
+        if (did == AB_CMP_REFUSED)
+            g_ab_refused = no;
+        else
+        {
+            g_menu_pick_t = now; /* the menu stays open through the reset's gap (menu_gap_kept) */
+            __atomic_store_n(&g_ab_note, did == AB_CMP_ON ? AB_NOTE_ON : AB_NOTE_OFF, __ATOMIC_RELEASE);
+        }
         menu_refresh(); /* the worker takes it after its next frame (f4_compare_tick) */
         return;
     }
@@ -2313,7 +2345,7 @@ static void menu_input(uint32_t b, uint64_t now)
         next = md_fin_next(cur, d, n);
 #endif
 #if G6_FSR4_F4
-    ab_compare_end(g_ab); /* a pick changed: what is picked shows */
+    const int ups_was = g_ival[IT_UPSCALER], render_was = g_render_size, out_was = g_out_pick;
     if (id == IT_UPSCALER)
         g_ups_press_t = now; /* before g_menu_values: the worker waits for the row to settle */
 #endif
@@ -2378,6 +2410,11 @@ static void menu_input(uint32_t b, uint64_t now)
             g_render_size = 1;
 #endif
     }
+#if G6_FSR4_F4
+    if (ab_compare_on(g_ab) && (id == IT_UPSCALER || id == IT_RENDER || id == IT_OUTPUT ||
+                                g_ival[IT_UPSCALER] != ups_was || g_render_size != render_was || g_out_pick != out_was))
+        g_ab_pick = true; /* before g_menu_values (menu_compare_picked); a preset can change them too */
+#endif
     g_menu_values++;
     g_menu_pick_t = now; /* the menu stays open through the gap this pick may cause (menu_gap_kept) */
     menu_refresh();
@@ -2960,10 +2997,24 @@ static void *menu_thread(void *arg)
                     said_on = 1;
                 }
             }
+            /* R1's comparison says its own going and coming: no "applying" for its resets, until another change */
+            bool own = false;
+#if G6_FSR4_F4
+            static bool cmp_own = false;
+            static uint64_t cmp_pick = 0;
+            const int cmp_note = __atomic_exchange_n(&g_ab_note, (int)AB_NOTE_NONE, __ATOMIC_ACQ_REL);
+            if (cmp_note != AB_NOTE_NONE)
+            {
+                cmp_own = cmp_note != AB_NOTE_PICK, cmp_pick = g_menu_pick_t;
+                if (cmp_own)
+                    menu_note(MD_CMP_NOTE[cmp_note - AB_NOTE_ON][0], MD_CMP_NOTE[cmp_note - AB_NOTE_ON][1], 5000);
+            }
+            own = cmp_own && g_menu_pick_t == cmp_pick;
+#endif
             const int ul = menu_ups_state();
             if (ul == 1 && ul_was != 1)
             {
-                ul_noted = (g_menu_pick_t != 0);
+                ul_noted = g_menu_pick_t != 0 && !own;
                 if (ul_noted)
                     menu_note("APPLYING CHANGES", "A SHORT HITCH", 60000);
             }
@@ -2975,7 +3026,8 @@ static void *menu_thread(void *arg)
             }
             else if (ul == 2 && ul_was == 1)
             {
-                menu_note("CHANGE NOT APPLIED", "RESTART THE GAME", 6000);
+                if (!own)
+                    menu_note("CHANGE NOT APPLIED", "RESTART THE GAME", 6000);
                 ul_noted = false;
             }
 #if G6_FSR4_F4 && G6_FSR4_FG && G6_FSR4_LSFG
@@ -3409,7 +3461,8 @@ static void menu_poll(void)
     const int render_top = menu_render_top(), upscaler = menu_upscaler_now(), state = menu_ups_state();
 #if G6_FSR4_F4
     menu_compare_poll(); /* also while no frames flow */
-    const int can_compare = menu_compare_ready() ? 2048 : 0; /* the "R1: compare." hint */
+    const int can_compare = (menu_compare_blocked() == AB_NO_NONE ? 2048 : 0) + /* the "R1: compare native." hint */
+                            (ab_compare_on(g_ab) && __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? 4096 : 0); /* going */
 #else
     const int can_compare = 0;
 #endif
@@ -3461,6 +3514,9 @@ static void menu_poll(void)
 #endif
     g_menu_values_applied = v;
     menu_write_switches();
+#if G6_FSR4_F4
+    menu_compare_picked(); /* before this poll's ul_poll */
+#endif
     mk_log("picked in the menu, at once");
     fov_live(); /* V1: the Field of view, at once while the view code is in */
     const int pr = g_ival[IT_PRESET];

@@ -3841,6 +3841,10 @@ static void *frame_worker(void *arg)
          * then landed just as a frame arrived and made its block late: three frames without their generated frames,
          * every 6.3 s or a multiple (the poll's 502.6 ms against the 25 ms frame: the trace on 11.60, 126 times in 43
          * minutes). Here only while no frames flow (paused, stopped, or nothing for a second). */
+#if G6_FSR4_F4
+        if (g_stopped && f4_compare_tick()) /* the menu's R1 while no frames of ours flow */
+            next_poll = now;
+#endif
         if (now >= next_poll && (g_stopped || now >= next_poll + NS_TO_TSC(1000000000ull)))
         {
             want = fg_wanted();
@@ -3860,8 +3864,8 @@ static void *frame_worker(void *arg)
             done = next;
             g_worker_done = done;
 #if G6_FSR4_F4
-            f4_compare_tick(); /* v1.4.3b: the menu's R1, without a poll (atomics only) */
-            const bool ups_due = menu_ups_due();
+            const bool cmp_due = f4_compare_tick(); /* the menu's R1 (atomics only) */
+            const bool ups_due = menu_ups_due() || cmp_due;
 #else
             const bool ups_due = false;
 #endif

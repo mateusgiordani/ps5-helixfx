@@ -3177,7 +3177,8 @@ static void test_native_names(void)
         CHECK(md_text_w(MF_PILL, MD_UPS_NAMES[i], 2.f) < room, "Upscaler pill %s", MD_UPS_NAMES[i]);
         check_help(MD_UPS_HELP[i], MD_UPS_NAMES[i]);
     }
-    for (const char *h : {MD_UPS_STUCK_HELP, MD_RENDER_OFF_HELP, MD_OUT_OFF_HELP, MD_COMPARE_REFUSED_HELP})
+    for (const char *h : {MD_UPS_STUCK_HELP, MD_RENDER_OFF_HELP, MD_OUT_OFF_HELP, MD_COMPARE_HELP, MD_COMPARE_GOING_HELP,
+                          MD_COMPARE_NATIVE_HELP, MD_COMPARE_BUSY_HELP})
         check_help(h, "ROCKSTAR NATIVE");
     static const uint32_t SZ[][4] = {{2560, 1440, 2560, 1440}, {1920, 1080, 1920, 1080}, {3840, 2160, 3840, 2160},
                                      {2560, 1440, 3840, 2160}, {1920, 1080, 3840, 2160}, {1280, 720, 3840, 2160},
@@ -3201,21 +3202,31 @@ static void test_native_names(void)
     }
     md_ups_now(now, sizeof(now), SZ[0], false, "");
     CHECK(!strcmp(now, "Now: 2560x1440 TAA, then the game’s 4K step."), "the game's own path: \"%s\"", now);
-    for (const auto &sz : SZ)
-    {
-        md_compare_help(h, sizeof(h), sz);
-        check_help(h, "compare");
-        CHECK(!strncmp(h, "COMPARE: GAME TAA ", 18) && !strcasestr(h, "native"), "compare is GAME TAA: \"%s\"", h);
-    }
+    /* v1.4.3c: R1 compares with ROCKSTAR NATIVE, and says so */
+    CHECK(!strcmp(MD_UPS_R1_HINT, " R1: compare native."), "the hint");
+    md_ups_now(now, sizeof(now), SZ[0], false, MD_UPS_R1_HINT);
+    CHECK(!strcmp(now, "Now: 2560x1440 TAA + 4K step. R1: compare native."), "the hint on GAME TAA: \"%s\"", now);
+    for (const char *c : {MD_COMPARE_HELP, MD_COMPARE_GOING_HELP})
+        CHECK(!strncmp(c, "COMPARE: ROCKSTAR NATIVE (R1 to return)\n", 40) && !strstr(c, "GAME TAA"), "compare: \"%s\"", c);
+    CHECK(!strcmp(MD_COMPARE_NATIVE_HELP, "Already on ROCKSTAR NATIVE.\nPick another upscaler first."), "refused on native");
+    for (const auto &note : MD_CMP_NOTE)
+        for (const char *l : note)
+        {
+            /* MF_STAT has every letter, and the line fits the corner picture (md_render_stats, right-aligned) */
+            for (const char *c = l; *c; c++)
+                CHECK((*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr(" -./()", *c), "banner letter '%c'", *c);
+            const float w = md_text_w(MF_STAT, l, 1.f);
+            CHECK(strlen(l) < 40 && w <= (float)MS_W - 2.f * 24.f, "banner \"%s\" %.1f px", l, w);
+        }
     /* a comparison, or its refusal, is said on every row of the Upscaling page and nowhere else */
     md_state s = f5d_state(true, false, false, 1, MODE_60_120);
     s.render_top = 0;
-    s.compare_help = MD_COMPARE_REFUSED_HELP;
+    s.compare_help = MD_COMPARE_HELP;
     md_build_pages(s);
     CHECK(g_md_rcount[4] > 0, "Upscaling has rows");
     for (int p = 0; p < 5; p++)
         for (int i = 0; i < g_md_rcount[p]; i++)
-            CHECK((g_md_rows[p][i].help == MD_COMPARE_REFUSED_HELP) == (p == 4), "page %d row %d: compare help", p, i);
+            CHECK((g_md_rows[p][i].help == MD_COMPARE_HELP) == (p == 4), "page %d row %d: compare help", p, i);
     /* the Hybrid finish row, its texts and its gate are in K HYBRID's build only: nothing of it in the others */
 #if G6_HELIXSR_K_BYOF
     CHECK(!strcmp(MD_FIN_OFF_NAME, "HYBRID K OFF"), "the gate's name");

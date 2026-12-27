@@ -697,6 +697,8 @@ static void f4k_arm(bool rswitch)
         return f4k_refuse(which, "PSSR runs");
     if (!menu_ul_ready())
         return f4k_refuse(which, "the game's upscaler is not hooked");
+    if (ab_compare_on(g_ab))
+        return f4k_refuse(which, "R1's comparison runs");
     if (ul_menu_state() != 0)
         return f4k_refuse(which, "the upscaler is switching");
     if (g_f4.phase == F4P_BUILDING || g_f4.phase == F4P_DRAINING)

@@ -227,12 +227,7 @@ static void page_samples(const int *v, bool hdr, int out_now, int render_top)
     s.f4fg_now = getenv("MD_F4FG_NOW") != nullptr; /* F4i/F4j: MOTION runs beside FSR4 (the Mode row's FG names) */
     s.f5_x3 = s.f4fg_now && getenv("MD_F5_X3") != nullptr; /* F5: on the x3 layout (the first slot is 40→120) */
     if (getenv("MD_COMPARE")) /* MD_COMPARE=1: R1's comparison runs */
-    {
-        static const uint32_t SZ[4] = {1280, 720, 3840, 2160};
-        static char cmp[160];
-        md_compare_help(cmp, sizeof(cmp), SZ);
-        s.compare_help = cmp;
-    }
+        s.compare_help = MD_COMPARE_HELP;
     /* F6g: MD_F4FG_MULT=2..8 - what the Frame gen row shows while ON (menu.inc: the status line's gens + 1) */
     s.f4fg_mult = s.f4fg_now && getenv("MD_F4FG_MULT") ? atoi(getenv("MD_F4FG_MULT")) : 0;
     /* F4n: MD_OUT_YIELD=1..4 - Frame gen giving way to Output 4K (1 can, 2 stopping, 3 done, 4 failed: row greyed) */
@@ -321,7 +316,10 @@ int main(int argc, char **argv)
     for (int i = 0; i < UPS_COUNT; i++)
         check("upscaler", i, MD_UPS_HELP[i]);
     check("upscaler stuck", 0, MD_UPS_STUCK_HELP);
-    check("compare refused", 0, MD_COMPARE_REFUSED_HELP);
+    check("compare", 0, MD_COMPARE_HELP);
+    check("compare, going", 0, MD_COMPARE_GOING_HELP);
+    check("compare refused, native", 0, MD_COMPARE_NATIVE_HELP);
+    check("compare refused, busy", 0, MD_COMPARE_BUSY_HELP);
     for (int i = 0; i < 4; i++)
         check("frame gen size", i, MD_F4FG_SIZE_HELP[i]);
     check("render off", 0, MD_RENDER_OFF_HELP);

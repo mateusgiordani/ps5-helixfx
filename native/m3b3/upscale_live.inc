@@ -245,9 +245,20 @@ static void ul_apply_after(uint64_t a, uint64_t b)
 }
 
 #if G6_FSR4_F4
-#include "ab_compare.h" /* fsr4/ab_compare.h: ab_one_reset_wait */
+#include "ab_compare.h" /* fsr4/ab_compare.h: ab_one_reset_wait, ab_compare */
+/* R1 on the Upscaling page (menu.inc): ROCKSTAR NATIVE for a while, the pick and every switch as they are */
+static ab_compare g_ab = {};
 static ab_one_reset g_ul_one_reset = {}; /* the worker: a render-only mode held back for Output 4K (ul_switch_mode) */
 #endif
+/* the Upscaler row's hook is wanted: its switch, and R1 is not showing ROCKSTAR NATIVE in its place */
+static bool ul_taa_wanted(void)
+{
+#if G6_FSR4_F4
+    if (ab_compare_on(g_ab))
+        return false;
+#endif
+    return sw_on(UL_FLAG_TAA);
+}
 /* the wanted mode from the switches (the worker's switch cache) */
 #if G6_FSR4_F4
 static bool f4_reset_warming();
@@ -1363,8 +1374,8 @@ static void ul_poll(void)
     __atomic_store_n(&g_ul_hz_off, sw_on(UL_FLAG_NOHAZEFIX), __ATOMIC_RELEASE); /* read here, used by the render thread */
     if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE))
         return;
-    /* the Upscaler switch */
-    const bool taa = sw_on(UL_FLAG_TAA);
+    /* the Upscaler switch; R1 takes the same way to ROCKSTAR NATIVE and back as the row */
+    const bool taa = ul_taa_wanted();
     if (taa && !__atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE))
         ul_hook_in("switched on live");
     else if (taa && (g_ul_removing || g_ul_stuck))
@@ -1378,7 +1389,7 @@ static void ul_poll(void)
     {
         g_ul_removing = true;
         g_ul_tries = 0;
-        flog(UL_LOG, "upscale: Upscaler OFF picked: %s\n",
+        flog(UL_LOG, "upscale: Upscaler OFF %s: %s\n", sw_on(UL_FLAG_TAA) ? "for R1's comparison" : "picked",
              g_ul_applied == UL_KEEP ? "the hook goes out" : "back to the launch render / output first, then the hook out");
     }
     if (!__atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE))

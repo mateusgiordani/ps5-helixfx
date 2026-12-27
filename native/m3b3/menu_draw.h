@@ -335,7 +335,7 @@ static const char *const MD_UPS_NATIVE_WAIT_L1 = "NATIVE applies at the game’s
 static const char *const MD_UPS_NATIVE_L2 = "Every launch starts here (native 1440p).";
 static const char *const MD_UPS_LIVE_L2 = "ROCKSTAR NATIVE: one short game reset.";
 static const char *const MD_UPS_SWITCHING = " Switching...";
-static const char *const MD_UPS_R1_HINT = " R1: compare.";
+static const char *const MD_UPS_R1_HINT = " R1: compare native.";
 /* "Now: ...": sz is render w, h and the upscaler's output w, h. The same size in and out, below 4K, is the game's plain
  * TAA with its 4K step still to come; tail: MD_UPS_SWITCHING, MD_UPS_R1_HINT or "" */
 static inline void md_ups_now(char *b, size_t n, const uint32_t sz[4], bool native_aa, const char *tail)
@@ -345,19 +345,23 @@ static inline void md_ups_now(char *b, size_t n, const uint32_t sz[4], bool nati
     else if (native_aa)
         snprintf(b, n, "Now: %ux%u, native AA.%s", sz[0], sz[1], tail);
     else if (sz[3] < 2160u)
-        snprintf(b, n, "Now: %ux%u TAA, then the game’s 4K step.%s", sz[0], sz[1], tail);
+        /* the hint leaves less room */
+        snprintf(b, n, tail == MD_UPS_R1_HINT ? "Now: %ux%u TAA + 4K step.%s" : "Now: %ux%u TAA, then the game’s 4K step.%s",
+                 sz[0], sz[1], tail);
     else
         snprintf(b, n, "Now: %ux%u, no upscaling.%s", sz[0], sz[1], tail);
 }
-/* R1 on the Upscaling page: GAME TAA at the picked model's own sizes, the pick unchanged. Never called native: the
- * game's own path renders 1440p */
-static inline void md_compare_help(char *b, size_t n, const uint32_t sz[4])
-{
-    snprintf(b, n, "COMPARE: GAME TAA %ux%u → %ux%u\nR1: your pick again. Ends by itself after 60 s.", sz[0], sz[1],
-             sz[2], sz[3]);
-}
-static const char *const MD_COMPARE_REFUSED_HELP =
-    "R1 compares a running FSR4 or HELIXSR model with\nGAME TAA. None is ready now: pick one, let it load.";
+/* R1 on the Upscaling page: the game's own path in place of the picked upscaler, the pick unchanged */
+static const char *const MD_COMPARE_HELP =
+    "COMPARE: ROCKSTAR NATIVE (R1 to return)\nClose the menu to look. Returns after 120 s.";
+static const char *const MD_COMPARE_GOING_HELP =
+    "COMPARE: ROCKSTAR NATIVE (R1 to return)\nSwitching... Your pick and settings are kept.";
+static const char *const MD_COMPARE_NATIVE_HELP = "Already on ROCKSTAR NATIVE.\nPick another upscaler first.";
+static const char *const MD_COMPARE_BUSY_HELP =
+    "R1 cannot compare now: the upscaler is not ready.\nLet it finish, then press R1 again.";
+/* ... and its banner (menu.inc AB_NOTE_ON, _OFF, _STUCK): capitals, in the corner picture's width */
+static const char *const MD_CMP_NOTE[3][2] = {
+    {"ROCKSTAR NATIVE", "COMPARE (R1 ENDS)"}, {"COMPARE OFF", "RETURNING..."}, {"NATIVE FAILED", "YOUR PICK STAYS"}};
 /* 0 main, 1 tuning, 2 game patches, 3 your XML patches, 4 upscaling; F4z2 part B: 5 Game graphics, 6 Shadows,
  * 7 Lighting, 8 Draw distance, 9 Effects and water (MD_GG, md_build_gg_pages); F4z3: 10 Textures, 11 Post and more
  * (the full list: reached only with /data/ps5-fg-patch-gamegfx-full); LOOK & WORLD: MD_LK (12); the Trainer: MD_TR (13)

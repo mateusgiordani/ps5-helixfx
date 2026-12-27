@@ -3126,7 +3126,8 @@ static int f4_picked_mode()
 #endif
     return sw_on(F4_FLAG_FULL) ? 2 : sw_on(F4_FLAG) ? 1 : 0;
 }
-/* ... and what shows: GAME TAA (0) while the menu's R1 compares (v1.4.3b), the chain kept warm below it */
+/* ... and what shows: none (0) while the menu's R1 compares with ROCKSTAR NATIVE - the game's TAA warms up beside the
+ * chain first, then upscale_live.inc asks for the reset */
 static int f4_selected_mode()
 {
     return ab_compare_on(g_ab) ? 0 : f4_picked_mode();
@@ -4422,7 +4423,7 @@ static bool f4q_4k_hold(void)
                       *(volatile uint8_t *)(uintptr_t)UL_IN_RESET;
     const bool pending = __atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE) &&
                          __atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST) && sw_on(UL_FLAG_OUT4K) &&
-                         sw_on(UL_FLAG_TAA) && ((applied & UL_OUT4K) == 0 || busy) &&
+                         ul_taa_wanted() && ((applied & UL_OUT4K) == 0 || busy) &&
                          !__atomic_load_n(&g_f4q_step_fail, __ATOMIC_ACQUIRE) &&
                          __atomic_load_n(&g_f4q_gate, __ATOMIC_ACQUIRE) != F4Q_G_WAITK;
     if (!pending)
@@ -4465,9 +4466,17 @@ static void f4q_poll(void)
             F4L("F4q: first upscale step (%s): the kernel has %.1f MiB free\n",
                 g_ul_boot_s90 != g_ul_boot_s94 ? "the launch's own" : ul_name(applied), (double)f4q_kfree() / 1048576.0);
     }
-    const bool want4k = sw_on(UL_FLAG_OUT4K) && sw_on(UL_FLAG_TAA);
-    s_want = want4k ? s_want + 1 : 0;
     const int g = g_f4q_gate;
+    /* R1's comparison (menu.inc): once the game is at ROCKSTAR NATIVE the gate closes, as for a pick of it, so the way
+     * back looks at the kernel again. While the images are still 4K it stays open: R1 again finds the same mode */
+    static bool s_cmp = false; /* 4K is only coming back from a comparison: the gate had let it through before */
+    const bool sw4k = sw_on(UL_FLAG_OUT4K) && sw_on(UL_FLAG_TAA), cmp = ab_compare_on(g_ab);
+    if (!sw4k || (!cmp && g != F4Q_G_IDLE))
+        s_cmp = false;
+    else if (cmp && g != F4Q_G_IDLE)
+        s_cmp = true;
+    const bool want4k = sw4k && !(cmp && (applied & UL_OUT4K) == 0);
+    s_want = !want4k ? 0 : s_cmp && s_want < 2 ? 2 : s_want + 1; /* coming back: no second to press back */
     if (!want4k)
     {
         /* back to 1440P (or GAME TAA off): the next 4K pick goes through the gate again; a store already given goes on
@@ -4495,8 +4504,8 @@ static void f4q_poll(void)
     int ng = g;
     if (g == F4Q_G_IDLE && s_want >= 2) /* two polls in a row: a second to press back */
     {
-        // One-time default for both routes. Later explicit Render changes remain authoritative.
-        if (g_f4fg_on && g_ul_boot_s90 > UL_RENDER_BITS[UL_1080] && !sw_on(UL_FLAG_720))
+        // One-time default for both routes. Later explicit Render changes remain authoritative, also after a comparison.
+        if (!s_cmp && g_f4fg_on && g_ul_boot_s90 > UL_RENDER_BITS[UL_1080] && !sw_on(UL_FLAG_720))
         {
             sw_set(UL_FLAG_1080, true);
             __atomic_store_n(&g_render_size, 1, __ATOMIC_RELEASE);
@@ -5331,27 +5340,23 @@ static bool f4_handoff(int selected)
                      __ATOMIC_RELEASE);
     return handing_back;
 }
-/* menu.inc: R1 can compare - the picked model's chain is the one being inserted */
-static bool f4_compare_ready(void)
-{
-    const int v = __atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE);
-    return v >= 0 && v < F4_NVAR && f4_var_tab[v].family + 1 == f4_picked_mode();
-}
-static bool f4_compare_chain(void)
-{
-    return g_f4.phase == F4P_READY && __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE);
-}
 /* the worker, after each frame's work: R1 pressed, or the comparison over - handed over in a few frames instead of two
- * polls. No file is looked at (the switch cache) and nothing is waited for */
-static void f4_compare_tick(void)
+ * polls. No file is looked at (the switch cache) and nothing is waited for. True: poll the switches now - at the press,
+ * and once the game's TAA has warmed up (ul_poll asks for the reset only then) */
+static bool f4_compare_tick(void)
 {
     static bool on = false, busy = false;
     menu_compare_poll();
     const bool now = ab_compare_on(g_ab);
-    if (now != on)
+    bool wake = now != on;
+    if (wake)
         on = now, busy = true;
     if (busy)
+    {
         busy = f4_handoff(f4_selected_mode());
+        wake = wake || !busy;
+    }
+    return wake;
 }
 #if G6_FSR4_FG
 /* a chain kept warm under GAME TAA is in the way: Frame gen is asked and its store or its generator is not there yet

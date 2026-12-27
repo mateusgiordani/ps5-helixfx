@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/* ab_compare.h (v1.4.3b) - the rules behind the fast switching between the upscalers, with no console code: how long a
+/* ab_compare.h (v1.4.3b, R1 to ROCKSTAR NATIVE v1.4.3c) - the rules behind the fast switching between the upscalers, with no console code: how long a
  * neural chain stays loaded under GAME TAA, the menu's compare button (R1 on the Upscaling page), the wait after an
  * Upscaler press, and the one-reset way from the game's 1440p to 4K. The callers (fsr4_f4.inc, menu.inc,
  * upscale_live.inc) give the clock: `now` and every limit are in the same unit - TSC ticks there, ns in
@@ -10,7 +10,7 @@
 #define AB_GRACE_NS 2000000000ull   /* a warm chain is kept this long whatever wants its memory (as up to v1.4.3) */
 #define AB_HOLD_NS 60000000000ull   /* ... and this long while nothing wants it */
 #define AB_FREE_MIN (80ull << 20)   /* less free than this: the chain goes back after the grace (F4FG_HEADROOM) */
-#define AB_COMPARE_NS 60000000000ull
+#define AB_COMPARE_NS 120000000000ull /* R1 returns by itself: long enough to look with the menu closed */
 #define AB_PRESS_NS 600000000ull    /* the Upscaler row settles before its switches are written */
 #define AB_ONE_RESET_NS 2000000000ull
 
@@ -34,9 +34,9 @@ struct ab_hold
     bool run;
     uint64_t t0;
 };
-/* idle: a loaded chain with GAME TAA selected. comparing: the compare button took the picture to GAME TAA - the chain is
- * coming back and costs nothing over the picked mode, so it stays whatever the memory says. A pick of another family or
- * size is not judged here: f4_tick drains the chain for it at once */
+/* idle: a loaded chain with GAME TAA selected. comparing: the compare button is taking the picture to ROCKSTAR NATIVE -
+ * the chain covers the frames until the game's reset, so it stays whatever the memory says. It is not kept for longer:
+ * f4_tick drains it at once for another family or size, or with the hook out */
 static inline int ab_hold_step(ab_hold &h, bool idle, bool comparing, bool fg_waits, uint64_t free_bytes, uint64_t now,
                                uint64_t grace, uint64_t limit)
 {
@@ -69,11 +69,11 @@ enum
     AB_CMP_ON,
     AB_CMP_OFF
 };
+/* on: the game runs ROCKSTAR NATIVE while the pick and every switch stay. Written under the pad lock, read anywhere */
 struct ab_compare
 {
-    volatile int on; /* the picture is GAME TAA's while the pick stays: written under the pad lock, read anywhere */
+    volatile int on;
     uint64_t t0;
-    uint32_t resets; /* the game's resets that had run when it went on */
 };
 static inline bool ab_compare_on(const ab_compare &c)
 {
@@ -83,8 +83,8 @@ static inline void ab_compare_end(ab_compare &c)
 {
     __atomic_store_n(&c.on, 0, __ATOMIC_RELEASE);
 }
-/* ready: the picked model's chain is live, and no pick or reset is on its way */
-static inline int ab_compare_press(ab_compare &c, bool ready, uint32_t resets, uint64_t now)
+/* ready: an upscaler other than ROCKSTAR NATIVE runs, and no pick or reset is on its way. Off is always taken */
+static inline int ab_compare_press(ab_compare &c, bool ready, uint64_t now)
 {
     if (ab_compare_on(c))
     {
@@ -94,16 +94,14 @@ static inline int ab_compare_press(ab_compare &c, bool ready, uint32_t resets, u
     if (!ready)
         return AB_CMP_REFUSED;
     c.t0 = now;
-    c.resets = resets;
     __atomic_store_n(&c.on, 1, __ATOMIC_RELEASE);
     return AB_CMP_ON;
 }
-/* the override ends by itself. shown: the menu is open on the page that says a comparison runs */
-static inline bool ab_compare_over(const ab_compare &c, bool shown, bool resetting, uint32_t resets, bool chain,
-                                   uint64_t now, uint64_t limit)
+/* it ends by itself: the game did not go back to native (stuck), or the time is up. Closing the menu and the resets it
+ * asks for itself do not end it. A second R1 and a changed pick end it in menu.inc */
+static inline bool ab_compare_over(const ab_compare &c, bool stuck, uint64_t now, uint64_t limit)
 {
-    return ab_compare_on(c) &&
-           (!shown || resetting || resets != c.resets || !chain || ab_elapsed(c.t0, now, limit));
+    return ab_compare_on(c) && (stuck || ab_elapsed(c.t0, now, limit));
 }
 
 /* ---- D. the Upscaler row: press_t the last press on it, 0 none waits ---- */
