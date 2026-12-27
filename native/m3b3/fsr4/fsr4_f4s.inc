@@ -600,6 +600,8 @@ static void f4s_poll(void)
         snprintf(why, sizeof(why), "Frame gen is not running"); /* F4W S3: the store's path in an LSFG session */
     else if (g_f4.phase == F4P_BUILDING)
         snprintf(why, sizeof(why), "an FSR4 chain is being built");
+    else if (ul_reset_open() || g_f4_reset_pending)
+        snprintf(why, sizeof(why), "a game reset is pending or running");
     else if (__atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE) != 0u)
         snprintf(why, sizeof(why), "Frame gen is held (%#x: a reset, the odd shape or a capture)",
                  __atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE));

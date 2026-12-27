@@ -105,7 +105,7 @@ static void heap_write(const char *b, size_t n)
     if (fd >= 0) {
         if (first) {
             char header[128];
-            char *o = put_s(header, "HelixFX 1.4.3c session pid=");
+            char *o = put_s(header, "HelixFX 1.4.3d session pid=");
             o = put_u(o, getpid());
             o = put_s(o, " offsets relative to heap_write\n");
             (void)!write(fd, header, o-header);
