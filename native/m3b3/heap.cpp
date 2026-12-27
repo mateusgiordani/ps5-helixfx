@@ -105,7 +105,7 @@ static void heap_write(const char *b, size_t n)
     if (fd >= 0) {
         if (first) {
             char header[128];
-            char *o = put_s(header, "HelixFX 1.3.2 session pid=");
+            char *o = put_s(header, "HelixFX 1.3.4 session pid=");
             o = put_u(o, getpid());
             o = put_s(o, " offsets relative to heap_write\n");
             (void)!write(fd, header, o-header);
@@ -239,15 +239,26 @@ static char *put_x(char *, unsigned long long);
 static char *heap_free_note(char *o)
 {
     size_t big = 0, sum = 0;
-    int64_t from = 0, end = sceKernelGetDirectMemorySize();
-    if (!sceKernelAvailableDirectMemorySize) return put_s(o, "unknown");
-    for (int i = 0; i < 64 && from < end; ++i) {
+    const int64_t end = sceKernelGetDirectMemorySize();
+    if (!sceKernelAvailableDirectMemorySize || end <= 0) return put_s(o, "unknown");
+    struct span { int64_t lo, hi; };
+    span st[32];
+    int sp = 0, calls = 0;
+    st[sp++] = {0, end};
+    while (sp > 0 && calls < 129) {
+        const span x = st[--sp];
+        if (x.hi - x.lo < (int64_t)LSFG_PAGE) continue;
+        ++calls;
         int64_t at = 0; size_t n = 0;
-        if (sceKernelAvailableDirectMemorySize(from,end,LSFG_PAGE,&at,&n) || at < from || !n ||
-            at >= end || n > (size_t)(end-at)) break;
+        if (sceKernelAvailableDirectMemorySize(x.lo, x.hi, LSFG_PAGE, &at, &n) || !n) continue;
+        if (at < x.lo || at >= x.hi || n > (size_t)(x.hi - at)) break;
         if (n > big) big = n;
         sum += n;
-        from = at + n;
+        span lo = {x.lo, at}, hi = {at + (int64_t)n, x.hi};
+        if (lo.hi - lo.lo < hi.hi - hi.lo) { span t = lo; lo = hi; hi = t; }
+        if (sp > 30) break;
+        if (lo.lo < lo.hi) st[sp++] = lo;
+        if (hi.lo < hi.hi) st[sp++] = hi;
     }
     return put_u(put_s(put_u(o,big),"/"),sum);
 }

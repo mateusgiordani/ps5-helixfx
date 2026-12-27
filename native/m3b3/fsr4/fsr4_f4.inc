@@ -1416,6 +1416,56 @@ static bool f4_pool_room(uint64_t *room)
 extern "C" size_t lsfg_heap_room(size_t *tail, int *chunks);
 /* the kernel's free direct memory: the largest block (2 MiB aligned) and the free blocks summed walking up from 0 (a
  * lower bound, as f4_mem_report says). What the GAME has: the gfx-up fuse's baseline reads this one */
+/* v1.3.4: bounded both-sides range walk so sceKernelAvailableDirectMemorySize's largest-first order never skips
+ * lower free holes (e.g. a 194 MiB hole below a 246 MiB tail). Fixed stack, zero heap allocation. */
+struct f4_free_walk
+{
+    uint64_t sum;
+    int blocks;
+    bool complete;
+};
+static f4_free_walk f4_walk_kernel_free(int64_t total)
+{
+    struct span { int64_t lo, hi; };
+    span st[32];
+    int sp = 0, calls = 0;
+    f4_free_walk r = {0, 0, false};
+    if (total <= 0 || !sceKernelAvailableDirectMemorySize)
+        return r;
+    st[sp++] = {0, total};
+    while (sp > 0)
+    {
+        const span x = st[--sp];
+        if (x.hi - x.lo < 0x4000)
+            continue;
+        if (calls >= 257)
+            return r;
+        calls++;
+        int64_t a2 = 0;
+        size_t z2 = 0;
+        if (sceKernelAvailableDirectMemorySize(x.lo, x.hi, 0x4000, &a2, &z2) != 0 || z2 == 0)
+            continue;
+        if (a2 < x.lo || a2 >= x.hi || z2 > (uint64_t)(x.hi - a2) || (a2 & 0x3fff) || (z2 & 0x3fff))
+            return r;
+        r.sum += z2;
+        r.blocks++;
+        span lo = {x.lo, a2}, hi = {a2 + (int64_t)z2, x.hi};
+        if (lo.hi - lo.lo < hi.hi - hi.lo)
+        {
+            const span t = lo;
+            lo = hi;
+            hi = t;
+        }
+        if (sp > 30)
+            return r;
+        if (lo.lo < lo.hi)
+            st[sp++] = lo;
+        if (hi.lo < hi.hi)
+            st[sp++] = hi;
+    }
+    r.complete = true;
+    return r;
+}
 static void f4_kernel_free(uint64_t *big, uint64_t *sum)
 {
     *big = *sum = 0;
@@ -1424,20 +1474,11 @@ static void f4_kernel_free(uint64_t *big, uint64_t *sum)
     const int64_t total = sceKernelGetDirectMemorySize();
     int64_t at = 0;
     size_t z = 0;
-    if (sceKernelAvailableDirectMemorySize(0, total, 0x200000, &at, &z) == 0)
+    if (sceKernelAvailableDirectMemorySize(0, total, 0x200000, &at, &z) == 0 && at >= 0 && at < total &&
+        z <= (uint64_t)(total - at))
         *big = z;
-    int blocks = 0;
-    int64_t from = 0;
-    while (blocks < 128 && from < total)
-    {
-        int64_t a2 = 0;
-        size_t z2 = 0;
-        if (sceKernelAvailableDirectMemorySize(from, total, 0x4000, &a2, &z2) != 0 || z2 == 0 || a2 < from)
-            break;
-        *sum += z2;
-        blocks++;
-        from = a2 + (int64_t)z2;
-    }
+    const f4_free_walk w = f4_walk_kernel_free(total);
+    *sum = w.sum > *big ? w.sum : *big;
 }
 /* heap.cpp: its parts, and the live large blocks' most since the mark */
 static void f4_device_free(uint64_t *big, uint64_t *sum)
@@ -1461,21 +1502,9 @@ static void f4_mem_report(const char *when, uint64_t want, bool worker)
         const int32_t rc = sceKernelAvailableDirectMemorySize(0, total, 0x200000, &at, &big);
         n += snprintf(s + n, sizeof(s) - (size_t)n, "; kernel: largest free block (2 MiB aligned) %.1f MiB at %#llx (rc 0x%08x)",
                       rc == 0 ? (double)big / 1048576.0 : 0.0, (unsigned long long)(rc == 0 ? at : 0), (unsigned)rc);
-        /* the free blocks, walking up from 0 (a lower bound if the kernel names the largest block first, not the lowest) */
-        uint64_t sum = 0;
-        int blocks = 0;
-        int64_t from = 0;
-        while (blocks < 128 && from < total)
-        {
-            int64_t a2 = 0;
-            size_t z2 = 0;
-            if (sceKernelAvailableDirectMemorySize(from, total, 0x4000, &a2, &z2) != 0 || z2 == 0 || a2 < from)
-                break;
-            sum += z2;
-            blocks++;
-            from = a2 + (int64_t)z2;
-        }
-        n += snprintf(s + n, sizeof(s) - (size_t)n, ", %.1f MiB free in %d block(s) walking up", (double)sum / 1048576.0, blocks);
+        const f4_free_walk w = f4_walk_kernel_free(total);
+        n += snprintf(s + n, sizeof(s) - (size_t)n, ", %.1f MiB free in %d block(s)%s",
+                      (double)w.sum / 1048576.0, w.blocks, w.complete ? "" : " (partial)");
     }
     else
         n += snprintf(s + n, sizeof(s) - (size_t)n, "; kernel: sceKernelAvailableDirectMemorySize did not resolve");
@@ -2177,7 +2206,7 @@ static void f4_variant_destroy(void)
     if (g_f4.pool && !f4v_staged())
         f4_pool_release("chain freed");
 }
-static void f4_variant_fail(const char *why, bool mem = false)
+static void f4_variant_fail(const char *why, bool mem = false, bool pool_failure = false)
 {
     const int v = g_f4.var;
     f4_load_failed(mem ? "not enough memory" : why);
@@ -2195,7 +2224,9 @@ static void f4_variant_fail(const char *why, bool mem = false)
     F4L("chain %s: %s - this size pair shows GAME TAA; %s\n", f4_var_tab[v].name, why,
         mem ? "waiting for memory" : "retry once after another size runs or reselect");
     if (mem)
-        f4_mem_report("after the failed allocation, before the chain is freed", g_f4.last_want, true);
+        f4_mem_report(pool_failure ? "pool unavailable (see pool reason)"
+                                   : "after the failed allocation, before the chain is freed",
+                      pool_failure ? 0 : g_f4.last_want, true);
     f4_variant_destroy();
     g_f4.failed[v] = true;
     f4_retry &retry = f4_wait[v];
@@ -2222,7 +2253,7 @@ static void f4_build_step(void)
 {
     if (g_f4.step == 0 && !f4_pool_ensure(g_f4.var))
     {
-        f4_variant_fail("NOT ENOUGH MEMORY", true);
+        f4_variant_fail("NOT ENOUGH MEMORY", true, true);
         return;
     }
 #if G6_F4_EXTERNAL
@@ -3881,8 +3912,9 @@ static uint64_t f4q_kfree(void)
 {
     uint64_t big = 0, sum = 0;
     f4fg_free(&big, &sum);
-    __atomic_store_n(&g_f4q_kfree_mib, (uint32_t)(sum >> 20), __ATOMIC_RELEASE);
-    return sum;
+    /* v1.3.4: gate 4K resets on largest contiguous extent (big) so fragmented holes never open the gate prematurely */
+    __atomic_store_n(&g_f4q_kfree_mib, (uint32_t)(big >> 20), __ATOMIC_RELEASE);
+    return big;
 }
 
 /* F4q 6.4-6.5, the worker's half: the shape changes the render thread noted, in the log; and the Frame gen hold while
@@ -4209,6 +4241,33 @@ static void f4fg_live_poll(void)
     }
 }
 
+/* v1.3.4: Output 4K is picked/saved, but the game's images are not 4K yet: do not build (or keep) a 1440p neural chain
+ * meanwhile. Its pool would sit in front of the game's new 4K images and, once freed, split free memory (194 + 246 MiB)
+ * so the 320 MiB 4K chain is refused for the whole session. Bounded to 60 s and never holds while waiting for memory. */
+static bool f4q_4k_hold(void)
+{
+    static uint64_t s_t0 = 0;
+    const uint32_t applied = __atomic_load_n(&g_ul_applied, __ATOMIC_ACQUIRE);
+    const bool busy = g_ul_req_open || *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING ||
+                      *(volatile uint8_t *)(uintptr_t)UL_IN_RESET;
+    const bool pending = __atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE) &&
+                         __atomic_load_n(&g_ul_out_can, __ATOMIC_SEQ_CST) && sw_on(UL_FLAG_OUT4K) &&
+                         sw_on(UL_FLAG_TAA) && ((applied & UL_OUT4K) == 0 || busy) &&
+                         !__atomic_load_n(&g_f4q_step_fail, __ATOMIC_ACQUIRE) &&
+                         __atomic_load_n(&g_f4q_gate, __ATOMIC_ACQUIRE) != F4Q_G_WAITK;
+    if (!pending)
+    {
+        s_t0 = 0;
+        return false;
+    }
+    if (s_t0 == 0)
+    {
+        s_t0 = tsc();
+        F4L("F4q: Output 4K is on its way - holding 1440p chain build until the 4K reset finishes (60 s max)\n");
+    }
+    return TSC_NS(s_t0, tsc()) < 60000000000ull;
+}
+
 /* twice a second (f4_poll, the frame worker: the same thread that records MOTION's frames) */
 static void f4q_poll(void)
 {
@@ -4362,6 +4421,8 @@ static void f4q_poll(void)
         return; /* the store is on its way (above) */
     if (!__atomic_load_n(&g_f4q_4k_go, __ATOMIC_ACQUIRE))
     {
+        if ((g_f4.phase != F4P_NONE || g_f4.pool) && f4q_4k_hold())
+            return; /* v1.3.4: drain and release any 1440p chain pool BEFORE the game allocates its 4K images */
         __atomic_store_n(&g_f4q_4k_go, true, __ATOMIC_RELEASE); /* ul_poll asks the game for the reset */
         if (__atomic_load_n(&g_f4q_step_r, __ATOMIC_ACQUIRE) >= 0)
             F4L("F4q: 4K step 2/3 (Output 4K): asked; the kernel has %u MiB free (%.0f wanted) - render 1080p into 4K\n",
@@ -5507,6 +5568,8 @@ static void f4_tick(void)
                 K.oh == f4_var_tab[v].oh && !g_f4.failed[v] && !g_f4.left_out[v] &&
                 (flag ? f4_var_tab[v].family == mode - 1 : g_f4.var == v))
                 want = v;
+    if (want >= 0 && f4_var_tab[want].oh < 2160u && f4q_4k_hold())
+        want = -1; /* v1.3.4: hold throwaway 1440p chain while saved/live 4K reset is pending */
 #if G6_HELIXSR_K_BYOF
     if (hxk_requested_rg16 != hxk_rg16 && mode == 4 && !f4_taa_warming()) want = -1;
 #endif
@@ -5543,6 +5606,7 @@ static void f4_tick(void)
         g_f4.var = want;
         g_f4.step = 0;
         g_f4.bytes = 0;
+        g_f4.last_want = 0;
         g_f4.phase = F4P_BUILDING;
         break;
     case F4P_BUILDING:

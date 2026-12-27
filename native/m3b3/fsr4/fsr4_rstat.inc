@@ -583,10 +583,7 @@ static void rs_minute_log(uint64_t now_t)
         "multi-CHAIN links %llu | ends: CHAIN to 0 %u, no CHAIN %u, loop %u, next frame %u | draws %s, prims %s | "
         "PRIMS state a walk: VGT_PRIMITIVE_TYPE set %llu (types seen %#x), SET_BASE 1 %llu, indirect arguments %llu "
         "(not readable %llu), uconfig tables %llu (not readable %llu) | kicks seen %llu (not kept: %llu too big or "
-        "empty) | GPU: frames %u (E in %u, X in %u, refused %llu, no room %llu%s), spans %u (out of order %u, over 200 "
-        "ms %u), gpu %s gfg %s ms, GPU-bound %u of %u | label after the hook's return, frames that waited: <1 ms %u, "
-        "1-2 %u, 2-4 %u, 4-8 %u, >=8 %u | hook return -> next kick avg %llu us max %llu us (%llu) | GPU busy %s %% "
-        "(the last second; frames with a latency %u, of them with a kick time %u)\n",
+        "empty)\n",
         S.m_walks, S.m_age_n, (unsigned long long)S.m_kicks_walked, (unsigned long long)(S.m_age_sum / an),
         (unsigned long long)(S.m_age_sum * 10u / an % 10u), S.m_kept, S.m_drop[RS_DROP_KICK], S.m_drop[RS_DROP_SHORT],
         S.m_drop[RS_DROP_BUDGET], S.m_drop[RS_DROP_TRUNC], S.m_drop[RS_DROP_UNREADABLE], S.m_drop[RS_DROP_RACED],
@@ -616,7 +613,12 @@ static void rs_minute_log(uint64_t now_t)
         (unsigned long long)(S.m_ptype_sets / w), S.m_ptype_seen, (unsigned long long)(S.m_base / w),
         (unsigned long long)(S.m_args_reads / w), (unsigned long long)(S.m_args_fails / w),
         (unsigned long long)(S.m_tables / w), (unsigned long long)(S.m_tables_fail / w), (unsigned long long)g_rs_kicks,
-        (unsigned long long)g_rs_kicks_big, S.m_frames, S.m_e, S.m_x,
+        (unsigned long long)g_rs_kicks_big);
+    F4L("rstat: GPU minute - frames %u (E in %u, X in %u, refused %llu, no room %llu%s), spans %u (out of order %u, "
+        "over 200 ms %u), gpu %s gfg %s ms, GPU-bound %u of %u | label after the hook's return, frames that waited: "
+        "<1 ms %u, 1-2 %u, 2-4 %u, 4-8 %u, >=8 %u | hook return -> next kick avg %llu us max %llu us (%llu) | GPU busy "
+        "%s %% (the last second; frames with a latency %u, of them with a kick time %u)\n",
+        S.m_frames, S.m_e, S.m_x,
         (unsigned long long)g_rs_ts_refused, (unsigned long long)g_rs_ts_noroom,
         __atomic_load_n(&g_rs_ts_off, __ATOMIC_ACQUIRE) ? ", timestamps OFF for the session" : "", S.m_spans, S.m_bad,
         S.m_long,

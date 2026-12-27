@@ -274,6 +274,11 @@ static volatile bool g_fg_pan_fix = true;
 /* v1.3.1: MOTION-X side-by-side rules (FGNG hold 9 + depth car guard + emissive lamp protection; live toggle via
  * Generator -> MOTION-X or /data/ps5-fg-xrs; mvfg.comp pc.stale bit 12) */
 static volatile bool g_fg_xrules = false;
+/* v1.3.3: PASS 6 Vulkan specialization (SDR/HDR + K_EXACT + K_MEASURE=false; live kill-switch /data/ps5-fg-pass6-nospec)
+ * and PASS 12 UIMO_FAST static-tile shortcut (live kill-switch /data/ps5-fg-nouimofast). */
+static bool g_fg_pass6_nospec = false;
+static bool g_fg_nouimofast = false;
+static uint32_t g_fg_pass6_spec_logged = 0;
 /* /data/ps5-fg-nostillmean: no still-pixel mean and no r5 unwarped blend where the UI is known (bumper-holes r4:
  * tearing and ghosting on the road at speed, at some softness; off by default upstream too; mvfg.comp, hud_mask bit 18) */
 static volatile bool g_fg_no_still_mean = false;
@@ -310,6 +315,7 @@ static uint32_t g_fg_bad_seen[2] = {}, g_fg_long_seen = 0, g_fg_bad_frames[2] = 
 static bool g_fg_bad_said[2] = {};
 static uint64_t g_fg_blocks = 0, g_fg_gen_blocks = 0, g_fg_switches = 0;
 static VkPipeline g_fg_pipe[FG_PASSES] = {};
+static VkPipeline g_fg_pipe6_spec[2] = {}; /* v1.3.3: [0] SDR+exact, [1] HDR+exact specialized PASS 6 */
 static VkPipelineLayout g_fg_playout[FG_PASSES] = {};
 static VkDescriptorSetLayout g_fg_dsl[FG_PASSES] = {};
 static VkDescriptorPool g_fg_pool = VK_NULL_HANDLE;
@@ -433,6 +439,9 @@ static volatile bool g_fg_uim_oldoff = false;
 /* Y1: frame f got its mask (f + 1 at f % 64: block f-1 recorded the mask pass and its chain ran), and how each
  * generated block stood: [0] both its own, [1] B's only, [2] A's only, [3] an older one only, [4] none */
 static uint64_t g_fg_uim_have[64] = {};
+/* v1.3.4: block seq + 1 when PASS 11 mask pass was recorded - every block including LOCK 60 FG skips (g_fg_uim_rec
+ * is set only by PASS 7 self-check in generating blocks). */
+static uint64_t g_fg_uim_pass_rec[64] = {};
 static uint64_t g_fg_uim_use[5] = {};
 /* the search for the game's UI layer (2026-12-03). The built-in layer is a base PS5's; on the owner's PS5 Pro 13.00 with
  * PSSR at 35 % the game's UI was at 0xfbe75a0000 (idarius' Pro 13.60: 0xfbdbf80000) - the image its UI compose draw
@@ -623,6 +632,31 @@ static bool fg_pass(VkDevice device, int pass, const VkDescriptorType *types, ui
     ci.stage.pName = "main";
     ci.layout = g_fg_playout[pass];
     const VkResult pr = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g_fg_pipe[pass]);
+    if (pass == 6 && pr == VK_SUCCESS)
+    {
+        static_assert(sizeof(VkBool32) == 4 && sizeof(VkSpecializationMapEntry) == 16,
+                      "PASS 6 specialization map ABI requires 4-byte VkBool32 and 16-byte map entries");
+        for (uint32_t h = 0; h < 2u; ++h)
+        {
+            if (g_fg_pipe6_spec[h] != VK_NULL_HANDLE)
+                vkDestroyPipeline(device, g_fg_pipe6_spec[h], nullptr);
+            g_fg_pipe6_spec[h] = VK_NULL_HANDLE;
+        }
+        __atomic_store_n(&g_fg_pass6_spec_logged, 0u, __ATOMIC_RELEASE);
+        const VkSpecializationMapEntry map[3] = {{0u, 0u, 4u}, {1u, 4u, 4u}, {2u, 8u, 4u}};
+        for (uint32_t h = 0; h < 2u; ++h)
+        {
+            const uint32_t data[3] = {1u + h, VK_TRUE, VK_FALSE};
+            const VkSpecializationInfo spec = {3u, map, sizeof(data), data};
+            ci.stage.pSpecializationInfo = &spec;
+            VkPipeline sp = VK_NULL_HANDLE;
+            if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &sp) == VK_SUCCESS)
+                g_fg_pipe6_spec[h] = sp;
+        }
+        ci.stage.pSpecializationInfo = nullptr;
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvfg: pass 6 spec pipelines: SDR=%s HDR=%s\n",
+             g_fg_pipe6_spec[0] ? "ok" : "fallback", g_fg_pipe6_spec[1] ? "ok" : "fallback");
+    }
     vkDestroyShaderModule(device, module, nullptr);
     return pr == VK_SUCCESS;
 }
@@ -815,6 +849,8 @@ static void mvfg_init(VkDevice device, VmaAllocator allocator)
              g_fg_uim_known[0] ? "yes - masks on at start" : "no", g_fg_uim_known[1] ? "yes - masks on at start" : "no",
              f ? FG_UIMASK_OK_FILE : "no " FG_UIMASK_OK_FILE " yet");
     }
+    __atomic_store_n(&g_fg_pass6_nospec, sw_on("/data/ps5-fg-pass6-nospec"), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_fg_nouimofast, sw_on("/data/ps5-fg-nouimofast"), __ATOMIC_RELEASE);
     const VkDescriptorType SI = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, SB = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                            ST = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, CS = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     const VkDescriptorType t0[] = {SI, SI, SB, SB}, t1[] = {SB, ST, SB, ST, ST}, t2[] = {ST, SB}, t3[] = {ST, SB, ST, ST},
@@ -1209,6 +1245,13 @@ static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
         if (g_fg_pool)
             vkDestroyDescriptorPool(device, g_fg_pool, nullptr);
         g_fg_pool = VK_NULL_HANDLE;
+        for (int h = 0; h < 2; h++)
+        {
+            if (g_fg_pipe6_spec[h])
+                vkDestroyPipeline(device, g_fg_pipe6_spec[h], nullptr);
+            g_fg_pipe6_spec[h] = VK_NULL_HANDLE;
+        }
+        __atomic_store_n(&g_fg_pass6_spec_logged, 0u, __ATOMIC_RELEASE);
         for (int p = 0; p < FG_PASSES; p++)
         {
             if (g_fg_pipe[p])
@@ -1274,6 +1317,7 @@ static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
     g_fg_uim_distrust = false;
     memset((void *)g_fg_uim_rec, 0, sizeof(g_fg_uim_rec));
     memset(g_fg_uim_have, 0, sizeof(g_fg_uim_have));
+    memset(g_fg_uim_pass_rec, 0, sizeof(g_fg_uim_pass_rec));
     memset(g_fg_uim_use, 0, sizeof(g_fg_uim_use));
 }
 
@@ -1484,15 +1528,15 @@ static void mvfg_after_chain(uint64_t seq, bool ran)
     /* F4y (Y1): which masks block seq's generated frames could use. Its check and its mask pass are recorded together
      * (fsr3_record / mvfg_record, a generating block): the pass wrote frame seq+1's mask when the chain ran. The
      * resolves read frame seq's (block seq-1's pass) and seq-1's (block seq-2's) - or, with the fallback, the newest. */
-    if (g_fg_uim_rec[seq & 63u] == seq + 1)
+    if (__atomic_load_n(&g_fg_uim_rec[seq & 63u], __ATOMIC_ACQUIRE) == seq + 1)
     {
         const bool b = g_fg_uim_have[seq & 63u] == seq + 1, a = g_fg_uim_have[(seq - 1) & 63u] == seq;
         const bool older = g_fg_uim_have[(seq - 2) & 63u] == seq - 1 || g_fg_uim_have[(seq - 3) & 63u] == seq - 2;
         if (ran)
             g_fg_uim_use[a && b ? 0 : b ? 1 : a ? 2 : older ? 3 : 4]++;
-        if (ran)
-            g_fg_uim_have[(seq + 1) & 63u] = seq + 2;
     }
+    if (ran && __atomic_load_n(&g_fg_uim_pass_rec[seq & 63u], __ATOMIC_ACQUIRE) == seq + 1)
+        g_fg_uim_have[(seq + 1) & 63u] = seq + 2;
     if ((g_fg_uim_calls % 2400) == 0 && (g_fg_uim_use[0] | g_fg_uim_use[1] | g_fg_uim_use[2] | g_fg_uim_use[3] |
                                          g_fg_uim_use[4]) != 0)
         flog(L, "uimask: generated blocks by their masks at block %llu: both their own %llu, B's only %llu, A's only %llu, "
@@ -2148,6 +2192,20 @@ static void mvfg_poll(void)
                             : "off (standard MOTION)");
                 g_fg_xrules = xr;
             }
+            {
+                const bool ns = sw_on("/data/ps5-fg-pass6-nospec");
+                if (ns != __atomic_load_n(&g_fg_pass6_nospec, __ATOMIC_ACQUIRE))
+                    flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: PASS 6 specialization %s\n",
+                         ns ? "OFF (/data/ps5-fg-pass6-nospec: general pipeline)" : "ON (SDR/HDR specialized)");
+                __atomic_store_n(&g_fg_pass6_nospec, ns, __ATOMIC_RELEASE);
+            }
+            {
+                const bool nf = sw_on("/data/ps5-fg-nouimofast");
+                if (nf != __atomic_load_n(&g_fg_nouimofast, __ATOMIC_ACQUIRE))
+                    flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: PASS 12 UIMO_FAST %s\n",
+                         nf ? "OFF (/data/ps5-fg-nouimofast)" : "ON (static-tile shortcut)");
+                __atomic_store_n(&g_fg_nouimofast, nf, __ATOMIC_RELEASE);
+            }
             g_fg_blend2 = sw_on("/data/ps5-fg-blend2");
             g_fg_no_fillfix = sw_on("/data/ps5-fg-motion-nofillfix");
             const bool es = !sw_on("/data/ps5-fg-noearlysnap");
@@ -2176,7 +2234,21 @@ static void mvfg_poll(void)
 
 static void fg_dispatch(VkCommandBuffer cmd, int pass, VkDescriptorSet set, const fg_push &pc, uint32_t w, uint32_t h)
 {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_fg_pipe[pass]);
+    VkPipeline pipe = g_fg_pipe[pass];
+    if (pass == 6 && !__atomic_load_n(&g_fg_pass6_nospec, __ATOMIC_ACQUIRE) && (pc.hud_mask & 512u) != 0u &&
+        (pc.hud_mask & (8u | 128u | 256u | 1024u | 4194304u)) == 0u)
+    {
+        const uint32_t hi = (pc.hud_mask >> 1) & 1u;
+        if (g_fg_pipe6_spec[hi] != VK_NULL_HANDLE)
+        {
+            pipe = g_fg_pipe6_spec[hi];
+            const uint32_t bit = 1u << hi;
+            if ((__atomic_fetch_or(&g_fg_pass6_spec_logged, bit, __ATOMIC_ACQ_REL) & bit) == 0u)
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvfg: pass 6 using specialized %s pipeline\n",
+                     hi ? "HDR" : "SDR");
+        }
+    }
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_fg_playout[pass], 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd, g_fg_playout[pass], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, (w + 7u) / 8u, (h + 7u) / 8u, 1);
@@ -2311,6 +2383,8 @@ static void fg_copy_real(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint6
  * half_ 0 each tile's state and motion, half_ 1 the lists the resolves read (pc: seq, ntimes, t0, t1) */
 static void mvfg_uimo_tiles(VkCommandBuffer cmd, int pass, VkDescriptorSet set, fg_push pc)
 {
+    if (pass == 12 && !__atomic_load_n(&g_fg_nouimofast, __ATOMIC_ACQUIRE))
+        pc.hud_mask |= 0x20000000u; /* v1.3.3: F7a static-tile early-out for MOTION PASS 12 */
     pc.half_ = 0;
     fg_dispatch(cmd, pass, set, pc, 120u, 68u);
     pc.half_ = 1;
@@ -2367,6 +2441,7 @@ static void mvfg_uimask_pass(VkCommandBuffer cmd, uint64_t seq)
     pc.seq = (uint32_t)seq;
     ps5vk_ps5_set_raw_view(g_mv_views[2], g_mv_ui_words);
     fg_dispatch(cmd, 11, g_fg_set_uimask, pc, FG_MW, FG_OH);
+    __atomic_store_n(&g_fg_uim_pass_rec[seq & 63u], seq + 1, __ATOMIC_RELEASE);
     if (g_fg_uim_passes++ == 0)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "uimask: the mask pass runs (block %llu, at the block's end)\n",
              (unsigned long long)seq);
@@ -2381,7 +2456,7 @@ static void mvfg_uimask_check(VkCommandBuffer cmd, uint64_t seq, VkDescriptorSet
     pc.hud_mask = (sw_hdr ? 2u : 0u) | (hdr_out ? 2048u : 0u);
     fg_dispatch(cmd, 7, resolve_set, pc, 1, 1);
     g_fg_uim_check_blocks++;
-    g_fg_uim_rec[seq & 63u] = seq + 1;
+    __atomic_store_n(&g_fg_uim_rec[seq & 63u], seq + 1, __ATOMIC_RELEASE);
 }
 
 /* the worker, in place of LSFG's Record: true when this block writes `gens` generated frames into output set target */

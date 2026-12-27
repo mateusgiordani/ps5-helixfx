@@ -513,7 +513,11 @@ float mx3(vec3 v) { return max(v.r, max(v.g, v.b)); }
 #ifndef MVFG_SF_TINT
 #define MVFG_SF_TINT 0 /* 1: its pixels tinted with /data/ps5-fg-exitdebug (a debug build) */
 #endif
-vec3 ad3(vec4 a, vec4 b) { return abs(a.rgb - b.rgb); }
+vec3 ad3(vec4 a, vec4 b)
+{
+    precise vec3 d = a.rgb - b.rgb; /* v1.3.3: prevent FMA fusion with px() x255 across specializations */
+    return abs(d);
+}
 /* a frame's depth (its ring slot) at a render texel */
 float depth_at(uint frame, ivec2 r)
 {
@@ -569,7 +573,15 @@ uint mask_newest(uint f)
  * (0..255, the 10-bit value / 4) so every threshold below means the same in both modes. Which channel is red does not
  * matter: they are only mixed with themselves. A filtered sample of packed bytes would be garbage, so in this mode
  * the bilinear sample is four unpacked texels. */
-bool hdr() { return (pc.hud_mask & 2u) != 0u; }
+#if PASS == 6
+layout(constant_id = 0) const uint K_MODE = 0u;       /* 0 dynamic hud_mask bit 1, 1 SDR, 2 HDR */
+layout(constant_id = 1) const bool K_EXACT = false;   /* true: exact UI masks only (missing mask -> nearer real frame) */
+layout(constant_id = 2) const bool K_MEASURE = true;  /* false: strip copy mode, stage splits, and debug tints */
+#else
+const uint K_MODE = 0u;
+const bool K_EXACT = false, K_MEASURE = true;
+#endif
+bool hdr() { return K_MODE == 2u || (K_MODE == 0u && (pc.hud_mask & 2u) != 0u); }
 vec4 px(vec4 b)
 {
     if (!hdr())
@@ -1214,10 +1226,10 @@ void main()
     const uint fB = ownB ? pc.seq : (fbk ? mask_newest(pc.seq) : UIM_NONE);
     const uint fA = ownA ? pc.seq - 1u : (fbk ? fB : UIM_NONE);
     const bool tintable = fA != UIM_NONE && fB != UIM_NONE; /* bit 10's tint, with the masks on or not (as before) */
-    const bool exact = (pc.hud_mask & 512u) != 0u && tintable;
+    const bool exact = K_EXACT || ((pc.hud_mask & 512u) != 0u && tintable);
     const bool exactBoth = exact && ownA && ownB;
     const bool holdA = pc.t < 0.5 && ownA;
-    const uint hm = exact ? (pc.hud_mask & ~(1u | 4u | 16u)) : pc.hud_mask;
+    const uint hm = K_EXACT ? 0u : (exact ? (pc.hud_mask & ~(1u | 4u | 16u)) : pc.hud_mask);
     const uint hud = tags.tag[3];
     const bool always = (hm & 17u) == 17u;
     /* r14: this block's answer or the block before's. Pass 7 writes the tag and the resolves read it in the same
@@ -1246,7 +1258,7 @@ void main()
         tags.tag[TAG_SEEN + (pc.half_ & 1u)] = pc.seq;
     /* copy mode (bit 3): generation is off, but our display buffers are still presented - keep them valid by writing
      * the real frame through. Never leave one holding an old generated frame. */
-    if ((pc.hud_mask & 8u) != 0u)
+    if (K_MEASURE && (pc.hud_mask & 8u) != 0u)
     {
         imageStore(outImg, p, texelFetch(frameB, p, 0));
         return;
@@ -1275,11 +1287,94 @@ void main()
         imageStore(outImg, p, pc.t < 0.5 ? texelFetch(frameA, p, 0) : texelFetch(frameB, p, 0));
         return;
     }
+    /* v1.3.3: specialized K_EXACT path never touches invalid UIM_NONE masks on a rare missed-mask block */
+    if (K_EXACT && !tintable)
+    {
+        imageStore(outImg, p, pc.t < 0.5 ? texelFetch(frameA, p, 0) : texelFetch(frameB, p, 0));
+        return;
+    }
+    const vec4 a0 = fetch(frameA, p), b0 = fetch(frameB, p);
     const vec2 fsz = vec2(textureSize(frameA, 0));
     const ivec2 r = clamp(ivec2(vec2(p) / pc.s), ivec2(0), ivec2(pc.rw - 1u, pc.rh - 1u));
     vec4 v = imageLoad(lvl0, r);
     bool hole = keys.k[pc.half_ * RN + uint(r.y) * RW + uint(r.x)] == 0u;
     const vec2 c = vec2(p) + 0.5;
+    /* v1.3.4: a place that does not move (under 0.4 px a frame, so each sample is within 0.2 px of its texel's centre and
+     * the sharpened read is that texel) and has no UI in its footprint: every rule below ends at the nearer real frame's
+     * texel, or at the shadow fade. Only at t = 0.5 (B is then the nearer one) and not where r18's round 6 could hold. */
+    const vec2 ms = v.xy * pc.s;
+    if (K_EXACT && all(bvec4((pc.hud_mask & 32u) == 0u, pc.t == 0.5, !hole, max(abs(ms.x), abs(ms.y)) <= 0.4)))
+    {
+        const vec2 sA = c + 0.5 * ms, sB = c - 0.5 * ms;
+        bool quiet = !uim_at(fA, sA) && !uim_at(fB, sB);
+        if (exactBoth && (pc.hud_mask & 4096u) != 0u && tags.tag[UIMO_TAG] == pc.seq)
+            quiet = quiet && masks.w[TL_OFF + (pc.half_ * TN + tile_of(p)) * TL_K] == TL_NONE; /* no moving prompt lands here */
+        const uint cue_ = tags.tag[DRIVE_TAG];
+        if (!hdr() && (pc.hud_mask & 131072u) == 0u &&
+            ((pc.hud_mask & 8388608u) != 0u || (cue_ >> 8) != (pc.seq & 0xffffffu) || (cue_ & 63u) != 0u))
+        {
+            const vec2 mo = unpackHalf2x16(snap.px[slot_of(pc.seq) * RN + uint(r.y) * RW + uint(r.x)].x) * pc.s;
+            quiet = quiet && dot(mo, mo) <= 4.0;
+        }
+        if (quiet)
+        {
+            const vec4 sa0 = a0, sb0 = b0;
+            precise vec3 sd = sa0.rgb - sb0.rgb;
+            const float dw0 = mx3(abs(sd));
+            vec3 so = sb0.rgb;
+            if ((pc.hud_mask & 1073741824u) != 0u && dw0 > (hdr() ? 3.0 : 6.0))
+            {
+                const vec3 hi = max(sa0.rgb, sb0.rgb);
+                const vec3 q = abs(sd) / (hdr() ? vec3(72.0) : hi + 2.0);
+                const float qx = mx3(q), qn = min(q.r, min(q.g, q.b));
+                const bool one = all(lessThanEqual(sd, vec3(3.0))) || all(greaterThanEqual(sd, vec3(-3.0)));
+                if (all(bvec4(one, qn > 0.04, qx < 0.80, qx - qn < 0.25)) && mx3(hi) < 245.0)
+                {
+                    /* A sees the point: the depth and motion tests below, at a still place */
+                    bool see = true;
+                    const uint pv = pc.seq - 1u;
+                    if ((tags.tag[slot_of(pv)] & ~CUT) == pv)
+                    {
+                        const ivec2 ra = ivec2(sA / pc.s);
+                        const uint bp = slot_of(pv) * RN;
+                        const ivec2 rh1 = ivec2(pc.rw - 1u, pc.rh - 1u);
+                        const ivec2 rc = clamp(ra, ivec2(0), rh1);
+                        const uvec2 own = snap.px[bp + uint(rc.y) * RW + uint(rc.x)];
+                        const float dA = uintBitsToFloat(own.y), zA = metres(dA), zP = metres(v.z);
+                        const float dn = max(max(max(depth_at(pv, ra + ivec2(1, 0)), depth_at(pv, ra + ivec2(-1, 0))),
+                                                 max(depth_at(pv, ra + ivec2(0, 1)), depth_at(pv, ra + ivec2(0, -1)))), dA);
+                        const bool nh = (p.y < 300 || (p.x < 850 && p.y > 1600)) && (!exactBoth || (pc.hud_mask & 268435456u) != 0u);
+                        see = all(bvec4(zA > zP * 0.97 - 0.05, zA < zP * 1.3 + 1.0, metres(dn) > zP * 0.90 - 0.05,
+                                        nh || distance(unpackHalf2x16(own.x), v.xy) <= 4.0));
+                    }
+                    if (see)
+                    {
+                        const float s0 = dot(sd, vec3(1.0));
+                        const ivec2 hiP = ivec2(fsz) - 1, iA = ivec2(sA), iB = ivec2(sB);
+                        float sn = 0.0;
+                        for (int k = 0; k < MVFG_SF_TAPS; ++k)
+                        {
+                            const float an = 6.2831853 * float(k) / float(MVFG_SF_TAPS);
+                            const ivec2 d = ivec2(round(4.0 * vec2(cos(an), sin(an))));
+                            const vec4 xa = texelFetch(frameA, clamp(iA + d, ivec2(0), hiP), 0), xb = texelFetch(frameB, clamp(iB + d, ivec2(0), hiP), 0);
+                            if (hdr())
+                            {
+                                const uvec4 ua = uvec4(xa * 255.0 + 0.5), ub = uvec4(xb * 255.0 + 0.5);
+                                const uvec4 M = uvec4(255u, 3u, 15u, 63u), S = uvec4(8u, 2u, 4u, 8u);
+                                sn += 0.25 * (dot(vec4(ua & M) - vec4(ub & M), vec4(1.0, 256.0, 64.0, 16.0)) + dot(vec4(ua >> S) - vec4(ub >> S), vec4(1.0)));
+                            }
+                            else
+                                sn += dot(xa.rgb - xb.rgb, vec3(255.0));
+                        }
+                        if (sn * sign(s0) >= 0.5 * float(MVFG_SF_TAPS) * abs(s0))
+                            so = mix(sa0.rgb, sb0.rgb, pc.t);
+                    }
+                }
+            }
+            imageStore(outImg, p, bytes(so, sb0.a));
+            return;
+        }
+    }
     /* v1.3.1: hoisted 5-tap player-car probe (62 % height) */
     const uint crow = slot_of(pc.seq) * RN + uint(float(pc.rh) * 0.62) * RW;
     uint carI = crow + uint(float(pc.rw) * 0.44);
@@ -1431,7 +1526,7 @@ void main()
         {
             const float dA0 = depth_at(prv, r), dB0 = depth_at(pc.seq, r);
             const float zA0 = metres(dA0), zB0 = metres(dB0);
-            const bool colStill = mx3(ad3(fetch(frameA, p), fetch(frameB, p))) < (hdr() ? 6.0 : 10.0);
+            const bool colStill = mx3(ad3(a0, b0)) < (hdr() ? 6.0 : 10.0);
             const bool inCarBox = all(bvec4(p.x >= 960, p.x < 2880, p.y >= 860, p.y < 1960));
             const bool carShell = all(bvec4(dA0 >= 0.8 * carD, dA0 <= 1.25 * carD, dB0 >= 0.8 * carD, dB0 <= 1.25 * carD));
             const bool carDepth = all(bvec4(xrules, carOk, inCarBox, carShell));
@@ -1498,7 +1593,7 @@ void main()
     /* cost switches (mvfg.inc). Bit 7, "floor": the two warped samples blended and nothing else - what the pass costs
      * at the least. Bit 8: no depth / motion visibility test on A. */
     const uint stage = pc.hud_mask & 384u; /* 128: stop here; 256: after the weights; 384: before the HUD boxes */
-    if (stage == 128u)
+    if (K_MEASURE && stage == 128u)
     {
         imageStore(outImg, p, (cA + cB) / 510.0); /* 8-bit buffers only: a measuring switch */
         return;
@@ -1821,7 +1916,13 @@ void main()
      * the car's box 2.6 -> 2.2; four older driving sets unchanged (5.69 -> 5.68). /data/ps5-fg-noshadowhold
      * (bit 17) leaves it out; notemporal (bit 20) leaves out r17's two-sample test. */
     const bool r17on = (pc.hud_mask & 1048576u) == 0u && visA && visB; /* bit 20 (16 is TEST 5J's shadow edge) */
-    const bool holdOn = holdWanted; /* r18 and its rounds (noshadowhold; #230: only while the player travels) */
+    /* v1.3.3 MOTION-X: scope the r18 shadow/glow hold to pixels near the player car's depth (0.5..1.67x distance)
+     * in the central/lower screen so low-speed curbs, poles and traffic are not dragged by the car's vector.
+     * Standard MOTION keeps holdWanted unchanged. */
+    const float xdr = depth_at(pc.seq, r);
+    const bool xNear = all(bvec4(carOk, all(bvec3(c.x >= 0.125 * fsz.x, c.x < 0.875 * fsz.x, c.y >= 0.35 * fsz.y)),
+                                 xdr >= 0.6 * carD, xdr <= 2.0 * carD));
+    const bool holdOn = holdWanted && (!xrules || xNear); /* r18 and its rounds (noshadowhold; #230: only while the player travels) */
     const bool r18on = holdOn && visA != visB;
     /* car-edges (the minimap "getting messed up" at speed; owner's video 20261206_192109, 26.05-26.12 s, 30.0 s, 45.0 s:
      * in the generated frames a dark box beside the minimap, its edge at x = 850): the shadow work skipped nearhud's whole corner (x < 850, y > 1600), so where it held road in the
@@ -1834,7 +1935,7 @@ void main()
     vec4 bA = vec4(0.0), bB = vec4(0.0);
     if ((r17on || r18on || (holdOn && visA && visB)) && !hudBoth && !rejA && !rejB && !hudNearH && length(m) > 2.0)
     {
-        const vec4 pa = fetch(frameA, p), pb = fetch(frameB, p);
+        const vec4 pa = a0, pb = b0;
         const vec4 lone = visA ? cA : cB;
         /* r17: the two warped samples; r18: the lone one against this pixel in A and in B, the closer of the two */
         const float err = r17on ? mx3(ad3(cA, cB)) : min(mx3(ad3(lone, pa)), mx3(ad3(lone, pb)));
@@ -1873,11 +1974,16 @@ void main()
                 const vec2 d = vec2((k & 1) != 0 ? 8.0 : -8.0, (k & 2) != 0 ? 8.0 : -8.0);
                 bA += textureLod(frameA, (c + d) / fsz, 0.0);
                 bB += textureLod(frameB, (c + d) / fsz, 0.0);
+            }
+            const float sb = 63.75 * mx3(ad3(bA, bB)); /* (0..1 reads: x 255 / 4) */
+            /* v1.3.3: skip the 8 moved taps when the still-pixel mean already rules out both tests */
+            for (int k = 0; k < 4 && sb < (xrules && r18on ? 48.0 : 24.0); ++k)
+            {
+                const vec2 d = vec2((k & 1) != 0 ? 8.0 : -8.0, (k & 2) != 0 ? 8.0 : -8.0);
                 bqA += textureLod(frameA, (qA + d) / fsz, 0.0);
                 bqB += textureLod(frameB, (qB + d) / fsz, 0.0);
             }
             const vec4 bL = visA ? bqA : bqB;
-            const float sb = 63.75 * mx3(ad3(bA, bB)); /* (0..1 reads: x 255 / 4) */
             const float eb = visA && visB ? mx3(ad3(bqA, bqB)) : min(mx3(ad3(bL, bA)), mx3(ad3(bL, bB)));
             const bool loneMeanX = all(bvec4(xrules, r18on, 63.75 * eb > 2.0 * sb, sb < 48.0)) && 63.75 * eb > 16.0;
             tReject = (63.75 * eb > min(71.0, max(16.0, 0.75 * sb)) && sb < 24.0) || loneMeanX; /* round 5 + FGNG hold bit 8 */
@@ -1898,18 +2004,19 @@ void main()
         if (uintBitsToFloat(snap.px[ri].y) >= 0.5 * carD && dot(m5, m5) > 4.0 && dot(m5, m5) < 1e6 && in6)
         {
             vec4 bqA = vec4(0.0), bqB = vec4(0.0);
-            for (int k = 0; k < 4; ++k)
+            for (int k = 0; k < 4 && !haveMean; ++k)
             {
                 const vec2 d = vec2((k & 1) != 0 ? 8.0 : -8.0, (k & 2) != 0 ? 8.0 : -8.0);
-                if (!haveMean)
-                {
-                    bA += textureLod(frameA, (c + d) / fsz, 0.0);
-                    bB += textureLod(frameB, (c + d) / fsz, 0.0);
-                }
+                bA += textureLod(frameA, (c + d) / fsz, 0.0);
+                bB += textureLod(frameB, (c + d) / fsz, 0.0);
+            }
+            const float s6 = 63.75 * mx3(ad3(bA, bB));
+            for (int k = 0; k < 4 && s6 < 24.0; ++k) /* v1.3.3: skip moved taps when s6 >= 24 rules out the test */
+            {
+                const vec2 d = vec2((k & 1) != 0 ? 8.0 : -8.0, (k & 2) != 0 ? 8.0 : -8.0);
                 bqA += textureLod(frameA, (c + 0.5 * m5 + d) / fsz, 0.0);
                 bqB += textureLod(frameB, (c - 0.5 * m5 + d) / fsz, 0.0);
             }
-            const float s6 = 63.75 * mx3(ad3(bA, bB));
             const float e6 = 63.75 * max(mx3(ad3(bqA, bqB)), min(mx3(ad3(bqA, bA)), mx3(ad3(bqB, bB))));
             tReject = e6 > min(71.0, max(16.0, 0.75 * s6)) && s6 < 24.0;
         }
@@ -1917,15 +2024,14 @@ void main()
 #endif
     vec4 o = cA * wA + cB * (1.0 - wA);
     uint rule = 0u; /* which rule drew o last (0: the plain blend - the exit band's seam work below needs it) */
-    if (stage == 256u)
+    if (K_MEASURE && stage == 256u)
     {
         imageStore(outImg, p, o / 255.0);
         return;
     }
     /* the HUD: the same at the same place in A and B while the scene moves under it -> keep it in place */
-    const vec4 a0 = fetch(frameA, p), b0 = fetch(frameB, p);
     const vec4 nr = pc.t < 0.5 ? a0 : b0; /* the nearer real frame at this pixel (once, not at every use) */
-    const bool tHeld = tReject && holdWanted; /* held by r17 / r18 with r18's rounds on */
+    const bool tHeld = tReject && holdOn; /* held by r17 / r18 with r18's rounds on */
     if (hudBoth || tReject)
         { o = nr; rule = 1u; } /* both samples were HUD (the world here is unknown), or r17: the motion is not this pixel's */
     /* r18 round 5: a held pixel (the car's shadow) is taken from the nearer real frame where the player's car puts it
@@ -1995,7 +2101,7 @@ void main()
      * least half as much. MVFG_SHADOW_FADE 0 compiles it out (the pass as before, byte for byte). */
 #if MVFG_SHADOW_FADE
     bool fade = false;
-    const vec3 sd = cA.rgb - cB.rgb;
+    precise vec3 sd = cA.rgb - cB.rgb; /* v1.3.3: do not fuse px() x255; thresholds sit on exact 8-bit steps */
     const float dw0 = mx3(abs(sd));
     if (all(bvec4((pc.hud_mask & 1073741824u) != 0u, visA, visB, !tReject)) &&
         all(bvec4(!hudBoth, !(rejA || rejB), dw0 > (hdr() ? 3.0 : 6.0), du >= 0.5 * dw0)))
@@ -2089,14 +2195,14 @@ void main()
             const float hiL = max(mx3(cA.rgb), mx3(cB.rgb)), loL = min(mx3(cA.rgb), mx3(cB.rgb));
             const bool redLamp = max(cA.r - cA.g, cB.r - cB.g) > (hdr() ? 45.0 : 65.0) && max(cA.r, cB.r) > (hdr() ? 140.0 : 170.0);
             const bool peakLamp = hiL > (hdr() ? 225.0 : 235.0) && loL < 180.0;
-            const bool isLamp = xrules && (redLamp || peakLamp);
+            const bool isLamp = xrules && dot(m, m) > 1024.0 && (redLamp || peakLamp); /* v1.3.3: > 32 px/frame avoids low-speed lamp ghosts on road */
             if (holdOn && !isLamp) /* round 4 + v1.3.1 MOTION-X localized emissive lamp protection */
                 { o = mx3(ad3(cA, nr)) <= mx3(ad3(cB, nr)) ? cA : cB; rule = 8u; }
         }
     }
     if (panelA && panelB)
         { o = nr; rule = 9u; }
-    if (stage == 384u)
+    if (K_MEASURE && stage == 384u)
     {
         imageStore(outImg, p, o / 255.0);
         return;
@@ -2325,9 +2431,9 @@ void main()
         { o = drawn_c; rule = 20u; }
     /* the masks made visible (bit 10, /data/ps5-fg-uimaskdebug): the nearer real frame's UI pixels tinted magenta in the
      * generated frames - with the masks on or not, whenever both slots hold their frames; moved UI (bit 12) cyan */
-    if ((pc.hud_mask & 1024u) != 0u && drawn)
+    if (K_MEASURE && (pc.hud_mask & 1024u) != 0u && drawn)
         o.rgb = mix(o.rgb, hdr() ? vec3(0.0, 166.0, 166.0) : vec3(0.0, 255.0, 255.0), 0.6);
-    else if ((pc.hud_mask & 1024u) != 0u && tintable && !gone && uim(holdA ? fA : fB, p))
+    else if (K_MEASURE && (pc.hud_mask & 1024u) != 0u && tintable && !gone && uim(holdA ? fA : fB, p))
         o.rgb = mix(o.rgb, (ownA && ownB) ? (hdr() ? vec3(166.0, 0.0, 166.0) : vec3(255.0, 0.0, 255.0))
                                           : (hdr() ? vec3(166.0, 100.0, 0.0) : vec3(255.0, 160.0, 0.0)), 0.6); /* HDR: ~the UI's paper white, not 10000 nits; orange: a borrowed mask (F4y) */
     /* TEST 5Q3: the exit band's seam feathered (owner's picture, 2026-12-06: a faint outline along the band's top and up
@@ -2374,13 +2480,13 @@ void main()
 #if MVFG_SHADOW_FADE && MVFG_SF_TINT
     /* issue #4's crossfade made visible (also bit 22): its pixels half magenta - on the shadows' bands, not on road grain,
      * leaves, rain or lights. A debug build's only (-DMVFG_SF_TINT=1): 91 words the pass has no room for */
-    if ((pc.hud_mask & 4194304u) != 0u && rule == 21u)
+    if (K_MEASURE && (pc.hud_mask & 4194304u) != 0u && rule == 21u)
         o.rgb = mix(o.rgb, hdr() ? vec3(166.0, 0.0, 166.0) : vec3(255.0, 0.0, 255.0), 0.5);
 #endif
     /* TEST 5O's exit band made visible (bit 22, /data/ps5-fg-exitdebug), holes only: green - carried on past
      * the edge, A's sample kept; yellow - carried on, A's sample thrown out; orange - the band without the carry (it
      * was refused, or noexitfix); blue - another hole, warped by A's own vectors ((1)) or filled */
-    if ((pc.hud_mask & 4194304u) != 0u && hole)
+    if (K_MEASURE && (pc.hud_mask & 4194304u) != 0u && hole)
         o.rgb = mix(o.rgb, (exitX ? (visA ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 1.0, 0.0)) : exitBand ? vec3(1.0, 0.5, 0.0)
                                                                                              : vec3(0.0, 0.4, 1.0)) *
                                 (hdr() ? 166.0 : 255.0), 0.35);
@@ -3032,11 +3138,11 @@ layout(std430, set = 0, binding = 0) buffer Masks { uint w[]; } masks;
  * cut mark, which then fails the check (held) */
 layout(set = 0, binding = 1) uniform texture2D dm;
 #define UIMO_CELL (3840 / UIMO_DMW) /* 4K px a cell of the field: 3, or 4 beside FSR4 */
-/* F7a: hud_mask bit 29 - a tile whose B mask is A's unmoved is STILL at once (main below; /data/ps5-fg-uimo-fast) */
-const uint UIMO_FAST = 0x20000000u;
 #else
 layout(std430, set = 0, binding = 1) readonly buffer Snap { uvec2 px[]; } snap;
 #endif
+/* F7a / v1.3.3: hud_mask bit 29 - a tile whose B mask is A's unmoved is STILL at once (both PASS 12 and PASS 13) */
+const uint UIMO_FAST = 0x20000000u;
 layout(std430, set = 0, binding = 2) buffer Tags { uint tag[TAGS]; } tags;
 bool masks_for(uint frame) { return tags.tag[UIM_TAG + slot_of(frame)] == frame; }
 bool vectors_for(uint frame) { return tags.tag[(PASS == 13 ? 12u : 0u) + slot_of(frame)] /* #163: its second pass (12 there, 13 here) reads FSR3's frame tags */ == frame; }
@@ -3051,24 +3157,61 @@ uint mrow(uint base, int y, int x0)
     const uint lo = mword(base, y, wi);
     return s == 0 ? lo : (lo >> uint(s)) | (mword(base, y, wi + 1) << uint(32 - s));
 }
+/* v1.3.4: the same words with no branch round the read (outside the screen: 0), so that a whole step's reads go out
+ * together and are waited for once - a tile's search was up to 12 000 reads one after the other */
+uvec3 row3(uint base, int y, int wx)
+{
+    const ivec3 x = ivec3(wx, wx + 1, wx + 2), xc = clamp(x, ivec3(0), ivec3(int(MW) - 1));
+    const int yc = clamp(y, 0, int(OH) - 1);
+    const uvec3 i = uvec3(xc + int(base + uint(yc) * MW));
+    return uvec3(masks.w[i.x], masks.w[i.y], masks.w[i.z]) & mix(uvec3(0u), uvec3(yc == y ? 0xffffffffu : 0u), equal(xc, x));
+}
+uvec4 row4(uint base, int y, int wx)
+{
+    const ivec4 x = ivec4(wx, wx + 1, wx + 2, wx + 3), xc = clamp(x, ivec4(0), ivec4(int(MW) - 1));
+    const int yc = clamp(y, 0, int(OH) - 1);
+    const uvec4 i = uvec4(xc + int(base + uint(yc) * MW));
+    return uvec4(masks.w[i.x], masks.w[i.y], masks.w[i.z], masks.w[i.w]) & mix(uvec4(0u), uvec4(yc == y ? 0xffffffffu : 0u), equal(xc, x));
+}
+uvec4 col4(uint base, int y, int wx) /* 4 rows of one word */
+{
+    const ivec4 v = ivec4(y, y + 1, y + 2, y + 3), vc = clamp(v, ivec4(0), ivec4(int(OH) - 1));
+    const int xc = clamp(wx, 0, int(MW) - 1);
+    const uvec4 i = uvec4(vc * int(MW) + int(base + uint(xc)));
+    return uvec4(masks.w[i.x], masks.w[i.y], masks.w[i.z], masks.w[i.w]) & mix(uvec4(0u), uvec4(xc == wx ? 0xffffffffu : 0u), equal(vc, v));
+}
+uvec3 sh3(uvec4 a, uint s) { return (a.xyz >> s) | ((a.yzw << 1u) << (31u - s)); }
+uint sum3(ivec3 c) { return uint(c.x + c.y + c.z); }
+uint sum4(ivec4 c) { return uint(c.x + c.y + c.z + c.w); }
 /* pixels of B's mask (base bB) that A's (base bA), moved by d, does not explain - and the other way round - over the
  * tile at o and 32 px around it */
 uint misfit(uint bB, uint bA, ivec2 o, vec2 d)
 {
-    const ivec2 di = ivec2(round(d));
-    uint n = 0u;
-    for (int y = o.y - 32; y < o.y + 64; ++y)
-        for (int wx = (o.x >> 5) - 1; wx <= (o.x >> 5) + 1; ++wx)
-            n += uint(bitCount(mword(bB, y, wx) ^ mrow(bA, y - di.y, wx * 32 - di.x)));
-    return n;
+    const ivec2 e = ivec2(round(d));
+    const int wx = (o.x >> 5) - 1, ax = (wx * 32 - e.x) >> 5;
+    const uint sh = uint((wx * 32 - e.x) & 31);
+    uint c = 0u;
+    for (int y = o.y - 32; y < o.y + 64; y += 4)
+    {
+        const uvec3 b0 = row3(bB, y, wx), b1 = row3(bB, y + 1, wx);
+        const uvec4 a0 = row4(bA, y - e.y, ax), a1 = row4(bA, y + 1 - e.y, ax);
+        const uvec3 b2 = row3(bB, y + 2, wx), b3 = row3(bB, y + 3, wx);
+        const uvec4 a2 = row4(bA, y + 2 - e.y, ax), a3 = row4(bA, y + 3 - e.y, ax);
+        c += sum3(bitCount(b2 ^ sh3(a2, sh)) + bitCount(b3 ^ sh3(a3, sh)));
+        c += sum3(bitCount(b0 ^ sh3(a0, sh)) + bitCount(b1 ^ sh3(a1, sh)));
+    }
+    return c;
 }
 /* B's UI pixels over the tile at o and 32 px around it (what misfit compares) */
 uint window_pop(uint bB, ivec2 o)
 {
     uint pop = 0u;
-    for (int y = o.y - 32; y < o.y + 64; ++y)
-        for (int wx = (o.x >> 5) - 1; wx <= (o.x >> 5) + 1; ++wx)
-            pop += uint(bitCount(mword(bB, y, wx)));
+    for (int y = o.y - 32; y < o.y + 64; y += 4)
+    {
+        const int wx = (o.x >> 5) - 1;
+        const uvec4 b0 = col4(bB, y, wx), b1 = col4(bB, y, wx + 1), b2 = col4(bB, y, wx + 2);
+        pop += sum4(bitCount(b0) + bitCount(b1) + bitCount(b2));
+    }
     return pop;
 }
 /* candidate k (1..5): the world's motion at one of 5 points of the tile (frame j's vectors) */
@@ -3104,8 +3247,13 @@ uint misfit_core(uint bB, uint bA, ivec2 o, vec2 d)
 {
     const ivec2 di = ivec2(round(d));
     uint n = 0u;
-    for (int y = o.y - 8; y < o.y + 40; ++y)
-        n += uint(bitCount(mword(bB, y, o.x >> 5) ^ mrow(bA, y - di.y, o.x - di.x)));
+    const int wx = o.x >> 5, ax = (o.x - di.x) >> 5;
+    const uint sh = uint((o.x - di.x) & 31);
+    for (int y = o.y - 8; y < o.y + 40; y += 4)
+    {
+        const uvec4 b = col4(bB, y, wx), lo = col4(bA, y - di.y, ax), hi = col4(bA, y - di.y, ax + 1);
+        n += sum4(bitCount(b ^ ((lo >> sh) | ((hi << 1u) << (31u - sh)))));
+    }
     return n;
 }
 /* the sum of the bit positions set in w (0..31 each) */
@@ -3117,6 +3265,11 @@ uint bitpos_sum(uint w)
 /* a small element alone around the tile - its own motion from its shape (centre of B's pixels minus A's): B over 256
  * rows x 288 px around the tile, A over the same moved back by g (the best guess so far); false unless the element is
  * wholly inside both (8 px of empty border all round) with similar pixel counts */
+ivec3 bitpos3(uvec3 w)
+{
+    return bitCount(w & 0xaaaaaaaau) + 2 * bitCount(w & 0xccccccccu) + 4 * bitCount(w & 0xf0f0f0f0u) +
+           8 * bitCount(w & 0xff00ff00u) + 16 * bitCount(w & 0xffff0000u);
+}
 bool element_motion(uint bB, uint bA, ivec2 o, ivec2 g, out vec2 d)
 {
     d = vec2(0.0);
@@ -3126,19 +3279,28 @@ bool element_motion(uint bB, uint bA, ivec2 o, ivec2 g, out vec2 d)
     for (int r = 0; r < 256; ++r)
     {
         const int y = y0 + r;
-        for (int i = 0; i < 9; ++i)
-        {
-            const uint wb = mword(bB, y, w0 + i), wa = mrow(bA, y - g.y, (w0 + i) * 32 - g.x);
-            const uint border = (r < 8 || r >= 248) ? 0xffffffffu : (i == 0 ? 0x000000ffu : (i == 8 ? 0xff000000u : 0u));
-            edge = edge || ((wb | wa) & border) != 0u;
-            const int cb = bitCount(wb), ca = bitCount(wa), px = (w0 + i) * 32;
-            nB += cb;
-            nA += ca;
-            xB += px * cb + int(bitpos_sum(wb));
-            xA += px * ca + int(bitpos_sum(wa));
-            yB += y * cb;
-            yA += y * ca;
-        }
+        const int ax = (w0 * 32 - g.x) >> 5;
+        const uint sh = uint((w0 * 32 - g.x) & 31);
+        const uvec3 b0 = row3(bB, y, w0), b1 = row3(bB, y, w0 + 3), b2 = row3(bB, y, w0 + 6);
+        const uvec3 r0 = row3(bA, y - g.y, ax), r1 = row3(bA, y - g.y, ax + 3);
+        const uvec4 r2 = row4(bA, y - g.y, ax + 6);
+        const uvec3 a0 = sh3(uvec4(r0, r1.x), sh), a1 = sh3(uvec4(r1, r2.x), sh), a2 = sh3(r2, sh);
+        const uvec3 u0 = a0 | b0, u1 = a1 | b1, u2 = a2 | b2;
+        edge = edge || ((u0.x & 0xffu) | (u2.z & 0xff000000u)) != 0u;
+        if (r < 8 || r >= 248)
+            edge = edge || (u0.x | u0.y | u0.z | u1.x | u1.y | u1.z | u2.x | u2.y | u2.z) != 0u;
+        const ivec3 cb0 = bitCount(b0), cb1 = bitCount(b1), cb2 = bitCount(b2), ca0 = bitCount(a0), ca1 = bitCount(a1),
+                    ca2 = bitCount(a2);
+        const int cb = int(sum3(cb0 + cb1 + cb2)), ca = int(sum3(ca0 + ca1 + ca2));
+        nB += cb;
+        nA += ca;
+        yB += y * cb;
+        yA += y * ca;
+        const ivec3 cB = cb0 + cb1 + cb2, cA = ca0 + ca1 + ca2; /* the same column of each three: 96 px apart */
+        xB += w0 * 32 * cb + 32 * (cB.y + 2 * cB.z) + 96 * int(sum3(cb1) + 2u * sum3(cb2)) +
+              int(sum3(bitpos3(b0) + bitpos3(b1) + bitpos3(b2)));
+        xA += w0 * 32 * ca + 32 * (cA.y + 2 * cA.z) + 96 * int(sum3(ca1) + 2u * sum3(ca2)) +
+              int(sum3(bitpos3(a0) + bitpos3(a1) + bitpos3(a2)));
     }
     if (edge || nB < 8 || nA < 8 || abs(nB - nA) * 4 > max(nB, nA))
         return false;
@@ -3217,20 +3379,24 @@ void main()
         if (state == TS_UNSURE)
         {
             const uint bB = slot_of(pc.seq) * 2u * MN, bA = slot_of(pc.seq - 1u) * 2u * MN;
-            const uint pop = window_pop(bB, o), mis0 = misfit(bB, bA, o, vec2(0.0));
-            uint best = mis0;
+            const uint pop = window_pop(bB, o);
+            uint best = 0xffffffffu;
             vec2 best_d = vec2(0.0);
-            for (int k = 0; k < 9; ++k)
+            for (int k = -1; k < 9; ++k) /* -1: zero, the count to beat */
             {
-                const ivec2 n = ivec2(g) + ivec2(k % 3 - 1, k / 3 - 1);
-                if (k == 4 || n.x < 0 || n.y < 0 || n.x >= int(TX) || n.y >= int(TY))
-                    continue;
-                const uint N = uint(n.y) * TX + uint(n.x);
-                if (masks.w[TM_OFF + 2u * N + 1u] != TS_MOVING)
-                    continue;
-                const vec2 d = unpackHalf2x16(masks.w[TM_OFF + 2u * N]);
-                if (length(d) < 1.0)
-                    continue;
+                vec2 d = vec2(0.0);
+                if (k >= 0)
+                {
+                    const ivec2 n = ivec2(g) + ivec2(k % 3 - 1, k / 3 - 1);
+                    if (k == 4 || n.x < 0 || n.y < 0 || n.x >= int(TX) || n.y >= int(TY))
+                        continue;
+                    const uint N = uint(n.y) * TX + uint(n.x);
+                    if (masks.w[TM_OFF + 2u * N + 1u] != TS_MOVING)
+                        continue;
+                    d = unpackHalf2x16(masks.w[TM_OFF + 2u * N]);
+                    if (length(d) < 1.0)
+                        continue;
+                }
                 const uint m = misfit(bB, bA, o, d);
                 if (m < best)
                 {
@@ -3272,46 +3438,16 @@ void main()
     {
         const uint bB = slot_of(pc.seq) * 2u * MN, bA = slot_of(pc.seq - 1u) * 2u * MN;
         uint core = 0u;
-        for (int y = 0; y < 32; ++y)
-            core += uint(bitCount(mword(bB, o.y + y, int(g.x))));
+        for (int y = o.y; y < o.y + 32; y += 4)
+            core += sum4(bitCount(col4(bB, y, int(g.x))));
         if (core >= 8u)
         {
-#if PASS == 13
-            const uint mis0 = misfit(bB, bA, o, vec2(0.0));
-            /* F7a (NGHIEN-CUU-FSR3-OPT.md #2; hud_mask bit 29, /data/ps5-fg-uimo-fast): B's mask over the window is A's
-             * unmoved. No candidate can beat zero's count then (best moves on a strict < only, and nothing is below
-             * 0), so below the tile ends STILL with best_d 0 whatever it tries - the six candidates' scans, the far
-             * points, element_motion and the local search (~21k serial loads) are left out. The counters as there:
-             * tried = a candidate at least 1 px long (consider(); the search runs only when one was), fixed_hud the
-             * same boxes */
-            if ((pc.hud_mask & UIMO_FAST) != 0u && mis0 == 0u)
-            {
-                bool tried = !(length(had_d) < 1.0);
-                for (int k = 1; k <= 5; ++k)
-                    tried = tried || !(length(world_d(o, k)) < 1.0);
-                const bool fixed_hud = (o.x + 32 > 1320 && o.x < 2520 && o.y < 170) || (o.x < 720 && o.y + 32 > 1720);
-                atomicAdd(tags.tag[UIMO_TAG + 3u], 1u);
-                if (!tried && !fixed_hud) /* the world under it moved < 1 px: held */
-                    atomicAdd(tags.tag[UIMO_TAG + 5u], 1u);
-                masks.w[TM_OFF + 2u * T] = packHalf2x16(vec2(0.0));
-                masks.w[TM_OFF + 2u * T + 1u] = TS_STILL;
-                if (T == 0u)
-                    tags.tag[UIMO_TAG] = pc.seq;
-                return;
-            }
-            const uint pop = window_pop(bB, o);
-#else
-            const uint pop = window_pop(bB, o);
-            const uint mis0 = misfit(bB, bA, o, vec2(0.0));
-#endif
-            uint best = mis0, near_m = 0xffffffffu;
-            vec2 near_d = vec2(0.0);
-            bool tried = false;
-            for (int k = 1; k <= 6; ++k) /* 6: the previous block's motion (zero if none) */
-                consider(bB, bA, o, k == 6 ? had_d : world_d(o, k), best, best_d, near_m, near_d, tried);
             /* the compass and the minimap are screen-fixed whatever their contents do (the compass's letters slide
              * in a turn and could fit the world's motion by chance): held, never MOVING */
             const bool fixed_hud = (o.x + 32 > 1320 && o.x < 2520 && o.y < 170) || (o.x < 720 && o.y + 32 > 1720);
+            uint mis0 = 0u, pop = 0u, best = 0u, best0 = 0u, near_m = 0xffffffffu;
+            vec2 near_d = vec2(0.0), q1 = vec2(-1.0), q2 = vec2(-1.0), p1 = vec2(-1.0), p2 = vec2(-1.0);
+            bool tried = false, searched = false, far = false, fast = false;
             /* behind an obstacle (2026-12-02, owner: a marker behind a wall juddered in fast turns): the world under the
              * tile is the obstacle's, near the camera and moving far faster than the place the marker belongs to - no
              * candidate fits. Only then (no candidate fits strictly, the world moves): (1) the two farthest of 24 points
@@ -3330,79 +3466,128 @@ void main()
              * held before in every case, all its tiles moved after, exact; the HUD still. A motion found here (not the
              * vectors') must fit within 1/10 of B's pixels, not 1/8: a prompt's text matched itself 20 px off at 0.114
              * (simulated wall over the whole screen), true fits were <= 0.088 on both captures. */
-            const bool found_before = best_d != vec2(0.0) && best <= max(16u, pop / 8u) && best * 2u < mis0;
-            bool searched = false;
-            if (!found_before && tried && !fixed_hud)
+            /* 0: zero. 1..5: the world's motion at the tile's points, 6: the previous block's. 7..11, only when none of
+             * those fits: the two farthest and the two nearest points round the tile, the element's own shape */
+            for (int k = 0; k <= 11; ++k)
             {
-                const uint best0 = best;
-                float z1 = 3.4e38, z2 = 3.4e38, n1 = -3.4e38, n2 = -3.4e38;
-                vec2 q1 = vec2(-1.0), q2 = vec2(-1.0), p1 = vec2(-1.0), p2 = vec2(-1.0);
-                for (int k = 0; k < 36; ++k)
+                vec2 d = vec2(0.0);
+                if (k >= 1 && k <= 5)
+                    d = world_d(o, k);
+                else if (k == 6)
+                    d = had_d;
+                else if (k >= 7)
                 {
-                    if (k % 9 == 4)
-                        continue;
-                    const float r = k < 9 ? 96.0 : (k < 18 ? 256.0 : (k < 27 ? 640.0 : 1280.0));
-                    const vec2 q = vec2(o) + 16.0 + vec2(float(k % 3 - 1), float((k % 9) / 3 - 1)) * r;
-                    if (q.x < 0.0 || q.y < 0.0 || q.x >= float(OW) || q.y >= float(OH))
-                        continue;
-                    const float z = nearness_at(q);
-                    if (k < 18 && z > n1)
+                    const bool fits = best_d != vec2(0.0) && best <= max(16u, pop / 8u) && best * 2u < mis0;
+                    if (k == 7)
                     {
-                        n2 = n1;
-                        p2 = p1;
-                        n1 = z;
-                        p1 = q;
+                        if (fits || !tried || fixed_hud)
+                            break;
+                        far = true;
+                        best0 = best;
+                        float z1 = 3.4e38, z2 = 3.4e38, n1 = -3.4e38, n2 = -3.4e38;
+                        for (int j = 0; j < 36; ++j)
+                        {
+                            if (j % 9 == 4)
+                                continue;
+                            const float r = j < 9 ? 96.0 : (j < 18 ? 256.0 : (j < 27 ? 640.0 : 1280.0));
+                            const vec2 q = vec2(o) + 16.0 + vec2(float(j % 3 - 1), float((j % 9) / 3 - 1)) * r;
+                            if (q.x < 0.0 || q.y < 0.0 || q.x >= float(OW) || q.y >= float(OH))
+                                continue;
+                            const float z = nearness_at(q);
+                            if (j < 18 && z > n1)
+                            {
+                                n2 = n1;
+                                p2 = p1;
+                                n1 = z;
+                                p1 = q;
+                            }
+                            else if (j < 18 && z > n2)
+                            {
+                                n2 = z;
+                                p2 = q;
+                            }
+                            if (z < z1)
+                            {
+                                z2 = z1;
+                                q2 = q1;
+                                z1 = z;
+                                q1 = q;
+                            }
+                            else if (z < z2)
+                            {
+                                z2 = z;
+                                q2 = q;
+                            }
+                        }
                     }
-                    else if (k < 18 && z > n2)
+                    if (k <= 10)
                     {
-                        n2 = z;
-                        p2 = q;
+                        const vec2 q = k == 7 ? q1 : (k == 8 ? q2 : (k == 9 ? p1 : p2));
+                        if (q.x < 0.0)
+                            continue;
+                        d = world_at(q);
                     }
-                    if (z < z1)
-                    {
-                        z2 = z1;
-                        q2 = q1;
-                        z1 = z;
-                        q1 = q;
-                    }
-                    else if (z < z2)
-                    {
-                        z2 = z;
-                        q2 = q;
-                    }
+                    else if (fits || !element_motion(bB, bA, o, ivec2(round(near_d)), d))
+                        break;
                 }
-                if (q1.x >= 0.0)
-                    consider(bB, bA, o, world_at(q1), best, best_d, near_m, near_d, tried);
-                if (q2.x >= 0.0)
-                    consider(bB, bA, o, world_at(q2), best, best_d, near_m, near_d, tried);
-                if (p1.x >= 0.0)
-                    consider(bB, bA, o, world_at(p1), best, best_d, near_m, near_d, tried);
-                if (p2.x >= 0.0)
-                    consider(bB, bA, o, world_at(p2), best, best_d, near_m, near_d, tried);
-                vec2 em;
-                if (!(best_d != vec2(0.0) && best <= max(16u, pop / 8u) && best * 2u < mis0) &&
-                    element_motion(bB, bA, o, ivec2(round(near_d)), em))
-                    consider(bB, bA, o, em, best, best_d, near_m, near_d, tried);
+                if (k >= 1)
+                {
+                    if (length(d) < 1.0)
+                        continue;
+                    tried = true;
+                    if (k <= 6 && (fast || fixed_hud)) /* STILL whatever fits: only tried counts */
+                        break;
+                }
+                const uint m = misfit(bB, bA, o, d);
+                if (k == 0)
+                {
+                    mis0 = m;
+                    best = m;
+                    /* F7a / v1.3.3 (hud_mask bit 29): B's mask over the window is A's unmoved. No candidate can beat zero's
+                     * count, so the tile ends STILL with best_d 0 whatever it tries */
+                    fast = (pc.hud_mask & UIMO_FAST) != 0u && mis0 == 0u;
+                    if (!fast && !fixed_hud)
+                        pop = window_pop(bB, o);
+                    continue;
+                }
+                if (m < near_m)
+                {
+                    near_m = m;
+                    near_d = d;
+                }
+                if (m < best)
+                {
+                    best = m;
+                    best_d = d;
+                }
+            }
+            if (far)
+            {
                 if (!(best_d != vec2(0.0) && best <= max(16u, pop / 8u) && best * 2u < mis0) && length(near_d) >= 4.0)
                 {
                     const float R = 0.25 * length(near_d) + 4.0;
                     vec2 base = near_d;
-                    uint bm = misfit_core(bB, bA, o, base);
+                    uint bm = 0u;
                     for (int s = 4; s >= 1; s >>= 1)
-                    {
-                        if (s == 1)
-                            bm = misfit(bB, bA, o, base); /* the last step on the full window: the closer fit */
                         for (int it = 0; it < 2; ++it)
                         {
+                            /* -1: base's own count - the cheap one before the first step, the full window's before the last */
+                            const bool own = it == 0 && s != 2;
                             vec2 nb = base;
                             uint nm = bm;
-                            for (int k = 0; k < 9; ++k)
+                            for (int k = own ? -1 : 0; k < 9; ++k)
                             {
-                                const vec2 d = base + vec2(float(k % 3 - 1), float(k / 3 - 1)) * float(s);
-                                if (k == 4 || length(d - near_d) > R)
+                                const vec2 d = k < 0 ? base : base + vec2(float(k % 3 - 1), float(k / 3 - 1)) * float(s);
+                                if (k == 4 || (k >= 0 && length(d - near_d) > R))
                                     continue;
-                                const uint m = s == 1 ? misfit(bB, bA, o, d) : misfit_core(bB, bA, o, d);
-                                if (m < nm)
+                                uint m;
+                                if (s == 1)
+                                    m = misfit(bB, bA, o, d);
+                                else
+                                    m = misfit_core(bB, bA, o, d);
+                                if (k < 0)
+                                    bm = nm = m;
+                                else if (m < nm)
                                 {
                                     nm = m;
                                     nb = d;
@@ -3413,11 +3598,9 @@ void main()
                             base = nb;
                             bm = nm;
                         }
-                    }
-                    const uint m = misfit(bB, bA, o, base);
-                    if (m < best && length(base) >= 1.0)
+                    if (bm < best && length(base) >= 1.0) /* bm: base's count on the full window */
                     {
-                        best = m;
+                        best = bm;
                         best_d = base;
                     }
                 }

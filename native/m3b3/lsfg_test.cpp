@@ -869,7 +869,10 @@ static void flog(const char *path, const char *fmt, ...)
     if (n <= 0)
         return;
     if (n >= (int)sizeof(msg))
+    {
         n = (int)sizeof(msg) - 1;
+        msg[n - 1] = '\n';
+    }
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0777);
     if (fd >= 0)
     {

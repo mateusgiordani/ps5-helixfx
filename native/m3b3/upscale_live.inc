@@ -169,13 +169,13 @@ static void ul_slot10_hook(uint64_t self)
     if (in_reset)
     {
         const uint32_t want = __atomic_load_n(&g_ul_mode, __ATOMIC_ACQUIRE);
-        if (want != g_ul_applied)
+        if (want != __atomic_load_n(&g_ul_applied, __ATOMIC_ACQUIRE))
         {
-            g_ul_applied = want;
+            __atomic_store_n(&g_ul_applied, want, __ATOMIC_RELEASE);
             __atomic_add_fetch(&g_ul_latches, 1u, __ATOMIC_RELEASE);
         }
     }
-    const uint32_t m = g_ul_applied;
+    const uint32_t m = __atomic_load_n(&g_ul_applied, __ATOMIC_ACQUIRE);
     const bool out4k = (m & UL_OUT4K) != 0 && g_ul_out_ok;
     uint32_t r = m & 0xfu;
     if (UL_4K_KEEP_IS_1080 && out4k && r == UL_KEEP)
