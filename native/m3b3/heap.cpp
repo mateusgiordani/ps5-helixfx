@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sched.h>
 
 #define LSFG_LARGE_MIN   (256u * 1024u)     /* >= this -> direct memory */
 #define LSFG_CHUNK       (64u * 1024u * 1024u)
@@ -73,7 +74,7 @@ static int g_nlarge = 0;
 /* 2026-12-02 diagnostics: /data/ps5-heap.txt. A large request the direct chunks had no room for is written at once
  * (the process may not live to report it: on 13.00 the game closed inside the shader compiler when MOTION's resolve
  * grew), and lsfg_heap_dump() writes the chunks and the block table. No allocation and no formatting library here:
- * open / write / close only. At most 160 lines a session. */
+ * open / write / close only. At most 160 routine notes plus one record pressure warning. */
 static int g_heap_notes = 0;
 static char *put_s(char *o, const char *t)
 {
@@ -93,11 +94,11 @@ static char *put_u(char *o, unsigned long long v)
         *o++ = t[--n];
     return o;
 }
-static void heap_write(const char *b, size_t n)
+static void heap_write(const char *b, size_t n, bool priority = false)
 {
     int ticket = __atomic_load_n(&g_heap_notes, __ATOMIC_RELAXED);
     do {
-        if (ticket >= 160) return;
+        if (ticket >= 160 && !priority) return;
     } while (!__atomic_compare_exchange_n(&g_heap_notes, &ticket, ticket+1, false,
                                           __ATOMIC_RELAXED, __ATOMIC_RELAXED));
     const bool first = ticket == 0;
@@ -105,7 +106,7 @@ static void heap_write(const char *b, size_t n)
     if (fd >= 0) {
         if (first) {
             char header[128];
-            char *o = put_s(header, "HelixFX 1.4.4 session pid=");
+            char *o = put_s(header, "HelixFX 1.4.5 session pid=");
             o = put_u(o, getpid());
             o = put_s(o, " offsets relative to heap_write\n");
             (void)!write(fd, header, o-header);
@@ -119,7 +120,10 @@ static void heap_write(const char *b, size_t n)
 static volatile int g_heap_lock = 0;
 static void heap_lock(void)
 {
-    while (__atomic_exchange_n(&g_heap_lock, 1, __ATOMIC_ACQUIRE))
+    unsigned spins = 0;
+    while (__atomic_exchange_n(&g_heap_lock, 1, __ATOMIC_ACQUIRE)) {
+        if (!(++spins & 255u))
+            sched_yield();
 #if defined(__x86_64__) || defined(__i386__)
         __asm__ volatile("pause");
 #elif defined(__aarch64__) || defined(__arm__)
@@ -127,10 +131,18 @@ static void heap_lock(void)
 #else
         __atomic_signal_fence(__ATOMIC_ACQUIRE);
 #endif
+    }
 }
+static bool g_records_warned;
 static void heap_unlock(void)
 {
+    const bool warn = !g_records_warned && g_nlarge + g_pending_chunks >= 384;
+    if (warn) g_records_warned = true;
     __atomic_store_n(&g_heap_lock, 0, __ATOMIC_RELEASE);
+    if (warn) {
+        static const char msg[] = "heap: at least 384 of 512 large allocation records reserved\n";
+        heap_write(msg, sizeof msg - 1, true); /* independent of the ordinary note cap */
+    }
 }
 
 /* diagnostics: how the kernel answered the chunk requests (13.00 under the backport shim: the 64 MiB

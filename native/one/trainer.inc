@@ -19,8 +19,11 @@ static int tr_write3(pid_t pid, uintptr_t at, const uint8_t *orig, const uint8_t
     struct tr_wstep st[3];
     if (tr_detour_steps(orig, patch, len, st) != 0)
         return -1;
-    if (wr(pid, at + st[0].off, st[0].b, st[0].len) != 0)
-        return -1; /* nothing changed (the read-back did not match) */
+    if (wr(pid, at + st[0].off, st[0].b, st[0].len) != 0) {
+        /* The write may have landed even if its read-back failed. */
+        (void)wr(pid, at, orig, 8);
+        return -1;
+    }
     sleep_ms(50);  /* every thread inside the first bytes has left them; new ones wait at +0 */
     if (wr(pid, at + st[1].off, st[1].b, st[1].len) != 0 || wr(pid, at + st[2].off, st[2].b, st[2].len) != 0) {
         (void)wr(pid, at + 2, orig + 2, len - 2);
@@ -31,11 +34,13 @@ static int tr_write3(pid_t pid, uintptr_t at, const uint8_t *orig, const uint8_t
 }
 
 /* the jump over one tick point: 1 in, 0 not */
+static int g_trainer_tried = 0;
 static int tr_anchor(pid_t pid, uintptr_t base, uint32_t va, const uint8_t *want, size_t len, uint64_t target,
                      const char *name, uint32_t *fail) {
     uint8_t cur[32], patch[32];
     char hex[128];
     if (rd(pid, base + va, cur, len) != 0) {
+        g_trainer_tried = 0;
         out("trainer: %s at %#x could not be read: no script tick\n", name, va);
         *fail = TR_FAIL_BYTES;
         return 0;
@@ -71,19 +76,23 @@ static int tr_anchor(pid_t pid, uintptr_t base, uint32_t va, const uint8_t *want
     return 0;
 }
 
+static pthread_mutex_t g_hook_mx = PTHREAD_MUTEX_INITIALIZER;
 static int g_trainer_installed = 0;
-static int g_trainer_tried = 0;
 
 __attribute__((unused)) static void trainer_reset_live(void) {
+    pthread_mutex_lock(&g_hook_mx);
     g_trainer_installed = 0;
     g_trainer_tried = 0;
+    pthread_mutex_unlock(&g_hook_mx);
 }
 
-static void trainer_install(pid_t pid, uintptr_t base) {
+static void trainer_install_locked(pid_t pid, uintptr_t base) {
     struct stat st;
-    if (g_trainer_installed)
+    if (g_trainer_installed || g_trainer_tried)
         return;
+    g_trainer_tried = 1;
     if (stat("/data/ps5-fg-trainer", &st) != 0) {
+        g_trainer_tried = 0;
         out("trainer: no /data/ps5-fg-trainer - no script tick, the game's code is not touched (Hour and Freeze time "
             "work without it)\n");
         return;
@@ -91,6 +100,7 @@ static void trainer_install(pid_t pid, uintptr_t base) {
     const int anchor_b = stat("/data/ps5-fg-tr-anchor-b", &st) == 0;
     if (base != 0x400000u) {
         out("trainer: the game is at %#lx, not 0x400000: no script tick\n", (unsigned long)base);
+        g_trainer_tried = 0;
         return;
     }
     /* the module's addresses (it writes them when its worker starts) */
@@ -110,6 +120,7 @@ static void trainer_install(pid_t pid, uintptr_t base) {
     }
     if (!ok) {
         out("trainer: the module did not write %s within 20 s: no script tick\n", TR_THUNK_FILE);
+        g_trainer_tried = 0;
         return;
     }
     /* the module's marks: the file is this module's */
@@ -122,6 +133,7 @@ static void trainer_install(pid_t pid, uintptr_t base) {
         out("trainer: %s names addresses without the module's marks (thunk %#llx ggt %#llx shared %#llx): no script "
             "tick\n",
             TR_THUNK_FILE, (unsigned long long)thunk, (unsigned long long)ggt, (unsigned long long)shared);
+        g_trainer_tried = 0;
         return;
     }
     /* the natives: each handler must carry its id (TR_ID_WINDOW bytes from its start). One that does not greys only
@@ -129,12 +141,14 @@ static void trainer_install(pid_t pid, uintptr_t base) {
     static uint8_t win[TR_ID_WINDOW];
     static uint8_t count[TR_N_COUNT];
     uint64_t bound = 0;
-    int found = 0;
+    int found = 0, gate_read_failed = 0;
     for (int k = 0; k < TR_N_COUNT; k++) {
         const struct tr_native *n = &TR_NATIVES[k];
         int at = -1, c = 0;
         if (rd(pid, base + n->va, win, sizeof(win)) == 0)
             c = tr_find_id(win, sizeof(win), n->id, &at);
+        else if (TR_BIT(k) & TR_NEED_GATE)
+            gate_read_failed = 1;
         count[k] = (uint8_t)(c > 2 ? 2 : c);
         if (c == 1) {
             bound |= TR_BIT(k), found++;
@@ -206,17 +220,24 @@ static void trainer_install(pid_t pid, uintptr_t base) {
         if (wr(pid, shared + offsetof(struct tr_shared, bound), &bound, 8) != 0 ||
             wr(pid, shared + offsetof(struct tr_shared, seen), &seen, 8) != 0) {
             out("trainer: could not tell the module which natives were found: no script tick\n");
+            g_trainer_tried = 0;
             return;
         }
     }
     uint32_t fail = TR_FAIL_NONE, anchor = 0;
     if ((bound & TR_NEED_GATE) != TR_NEED_GATE) {
         out("trainer: PLAYER_PED_ID / IS_SCREEN_FADED_IN not found: a tick could do nothing - no script tick\n");
+        if (gate_read_failed) g_trainer_tried = 0;
         fail = TR_FAIL_GATE;
     } else if (anchor_b) {
         /* anchor B: GET_GAME_TIMER replaced whole; its own id must be where it was measured */
         int at = -1;
-        const int c = rd(pid, base + TR_VA_GGT, win, 0x40) == 0 ? tr_find_id(win, 0x40, TR_GGT_ID, &at) : 0;
+        if (rd(pid, base + TR_VA_GGT, win, 0x40) != 0) {
+            g_trainer_tried = 0;
+            out("trainer: could not read the timer anchor, retrying live\n");
+            return;
+        }
+        const int c = tr_find_id(win, 0x40, TR_GGT_ID, &at);
         if (c != 1 || at != 0x1a) {
             out("trainer: GET_GAME_TIMER at %#x does not carry its id at +0x1a: no script tick\n", TR_VA_GGT);
             fail = TR_FAIL_BYTES;
@@ -235,7 +256,13 @@ static void trainer_install(pid_t pid, uintptr_t base) {
 
 /* Live watch (called once a second while the game runs): quiet & non-blocking while /data/ps5-fg-trainer
  * or TR_THUNK_FILE is absent, installs on-demand the instant the user enables it in the menu (or via FTP). */
-__attribute__((unused)) static void trainer_try_live(pid_t pid, uintptr_t base) {
+__attribute__((unused)) static void trainer_install(pid_t pid, uintptr_t base) {
+    pthread_mutex_lock(&g_hook_mx);
+    trainer_install_locked(pid, base);
+    pthread_mutex_unlock(&g_hook_mx);
+}
+
+static void trainer_try_locked(pid_t pid, uintptr_t base) {
     if (g_trainer_installed || pid <= 0 || base == 0)
         return;
     struct stat st;
@@ -247,7 +274,12 @@ __attribute__((unused)) static void trainer_try_live(pid_t pid, uintptr_t base) 
         return; /* module has not published thunk addresses yet; never stall the 1 Hz loop */
     if (g_trainer_tried)
         return;
-    g_trainer_tried = 1;
     out("trainer: /data/ps5-fg-trainer appeared live - installing script tick now\n");
-    trainer_install(pid, base);
+    trainer_install_locked(pid, base);
+}
+
+__attribute__((unused)) static void trainer_try_live(pid_t pid, uintptr_t base) {
+    pthread_mutex_lock(&g_hook_mx);
+    trainer_try_locked(pid, base);
+    pthread_mutex_unlock(&g_hook_mx);
 }

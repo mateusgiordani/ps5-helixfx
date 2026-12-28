@@ -143,10 +143,27 @@ static void heap_dump(const uint64_t *vals, int n)
     }
 }
 
-/* SIGSEGV handler: dump siginfo + the full mcontext so the fault state is captured raw
- * (also validates the SDK's ucontext/siginfo layout against what the kernel writes) */
+extern "C" int sceKernelQueryMemoryProtection(void *, void **, void **, uint32_t *) __attribute__((weak));
+
+static bool crash_readable(uint64_t addr, uint64_t len)
+{
+    constexpr uint64_t top = 0x0000800000000000ull;
+    if (!sceKernelQueryMemoryProtection || addr < 0x10000 || addr >= top || !len || len > top - addr)
+        return false;
+    void *start = nullptr, *end = nullptr;
+    uint32_t prot = 0;
+    return sceKernelQueryMemoryProtection((void *)addr, &start, &end, &prot) == 0 &&
+           (prot & 1u) && (uintptr_t)start <= addr && addr + len <= (uintptr_t)end;
+}
+
+static void crash_diag(int sig, const ucontext_t *uc);
+
+/* Preserve the original fixed-width register and raw layouts for offline readers. */
 static void crash_handler(int sig, siginfo_t *si, void *ctx)
 {
+    static unsigned entered;
+    if (__atomic_exchange_n(&entered, 1u, __ATOMIC_ACQ_REL))
+        return; /* another fault must never truncate the first record */
     int fd = open("/data/ps5-framegen-logs/ps5-lsfg-crash.txt", O_WRONLY | O_CREAT | O_TRUNC, 0777);
     if (fd >= 0)
     {
@@ -195,6 +212,15 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx)
         close(fd);
     }
 
+    /* The minimal register file is closed. A nested fault during optional reads
+     * must take the default path, as must the original instruction on return. */
+    struct sigaction dfl = {};
+    dfl.sa_handler = SIG_DFL;
+    (void)sigaction(SIGSEGV, &dfl, nullptr);
+    (void)sigaction(SIGBUS, &dfl, nullptr);
+    (void)sigaction(SIGILL, &dfl, nullptr);
+    (void)sigaction(SIGFPE, &dfl, nullptr);
+
     /* raw layout-independent dump: the kernel's siginfo + ucontext bytes, plus the
      * live call chain on the faulting thread's stack ABOVE the signal frame (caller
      * frames sit at higher addresses; module-code pointers there symbolise offline) */
@@ -206,7 +232,7 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx)
         const uint64_t *sq = (const uint64_t *)si;
         for (int i = 0; i < 8; i++)
         {
-            hex64(line, sq[i]);
+            hex64(line, sq ? sq[i] : 0);
             (void)!write(fr, line, 17);
         }
         const uint64_t *uq = (const uint64_t *)ctx;
@@ -216,14 +242,15 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx)
             (void)!write(fr, line, 17);
         }
         /* the live caller chain: from the signal frame toward higher addresses */
+        const bool stack_ok = crash_readable((uintptr_t)uq, 512 * sizeof(*uq));
         for (int i = 0; i < 512; i++)
         {
-            hex64(line, uq[i]);
+            hex64(line, stack_ok ? uq[i] : 0);
             (void)!write(fr, line, 17);
         }
         close(fr);
     }
-    _exit(128 + sig);
+    crash_diag(sig, (const ucontext_t *)ctx);
 }
 
 /* the worker for the compile-stack reproduction test: just marks and returns */
@@ -375,20 +402,40 @@ static VkCommandBuffer g_cmd = VK_NULL_HANDLE;
 static uint32_t g_qf = 0;
 
 static uint64_t g_orig_setflip = 0;
-/* the game's two display buffers, read live from the reghook's struct: the game may register new ones later (13.60
- * with HDR output: a new buffer 0 at its third registration), and the reghook records every registration */
+/* VI-Patch Custom radio can reuse the registration page after startup. Keep
+ * validated addresses here, accepting HDR re-registrations only while intact. */
+static uint64_t g_our_start = 2, g_game_bufs[2];
+static bool game_registration(volatile struct reg_shared *reg, bool initial)
+{
+    if (reg->magic != REG_MAGIC_MIRROR || reg->expanded != 1)
+        return false;
+    const uint64_t a = reg->game_bufs[0], b = reg->game_bufs[1], start = reg->our_start;
+    if (a < 0x10000 || b < 0x10000 || a >= 0x800000000000ull || b >= 0x800000000000ull ||
+        a == b || !start || start > 255 || reg->magic != REG_MAGIC_MIRROR)
+        return false;
+    if (initial)
+        g_our_start = start;
+    else if (start != g_our_start)
+        return false;
+    __atomic_store_n(&g_game_bufs[0], a, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_game_bufs[1], b, __ATOMIC_RELEASE);
+    return true;
+}
 static inline uint64_t game_buf(uint32_t i)
 {
-    return ((volatile struct reg_shared *)REG_STRUCT_ADDR)->game_bufs[i & 1u];
+    (void)game_registration((volatile struct reg_shared *)REG_STRUCT_ADDR, false);
+    return __atomic_load_n(&g_game_bufs[i & 1u], __ATOMIC_ACQUIRE);
 }
 static uint64_t g_our_bufs[4] = {0, 0, 0, 0};
-static uint64_t g_our_start = 2;
 static uint64_t g_buf_bytes = BUF_BYTES_EXPECTED;
 static bool g_loop_ready = false;
 /* the frame worker's stack ((b3) in module_start): static, page aligned, in the module's own image.
  * Heavy shader compiles run on ps5vk_pipeline.c's separate PS5VK_COMPILE_STACK_BYTES thread stack, so 2 MiB
  * leaves >15x headroom for the frame worker while recovering +6 MiB in the 32 MiB early module region. */
 alignas(0x4000) static uint8_t g_worker_stack[2u * 1024u * 1024u];
+/* Only the frame worker selects a cache directory. Module emutls is process-global.
+ * Identify the caller by its dedicated pthread stack without dereferencing TLS. */
+#define F4SC_OWNER() ((uintptr_t)__builtin_frame_address(0) - (uintptr_t)g_worker_stack < sizeof g_worker_stack)
 extern "C" void lsfg_heap_stats(int *tries, int *chunks, int32_t *alloc_rc, int32_t *map_rc, int *records);
 extern "C" bool lsfg_heap_probe(void);                        /* heap.cpp: one kernel chunk now, or false */
 extern "C" void lsfg_heap_arena(void *base, size_t size);     /* heap.cpp: a block for the small-block arena */
@@ -612,6 +659,70 @@ static bool submit_wait(VkCommandBuffer cmd, const char *what)
  * as /tmp/loop_label.inc. */
 #include "g6_build_config.h"
 #include "loop_label.inc"
+
+/* No stdio, heap or logger locks on the faulting thread. Hex bytes retain memory order. */
+static void crash_diag(int sig, const ucontext_t *uc)
+{
+    const int fd = open("/data/ps5-framegen-logs/ps5-lsfg-crash-diag.txt", O_WRONLY | O_CREAT | O_TRUNC, 0777);
+    if (fd < 0) return;
+    auto number = [fd](const char *name, uint64_t value) {
+        char line[64];
+        char *p = line;
+        while (*name) *p++ = *name++;
+        *p++ = '=';
+        hex64(p, value);
+        p[16] = '\n';
+        (void)!write(fd, line, p + 17 - line);
+    };
+    auto dump = [fd, &number](const char *name, uint64_t addr, unsigned len) {
+        number(name, addr);
+        if (!crash_readable(addr, len))
+        {
+            (void)!write(fd, "unreadable\n", 11);
+            return;
+        }
+        const char *digits = "0123456789abcdef";
+        for (unsigned i = 0; i < len; i += 16)
+        {
+            char line[33];
+            for (unsigned j = 0; j < 16; ++j)
+            {
+                const uint8_t v = *(const volatile uint8_t *)(addr + i + j);
+                line[2*j] = digits[v >> 4];
+                line[2*j+1] = digits[v & 15];
+            }
+            line[32] = '\n';
+            (void)!write(fd, line, sizeof(line));
+        }
+    };
+    const auto &m = uc->uc_mcontext;
+    number("signal", sig);
+    number("rip", m.mc_rip);
+    number("rsp", m.mc_rsp);
+    number("rbp", m.mc_rbp);
+    number("rcx", m.mc_rcx);
+    number("r12", m.mc_r12);
+    number("rbx", m.mc_rbx);
+    number("rdi", m.mc_rdi);
+#if G6_MVVIEW
+    number("g_ul_resets_req", g_ul_resets_req);
+    number("g_ul_req_open", __atomic_load_n(&g_ul_req_open, __ATOMIC_ACQUIRE));
+    number("g_ul_reset_arm", __atomic_load_n(&g_ul_reset_arm, __ATOMIC_ACQUIRE));
+    if (crash_readable(UL_RESET_PENDING, 1)) number("UL_RESET_PENDING", *(volatile uint8_t *)UL_RESET_PENDING);
+    if (crash_readable(UL_IN_RESET, 1)) number("UL_IN_RESET", *(volatile uint8_t *)UL_IN_RESET);
+#if G6_FSR4_F4
+    number("g_f4.phase", g_f4.phase);
+    number("g_f4_live_var", g_f4_live_var);
+    number("g_f4fg_live_state", g_f4fg_live_state);
+    number("g_f4q_gate", g_f4q_gate);
+    number("g_f4q_step_r", g_f4q_step_r);
+#endif
+#endif
+    dump("code", m.mc_rip & ~0xffull, 0x200);
+    dump("at_r12", m.mc_r12, 128);
+    dump("at_rbx", m.mc_rbx, 128);
+    close(fd);
+}
 
 /* LSFG's optical-flow scale (the motion passes' resolution; the generated frame is always 4K). 40->120 runs
  * those passes twice per frame, and at full 4K flow the game + LSFG did not fit 25 ms of GPU (run
@@ -1800,13 +1911,20 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
     _init_env(nullptr);
     _init();
 
-    /* record any driver segfault (PC / SP / fault address) for diagnosis */
+    /* Record synchronous faults, including general protection faults delivered as SIGBUS. */
     {
         struct sigaction sa = {};
         sa.sa_sigaction = crash_handler;
         sa.sa_flags = SA_SIGINFO;
         sigemptyset(&sa.sa_mask);
+        sigaddset(&sa.sa_mask, SIGSEGV);
+        sigaddset(&sa.sa_mask, SIGBUS);
+        sigaddset(&sa.sa_mask, SIGILL);
+        sigaddset(&sa.sa_mask, SIGFPE);
         (void)sigaction(SIGSEGV, &sa, nullptr);
+        (void)sigaction(SIGBUS, &sa, nullptr);
+        (void)sigaction(SIGILL, &sa, nullptr);
+        (void)sigaction(SIGFPE, &sa, nullptr);
     }
 
     /* allocator self-test: small (system) then large (direct memory) */
@@ -2276,7 +2394,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
         volatile struct reg_shared *reg = (volatile struct reg_shared *)REG_STRUCT_ADDR;
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (reg->magic == REG_MAGIC_MIRROR && reg->expanded == 1)
+            if (game_registration(reg, true))
                 break;
             if (attempt == 2)
             {
@@ -2302,7 +2420,6 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
         }
         for (int i = 0; i < 4; i++)
             g_our_bufs[i] = reg->buf_virt[i];
-        g_our_start = reg->our_start;
         g_buf_bytes = reg->buf_bytes;
         g_reg_handle = (int32_t)reg->last[0]; /* handle, set, start, count, attr of the game's call */
     }

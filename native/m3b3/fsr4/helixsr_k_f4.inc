@@ -171,6 +171,7 @@ static struct
     /* LS1 finish: 0 tone map to RGBA8, 1 the user's network, 2 residual composite. EASU is always built as well */
     bool ls1;
     int ls1_built;
+    uint64_t ls1_charge;
     struct
     {
         VkDescriptorSetLayout dsl;
@@ -256,24 +257,42 @@ static bool hxk_f4_reflect_spv(const uint32_t *w, size_t n, HxkStageMeta *out)
         if (!ln || ln > n - pos)
             return false;
         const uint32_t *x = w + pos + 1;
-        if (op == 71u && ln >= 4u && x[1] == 33u && nbinds < 64u) /* OpDecorate Binding */
+        if (op == 71u && ln >= 4u && x[1] == 33u) /* OpDecorate Binding */
+        {
+            if (nbinds >= 64u) return false;
             binds[nbinds++] = {x[0], x[2]};
+        }
         else if (op == 71u && ln >= 4u && x[1] == 34u && x[2] != 0u) /* DescriptorSet != 0 */
             return false;
-        else if (op == 25u && ln >= 8u && nimgs < 64u) /* OpTypeImage */
+        else if (op == 25u && ln >= 8u) /* OpTypeImage */
+        {
+            if (nimgs >= 64u) return false;
             imgs[nimgs++] = {x[0], x[6]};
-        else if (op == 26u && ln >= 2u && nsamps < 32u) /* OpTypeSampler */
+        }
+        else if (op == 26u && ln >= 2u) /* OpTypeSampler */
+        {
+            if (nsamps >= 32u) return false;
             samps[nsamps++] = x[0];
-        else if (op == 28u && ln >= 4u && narrs < 32u) /* OpTypeArray */
+        }
+        else if (op == 28u && ln >= 4u) /* OpTypeArray */
+        {
+            if (narrs >= 32u) return false;
             arrs[narrs++] = {x[0], x[1], x[2]};
-        else if (op == 32u && ln >= 4u && (x[1] == 0u || x[1] == 2u || x[1] == 12u) && nptrs < 64u) /* Descriptor OpTypePointer */
+        }
+        else if (op == 32u && ln >= 4u && (x[1] == 0u || x[1] == 2u || x[1] == 12u)) /* Descriptor OpTypePointer */
+        {
+            if (nptrs >= 64u) return false;
             ptrs[nptrs++] = {x[0], x[1], x[2]};
+        }
         else if (op == 59u && ln >= 4u) /* OpVariable */
         {
             if (x[2] == 9u)
                 push = x[1];
-            else if ((x[2] == 0u || x[2] == 2u || x[2] == 12u) && nvars < 64u)
+            else if (x[2] == 0u || x[2] == 2u || x[2] == 12u)
+            {
+                if (nvars >= 64u) return false;
                 vars[nvars++] = {x[0], x[1], x[2]};
+            }
         }
         else if (push && ln >= 4u && (op == 61u || op == 65u || op == 66u || op == 83u)) /* OpLoad, Op(InBounds)AccessChain, OpCopyObject */
             out->has_push |= x[2] == push;
@@ -461,7 +480,7 @@ static void hxk_f4_free_file(void)
     }
 }
 
-static void hxk_ls1_free_images(void)
+static void hxk_ls1_free_resources(void)
 {
     for (int i = 0; i < 2; i++)
     {
@@ -469,19 +488,29 @@ static void hxk_ls1_free_images(void)
         if (hxk_live.ls1_img[i]) vmaDestroyImage(g_f4.va, hxk_live.ls1_img[i], hxk_live.ls1_img_a[i]);
         hxk_live.ls1_view[i] = VK_NULL_HANDLE;
         hxk_live.ls1_img[i] = VK_NULL_HANDLE;
+        hxk_live.ls1_img_a[i] = VK_NULL_HANDLE;
     }
+    for (auto &p : hxk_live.ls1_pass)
+    {
+        if (p.pipe) vkDestroyPipeline(g_f4.dev, p.pipe, nullptr);
+        if (p.pl) vkDestroyPipelineLayout(g_f4.dev, p.pl, nullptr);
+        if (p.dsl) vkDestroyDescriptorSetLayout(g_f4.dev, p.dsl, nullptr);
+        p = {}; // sets belong to the variant pool
+    }
+    hxk_live.ls1_built = 0;
+    g_f4.bytes -= hxk_live.ls1_charge;
+    hxk_live.ls1_charge = 0;
 }
 
 static void hxk_f4_release(void)
 {
     hxk_f4_free_file();
-    hxk_ls1_free_images();
+    hxk_ls1_free_resources();
     const auto free_pass = [](const auto &p) {
         if (p.pipe) vkDestroyPipeline(g_f4.dev, p.pipe, nullptr);
         if (p.pl) vkDestroyPipelineLayout(g_f4.dev, p.pl, nullptr);
         if (p.dsl) vkDestroyDescriptorSetLayout(g_f4.dev, p.dsl, nullptr);
     };
-    for (const auto &p : hxk_live.ls1_pass) free_pass(p);
     for (const auto &p : hxk_live.spatial) free_pass(p);
     if (hxk_live.mid_view) vkDestroyImageView(g_f4.dev, hxk_live.mid_view, nullptr);
     if (hxk_live.mid) vmaDestroyImage(g_f4.va, hxk_live.mid, hxk_live.mid_a);
@@ -597,6 +626,7 @@ static bool hxk_f4_compile_to(VkDescriptorSetLayout *dsl, VkPipelineLayout *pl, 
     lci.bindingCount = meta.nb;
     lci.pBindings = lb;
     VkResult r = vkCreateDescriptorSetLayout(g_f4.dev, &lci, nullptr, dsl);
+    if (r != VK_SUCCESS) *dsl = VK_NULL_HANDLE;
     if (r == VK_SUCCESS)
     {
         VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes};
@@ -606,6 +636,7 @@ static bool hxk_f4_compile_to(VkDescriptorSetLayout *dsl, VkPipelineLayout *pl, 
         pci.pushConstantRangeCount = meta.has_push ? 1u : 0u;
         pci.pPushConstantRanges = meta.has_push ? &pr : nullptr;
         r = vkCreatePipelineLayout(g_f4.dev, &pci, nullptr, pl);
+        if (r != VK_SUCCESS) *pl = VK_NULL_HANDLE;
     }
     VkShaderModule sm = VK_NULL_HANDLE;
     if (r == VK_SUCCESS)
@@ -742,7 +773,10 @@ static bool hxk_f4_compile_stage(int k)
         if (hxk_live.ls1 && g_f4.pipe[k]) /* then one LS1 pipeline a step */
         {
             if (!hxk_ls1_compile(hxk_live.ls1_built))
+            {
+                hxk_ls1_free_resources();
                 hxk_ls1_drop("its pack or a pipeline failed");
+            }
             else if (++hxk_live.ls1_built < 3)
                 --g_f4.step;
             return true;
@@ -963,13 +997,15 @@ static bool hxk_f4_resources(void)
     if (hxk_live.ls1)
     {
         const uint64_t before = g_f4.bytes;
-        if (!f4_image(2560, 1440, VK_FORMAT_R8G8B8A8_UNORM, true, true, &hxk_live.ls1_img[0], &hxk_live.ls1_img_a[0],
-                      &hxk_live.ls1_view[0], "LS1 input", VK_NULL_HANDLE, true) ||
-            !f4_image(5120, 2880, VK_FORMAT_R16_SFLOAT, true, true, &hxk_live.ls1_img[1], &hxk_live.ls1_img_a[1],
-                      &hxk_live.ls1_view[1], "LS1 residual", VK_NULL_HANDLE, true))
+        const bool allocated =
+            f4_image(2560, 1440, VK_FORMAT_R8G8B8A8_UNORM, true, true, &hxk_live.ls1_img[0], &hxk_live.ls1_img_a[0],
+                     &hxk_live.ls1_view[0], "LS1 input", VK_NULL_HANDLE, true) &&
+            f4_image(5120, 2880, VK_FORMAT_R16_SFLOAT, true, true, &hxk_live.ls1_img[1], &hxk_live.ls1_img_a[1],
+                      &hxk_live.ls1_view[1], "LS1 residual", VK_NULL_HANDLE, true);
+        hxk_live.ls1_charge = g_f4.bytes - before;
+        if (!allocated)
         {
-            hxk_ls1_free_images();
-            g_f4.bytes = before;
+            hxk_ls1_free_resources();
             hxk_ls1_drop("no memory for its images");
         }
     }
@@ -1180,7 +1216,10 @@ static bool hxk_f4_descriptors(void)
         }
         for (auto &p : hxk_live.ls1_pass)
             if (hxk_live.ls1 && !hxk_f4_alloc_set(&p.dsl, &p.set))
+            {
+                hxk_ls1_free_resources();
                 hxk_ls1_drop("descriptor sets");
+            }
         if (hxk_live.ls1)
         {
             const VkDescriptorType tex = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, img = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;

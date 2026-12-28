@@ -150,6 +150,12 @@ static uint64_t f4o_settled_ms(void)
 {
     return g_f4o.row_t == 0 ? ~0ull : TSC_NS(g_f4o.row_t, tsc()) / 1000000ull;
 }
+static const char *f4o_settled_text(char (&buf)[80], uint64_t ms)
+{
+    if (ms == ~0ull) return "(Frame gen switched off, the row unchanged)";
+    snprintf(buf, sizeof(buf), "the Generator row left it %.1f s ago", (double)ms / 1000.0);
+    return buf;
+}
 /* the GPU has run the last block that recorded generator i (the chain marker passed it), or there was none */
 #if G6_FSR4_LSFG
 static uint64_t f4fg_last_recorded()
@@ -437,7 +443,8 @@ static void f4s_build(void)
  * code pages to the kernel, the compile's heap records to heap.cpp. Built again (f4s_build) when the row picks it */
 static void f4s_free(void)
 {
-    const double settled = (double)f4o_settled_ms() / 1000.0;
+    char elapsed[80];
+    const char *settled = f4o_settled_text(elapsed, f4o_settled_ms());
     uint64_t un0[VK_MAX_MEMORY_TYPES] = {}, un1[VK_MAX_MEMORY_TYPES] = {};
     (void)f4s_default_unused(un0);
     const uint64_t k0 = f4q_kfree();
@@ -458,7 +465,7 @@ static void f4s_free(void)
     const uint64_t k1 = f4q_kfree();
     f4_mem_report("F4o: after FSR3 was freed", 0, true);
     const uint32_t t = g_f4s.type < VK_MAX_MEMORY_TYPES ? g_f4s.type : 0u;
-    f4s_log("F4o: FSR3 freed - the Generator row left it %.1f s ago and the GPU has run its last FSR3 block (one generator "
+    f4s_log("F4o: FSR3 freed %s - the GPU has run its last FSR3 block (one generator "
             "at a time): kernel free %.1f -> %.1f MiB, type %u's unused room in the module's blocks %.1f -> %.1f MiB; "
             "built again when the row picks it\n",
             settled, f4s_mib(k0), f4s_mib(k1), t, f4s_mib(un0[t]), f4s_mib(un1[t]));
@@ -638,7 +645,7 @@ static void f4s_poll(void)
 }
 static bool f4s_holds_4k(void)
 {
-    if (!G6_FSR3)
+    if (!G6_FSR3 || !f4fg_build_window())
         return false;
     /* f4_defer reaches f4s_start a moment after Frame gen READY, and the worker polls in between: hold the gate there too
      * when the switch or the Generator flag is on (run A 12-06 opened it before f4s_start) */
@@ -824,6 +831,7 @@ static long long g_f4s_fz_bytes[2] = {};
 static struct
 {
     bool on;     /* a freeze runs */
+    bool writer_warned;
     bool manual; /* the menu's set (else the measure's) */
     bool asked;  /* the menu asked: the next generated frame shown */
     int gen;     /* F4S_GEN_* of the frozen block */
@@ -873,6 +881,9 @@ static bool f4s_fsr3_ok(void)
  * the 4K pairs out, so this never meets them) */
 static bool f5_out_4k(void)
 {
+    if (__atomic_load_n(&g_ul_applied, __ATOMIC_ACQUIRE) & UL_OUT4K) return true;
+    const uint64_t dims = __atomic_load_n(&g_ul_frame_size, __ATOMIC_ACQUIRE);
+    if (dims) return (dims & 65535u) == 2160u;
     const int lv = __atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE);
     return lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].oh == 2160u;
 }
@@ -1162,7 +1173,7 @@ static bool f4s_freeze_begin(uint64_t seq, int gen, bool manual)
 {
     auto &S = g_f4s_ms;
     auto &Z = g_f4s_fz;
-    if (Z.on)
+    if (Z.on || __atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE))
         return false;
     if (!manual && S.froze)
         return false; /* the measure: one a run */
@@ -1279,13 +1290,18 @@ static void f4s_freeze_step(uint64_t seq, uint64_t now)
         f4s_freeze_end(now, nullptr);
         return;
     }
+    /* A hard timeout releases only the freeze. The writer still pins the
+     * backend and owns the request and metadata until it acknowledges. */
     if (__atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE))
     {
-        if (TSC_NS(Z.t1, now) > 20000000000ull)
+        const uint64_t elapsed = TSC_NS(Z.t1, now);
+        if (!Z.writer_warned && elapsed >= 20000000000ull)
         {
-            /* the writer is stuck: let Frame gen go (what it still writes may be torn) */
-            f4s_freeze_end(now, "the writer took more than 20 s (the files may be torn)");
+            Z.writer_warned = true;
+            f4s_log("F4s: the writer has not finished after 20 s (Frame gen stays frozen until it does)\n");
         }
+        if (elapsed >= 120000000000ull)
+            f4s_freeze_end(now, "writer stalled for 120 s, resuming Frame gen, files may be torn");
         return;
     }
     f4s_freeze_end(now, nullptr);
@@ -1293,7 +1309,7 @@ static void f4s_freeze_step(uint64_t seq, uint64_t now)
 /* fsr4_f4k.inc f4k_arm_fg on the diet store: the next generated frame shown is frozen and saved; nullptr, or why not */
 static const char *f4s_fz_ask(void)
 {
-    if (g_f4s_fz.on || g_f4s_fz.asked)
+    if (g_f4s_fz.on || g_f4s_fz.asked || __atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE))
         return "a frame gen set is being saved";
     if (f4v_busy())
         return "a screenshot is being taken";

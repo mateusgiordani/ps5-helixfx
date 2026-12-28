@@ -264,6 +264,23 @@ static int wr(pid_t pid, uintptr_t addr, const void *src, size_t n) {
         return 0;
     return -1;
 }
+static void resume_game(pid_t pid) {
+    for (int i = 0; i < 10; i++) {
+        kill(pid, SIGCONT);
+        sleep_ms(3);
+        if (proc_stopped(pid) == 0)
+            return;
+    }
+    if (proc_stopped(pid) == 1) {
+        out("WARNING: game still stopped after SIGCONT, retrying\n");
+        for (int i = 0; i < 40 && proc_stopped(pid) == 1; i++) {
+            kill(pid, SIGCONT);
+            sleep_ms(50);
+        }
+        if (proc_stopped(pid) == 1)
+            out("WARNING: game still stopped after 2 s of retries\n");
+    }
+}
 /* 8-byte pointers the game reads (GOT / vtable slots): written with the game stopped, as m2inj's set_got.
  * If rollback is non-NULL and a later write fails, any earlier writes are restored inside the same stop. */
 static int set_ptrs(pid_t pid, size_t n, const uintptr_t *at, const uint64_t *value, const uint64_t *rollback) {
@@ -286,12 +303,7 @@ static int set_ptrs(pid_t pid, size_t n, const uintptr_t *at, const uint64_t *va
         }
     }
     if (stopped)
-        for (int i = 0; i < 10; i++) {
-            kill(pid, SIGCONT);
-            sleep_ms(3);
-            if (proc_stopped(pid) == 0)
-                break;
-        }
+        resume_game(pid);
     return r;
 }
 
@@ -378,6 +390,8 @@ _Static_assert(UP_OUR_PUB == VA_PUB && UP_OUR_PUB_LEN == sizeof(struct pub_view)
 #endif
 /* user_patches.inc's table of our live data (rule R10: an XML entry whose code points at it is not usable) */
 _Static_assert(UP_OUR_REG == VA_REG_DATA && UP_OUR_ALLOC == VA_ALLOC_DATA, "user_patches.inc UP_OURS: our data moved");
+_Static_assert(UP_OUR_STAGE == STAGE_VA_SHARED && UP_OUR_STAGE_LEN == sizeof(struct stage_shared),
+               "user_patches.inc UP_OURS: stage_shared changed");
 _Static_assert(UP_OUR_ALLOC_LEN == sizeof(struct alloc_shared), "user_patches.inc UP_OURS: alloc_shared changed size");
 _Static_assert(__builtin_offsetof(struct reg_shared, h2) + 30u * sizeof(struct h2_ent) <= UP_OUR_REG_LEN,
                "user_patches.inc UP_OURS: reg_shared's fixed part and 30 log entries must fit below Gyro aim's words");
@@ -500,21 +514,27 @@ static int wait_for_world(pid_t pid, uintptr_t base) {
             sleep_ms(25);
             poll_alloc_log(pid, base);
         }
-        if (proc_stopped(pid) < 0) {
+        const int stopped = proc_stopped(pid);
+        if (stopped < 0) {
             out("the game closed (or crashed) while waiting, upscaler calls %lu\n", (unsigned long)calls);
             return 0;
         }
-        rd(pid, count, &calls, 8);
+        if (stopped == 1)
+            kill(pid, SIGCONT);
+        uint64_t sample = 0;
+        const int rc = rd(pid, count, &sample, sizeof sample);
+        if (rc == 0)
+            calls = sample;
         watch_registrations(pid, base, "waiting for the world"); /* item 62 */
-        run = (calls - last >= WORLD_MIN_CALLS) ? run + 1 : 0;
+        run = (rc == 0 && !stopped && calls >= last && calls - last >= WORLD_MIN_CALLS) ? run + 1 : 0;
         last = calls;
         if (run >= WORLD_SAMPLES) {
             world = 1;
             break;
         }
         if (i % 20 == 19)
-            out("...still waiting for the world (%d s, upscaler calls so far %lu)\n", (i + 1) * WORLD_SAMPLE_MS / 1000,
-                (unsigned long)calls);
+            out("...still waiting for the world (%d s, upscaler calls so far %lu, rd rc %d, stopped %d)\n",
+                (i + 1) * WORLD_SAMPLE_MS / 1000, (unsigned long)calls, rc, stopped);
     }
     if (set_ptrs(pid, nh, h_at, r_val, NULL) != 0) {
         out("WARNING: could not put upscaler apply slot(s) back: not loading (mvview would refuse it)\n");
@@ -1002,15 +1022,15 @@ int main(void) {
         out("The module was not started (see the module: lines above): frame generation is not running.\n");
     if (r != 0 && r != 5)
         step("Frame generation did not start.\nClose the game and try again; the log in /data/ps5-framegen-logs says why.");
-#if !ONE_60 /* the 30->60 module has no overlay */
-    if (r == 0 || r == 5)
-        sensors_start(pid, base);
-#endif
 #if !ONE_60 /* the Trainer (test): its script tick, only with /data/ps5-fg-trainer */
     if (r == 0 || r == 5)
         trainer_install(pid, base);
     if (r == 0 || r == 5)
         look_install(pid, base); /* the look tick (ViceTuner port V3): only with /data/ps5-fg-look */
+#endif
+#if !ONE_60 /* the 30->60 module has no overlay */
+    if (r == 0 || r == 5)
+        sensors_start(pid, base);
 #endif
 #if !ONE_60 /* the 30->60 module has no apply hook to publish the inputs */
     if (r == 0 || r == 5)

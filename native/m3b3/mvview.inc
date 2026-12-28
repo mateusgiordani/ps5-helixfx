@@ -247,6 +247,7 @@ static uint64_t mv_apply_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
     (void)f4_cut;
 #endif
     ul_haze_after_reset(); /* upscale_live.inc: the heat-haze input zeroed once after every reset */
+    if (b == MV_OBJ_FALLBACK) ul_reset_boundary();
     return r;
 }
 
@@ -357,7 +358,6 @@ alignas(0x4000) static uint8_t g_mv_writer_stack[128u * 1024u];
 static volatile bool g_counters_req = false;
 /* the frame capture's four staged images, written here and not on the present thread (2026-12-02: the 134 MB write
  * held presentation for one to four seconds per capture - a visible hitch in every set of a test run) */
-static volatile bool g_cap_write_req = false;
 static void cap_write_set(void); /* loop_label_inline.inc */
 #if G6_FSR4_F4
 static volatile bool g_f4k_write_req = false; /* F4k: the comparison's staged frame to /data (fsr4/fsr4_f4k.inc) */
@@ -380,10 +380,9 @@ static void *mv_writer(void *arg)
         }
 #if G6_FSR4_F4
         /* F4v first: a display buffer stays pinned (the ring one short) until this lets it go */
-        if (__atomic_load_n(&g_f4v_write_req, __ATOMIC_ACQUIRE))
+        if (__atomic_exchange_n(&g_f4v_write_req, false, __ATOMIC_ACQ_REL))
         {
             f4v_write_now();
-            __atomic_store_n(&g_f4v_write_req, false, __ATOMIC_RELEASE);
             continue;
         }
 #endif
@@ -392,10 +391,10 @@ static void *mv_writer(void *arg)
             cal_save();
             continue;
         }
-        if (g_cap_write_req)
+        if (__atomic_load_n(&g_cap_write_req, __ATOMIC_ACQUIRE))
         {
             cap_write_set();
-            g_cap_write_req = false;
+            __atomic_store_n(&g_cap_write_req, false, __ATOMIC_RELEASE);
             continue;
         }
 #if G6_FSR4_F4
@@ -476,6 +475,7 @@ static VkImageView mv_dummy_view(VkDevice device, VmaAllocator allocator, VkForm
         vci.format = format;
         vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         r = vkCreateImageView(device, &vci, nullptr, &view);
+        if (r != VK_SUCCESS) vmaDestroyImage(allocator, image, alloc);
     }
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvview: dummy view format %d -> %d\n", (int)format, (int)r);
     return r == VK_SUCCESS ? view : VK_NULL_HANDLE;
@@ -678,7 +678,8 @@ static void mvview_poll(void)
     g_mv_flag_seen = want;
     /* the UI-layer capture: consecutive frames, with the real frames captured alongside */
     const bool ui_want = sw_on("/data/ps5-ui-capture"); /* the cached switch (no /data I/O on the worker) */
-    if (ui_want && !g_mv_ui_flag_seen && g_mv_ready && __atomic_load_n(&g_mv_left, __ATOMIC_ACQUIRE) == 0 &&
+    if (ui_want && !g_mv_ui_flag_seen && g_mv_ready && !__atomic_load_n(&g_cap_owner, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_ui_real_left, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_mv_left, __ATOMIC_ACQUIRE) == 0 &&
         __atomic_load_n(&g_mv_state, __ATOMIC_ACQUIRE) == MV_IDLE)
     {
         FILE *const f = fopen("/data/ps5-fg-uidesc.txt", "r");
@@ -798,8 +799,11 @@ static void mvview_record(VkCommandBuffer cmd, uint64_t seq, uint64_t misses_now
 #define UI_REAL_FRAMES 2
 static void mvview_before_present(uint64_t seq, bool ran)
 {
-    if (!ran || !g_mv_rec_ui || __atomic_load_n(&g_mv_state, __ATOMIC_ACQUIRE) != MV_RECORDED || seq != g_mv_rec_seq ||
+    if (__atomic_load_n(&g_cap_owner, __ATOMIC_ACQUIRE) || !ran || !g_mv_rec_ui || __atomic_load_n(&g_mv_state, __ATOMIC_ACQUIRE) != MV_RECORDED || seq != g_mv_rec_seq ||
         __atomic_load_n(&g_ui_real_left, __ATOMIC_ACQUIRE) > 0)
+        return;
+    int idle = CAP_IDLE;
+    if (!__atomic_compare_exchange_n(&g_cap_owner, &idle, CAP_UI, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return;
     __atomic_store_n(&g_ui_real_left, UI_REAL_FRAMES, __ATOMIC_RELEASE);
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "uicap: seq %llu ran -> its real frames %llu and %llu captured with it\n",

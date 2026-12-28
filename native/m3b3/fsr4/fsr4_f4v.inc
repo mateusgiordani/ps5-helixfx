@@ -39,6 +39,7 @@ enum
 {
     F4V_IDLE = 0,
     F4V_ARMED, /* the worker armed it: the next frame of the kind asked that show() flips is taken */
+    F4V_CLAIMED, /* present owns the arm, timeout may no longer cancel it */
     F4V_TAKEN, /* show() pinned its buffer and woke the writer */
     F4V_DONE   /* the writer wrote it and let the buffer go; the worker ends the shot */
 };
@@ -66,6 +67,10 @@ static struct
     /* the present side's record of the frame (f4v_on_show) */
     f4v_ctx ctx;
     uint32_t b, layers;
+    bool clean;
+    uint64_t sizes;
+    int ups, mode, gen, variant, family, sharp, color;
+    uint32_t grade, applied;
     uint64_t flip, t_pin;
     uint64_t gw0, gt0, late0, miss0, skips0;
     /* the writer's */
@@ -198,9 +203,30 @@ static void f4v_stage_free(void)
 /* layers: menu_frame_copy's layers in b (show(): the copy it just made; F5d's copy first: the copier's for b) */
 static void f4v_on_show(uint32_t b, uint32_t layers)
 {
-    if (__atomic_load_n(&g_f4v.st, __ATOMIC_ACQUIRE) != F4V_ARMED || !f4v_kind_ok(g_f4v.want, g_f4v_ctx.kind))
+    int armed = F4V_ARMED;
+    if (!__atomic_compare_exchange_n(&g_f4v.st, &armed, F4V_CLAIMED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return;
+    const bool clean = __atomic_load_n(&g_shot_clean, __ATOMIC_ACQUIRE);
+    if (clean && (layers & 6u)) /* copier may have blended before the arm */
+    {
+        ++g_f4v_skips;
+        __atomic_store_n(&g_f4v.st, F4V_ARMED, __ATOMIC_RELEASE);
+        return;
+    }
+    if (!f4v_kind_ok(g_f4v.want, g_f4v_ctx.kind))
+    {
+        __atomic_store_n(&g_f4v.st, F4V_ARMED, __ATOMIC_RELEASE);
+        return;
+    }
+    g_f4v.clean = clean;
     g_f4v.ctx = g_f4v_ctx;
+    g_f4v.sizes = __atomic_load_n(&g_ul_frame_size, __ATOMIC_ACQUIRE);
+    g_f4v.applied = __atomic_load_n(&g_ul_applied, __ATOMIC_ACQUIRE);
+    g_f4v.variant = __atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE);
+    g_f4v.family = g_f4v.variant >= 0 && g_f4v.variant < F4_NVAR ? f4_var_tab[g_f4v.variant].family + 1 : 0;
+    g_f4v.sharp = f4_sharp_now();
+    g_f4v.color = f4_color_now();
+    g_f4v.grade = f4_grade_word();
     g_f4v.b = b;
     g_f4v.flip = g_vo_flips - 1u;
     g_f4v.layers = layers;
@@ -211,12 +237,7 @@ static void f4v_on_show(uint32_t b, uint32_t layers)
     g_f4v.skips0 = g_f4v_skips;
     g_f4v.t_pin = tsc();
     __atomic_store_n(&g_f4v_pin, (int)b, __ATOMIC_RELEASE);
-    int armed = F4V_ARMED;
-    if (!__atomic_compare_exchange_n(&g_f4v.st, &armed, F4V_TAKEN, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-    {
-        __atomic_store_n(&g_f4v_pin, -1, __ATOMIC_RELEASE); /* the worker gave up on it a moment ago */
-        return;
-    }
+    __atomic_store_n(&g_f4v.st, F4V_TAKEN, __ATOMIC_RELEASE);
     __atomic_store_n(&g_f4v_write_req, true, __ATOMIC_RELEASE);
 }
 
@@ -265,7 +286,7 @@ static void f4v_write_now(void)
             p += w;
             left -= (size_t)w;
         }
-        close(fd);
+        if (close(fd) != 0) g_f4v.written = -1;
     }
     g_f4v.write_ns = TSC_NS(t1, tsc());
     if (!g_f4v.stage)
@@ -296,19 +317,23 @@ static void f4v_write_now(void)
         snprintf(fail, sizeof(fail), " FAILED=written-%lld", (long long)g_f4v.written);
     const uint64_t hz100 = g_vblank_ticks ? g_tsc_hz * 100ull / g_vblank_ticks : 0;
     f4v_mf("img=00 file=%s kind=%s gidx=%u gens=%u seq=%llu flip=%llu b=%u index=%llu vo_cur=%lld vo_pending=%lld "
-           "vo_count=%lld path=%s rsrc=%s menu=%u stats=%u banner=%u ups_i=%d mode_i=%d gen_i=%d sharp=%s color=%s "
+           "vo_count=%lld path=%s rsrc=%s menu=%u stats=%u banner=%u clean=%d ups_i=%d mode_i=%d gen_i=%d sharp=%s color=%s "
            "cword=0x%08x real_fps=%u gen_fps=%u total_fps=%u hz=%llu stage=%s pin_ms=%llu copy_ms=%llu write_ms=%llu "
            "bytes=%lld%s",
            base ? base + 1 : g_f4v.file, c.kind ? "gen" : "real", c.gidx, c.gens, (unsigned long long)c.seq,
            (unsigned long long)g_f4v.flip, g_f4v.b, (unsigned long long)(g_our_start + g_f4v.b), g_f4v.vo_cur,
            g_f4v.vo_pending, g_f4v.vo_count, g_f4v.path_direct ? "direct" : "copy",
            c.kind ? "-" : k_f4v_rsrc[c.rsrc & 3u], g_f4v.layers & 1u, (g_f4v.layers >> 1) & 1u, (g_f4v.layers >> 2) & 1u,
-           (int)g_ival[IT_UPSCALER], (int)g_ival[IT_MODE], (int)g_ival[IT_GEN], k_f4_sharp_name[f4_sharp_now()],
-           k_f4_color_name[f4_color_now()], f4_grade_word(), g_f4v.real100, g_f4v.gen100, g_f4v.total100,
+           (int)g_f4v.clean, g_f4v.ups, g_f4v.mode, g_f4v.gen, k_f4_sharp_name[g_f4v.sharp],
+           k_f4_color_name[g_f4v.color], g_f4v.grade, g_f4v.real100, g_f4v.gen100, g_f4v.total100,
            (unsigned long long)hz100, g_f4v.stage ? "fsr4pool" : "pinned",
            (unsigned long long)(g_f4v.pin_ns / 1000000ull), (unsigned long long)(g_f4v.copy_ns / 1000000ull),
            (unsigned long long)(g_f4v.write_ns / 1000000ull), (long long)g_f4v.written, fail);
-    f4v_mf("status %s", status);
+    const uint64_t d = g_f4v.sizes;
+    f4v_mf("capture n=%u applied=%u family=%d variant=%d render=%ux%u post=%ux%u", g_f4v.n, g_f4v.applied, g_f4v.family,
+           g_f4v.variant, (unsigned)(d >> 48), (unsigned)(d >> 32) & 65535u,
+           (unsigned)(d >> 16) & 65535u, (unsigned)d & 65535u);
+    f4v_mf("post_write_status %s", status);
     __atomic_store_n(&g_f4v.st, F4V_DONE, __ATOMIC_RELEASE);
 }
 
@@ -316,6 +341,7 @@ static void f4v_write_now(void)
 /* the switches' rising edges (poll_live_switches, twice a second) */
 static void f4v_poll(void)
 {
+    __atomic_store_n(&g_shot_clean, sw_on("/data/ps5-fg-shot-clean"), __ATOMIC_RELEASE);
     bool on[3];
     for (int i = 0; i < 3; i++)
         on[i] = sw_on(k_f4v_sw[i]);
@@ -348,7 +374,7 @@ static const char *f4v_why_not(void)
         return "no-display-buffers";
     if (g_f4k.st != F4K_IDLE)
         return "a-comparison-set-runs";
-    if (__atomic_load_n(&g_capture_left, __ATOMIC_ACQUIRE) > 0 || g_cap_write_req ||
+    if (__atomic_load_n(&g_cap_owner, __ATOMIC_ACQUIRE) != CAP_IDLE ||
         __atomic_load_n(&g_ui_real_left, __ATOMIC_ACQUIRE) > 0)
         return "a-frame-capture-runs";
     if (__atomic_load_n(&g_cal_state, __ATOMIC_ACQUIRE) != CAL_OFF ||
@@ -406,6 +432,11 @@ static void f4v_arm(int want)
                             : __atomic_load_n(&g_f4v_pres_max, __ATOMIC_RELAXED);
     __atomic_store_n(&g_f4v_pres_max, 0ull, __ATOMIC_RELAXED);
     g_f4v.said_slow = false;
+    mpad_lock();
+    g_f4v.ups = g_ival[IT_UPSCALER];
+    g_f4v.mode = g_ival[IT_MODE];
+    g_f4v.gen = g_ival[IT_GEN];
+    mpad_unlock();
     g_f4v.want = want;
     g_f4v.t_arm = tsc();
     __atomic_store_n(&g_f4v.st, F4V_ARMED, __ATOMIC_RELEASE);
@@ -505,6 +536,8 @@ static void f4v_tick(void)
                 f4v_refuse(g_f4v.want == F4V_WANT_GEN ? "no-generated-frame-in-2s" : "no-frame-of-that-kind-in-2s");
             }
         }
+        break;
+    case F4V_CLAIMED:
         break;
     case F4V_TAKEN:
         if (!g_f4v.said_slow && TSC_NS(g_f4v.t_pin, now) > F4V_WRITER_WARN_NS)

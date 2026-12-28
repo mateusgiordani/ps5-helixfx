@@ -3,6 +3,7 @@
 #include "../helixsr_k_byof.inc"
 #include <assert.h>
 #include <stdio.h>
+#include <initializer_list>
 // Run the production discovery loop against the supplied files, with optional LS1 availability.
 #define F4L(...) ((void)0)
 #define HXK_LS1_PACK "test"
@@ -22,12 +23,37 @@ static bool hxk_f4_bundle_path(char *path,size_t n,unsigned,unsigned lh,unsigned
 }
 #include "probe.inc"
 
+using VkDescriptorType = int;
+enum { VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+       VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER };
+#include "reflect.inc"
+static void overflow() {
+    for (unsigned op : {71u,25u,26u,28u,32u,59u}) {
+        uint32_t w[5+65*8] = {0x07230203};
+        const unsigned cap = op==26 || op==28 ? 32 : 64;
+        for (unsigned i=0; i<=cap; ++i) {
+            auto *a=w+5+8*i;
+            a[0]=(8u<<16)|op;
+            a[1]=i+1;
+            a[2]=op==71 ? 33 : 0;
+        }
+        HxkStageMeta meta;
+        assert(hxk_f4_reflect_spv(w,5+8*cap,&meta));
+        assert(!hxk_f4_reflect_spv(w,5+8*(cap+1),&meta));
+    }
+}
 struct Backend {
     uint32_t output=0;
     unsigned count=0, fail=33, uploads=0;
     bool allocate(const HxkHeader& h) { return h.layout.ow==2560 || h.layout.ow==3840; }
     bool upload(uint64_t,const uint8_t*,uint32_t n) { uploads+=n; return true; }
-    bool compile(unsigned i,const uint8_t* p,uint32_t n) { assert(count++==i); if(i==32) output=hxk_hash(p,n); return i!=fail; }
+    bool compile(unsigned i,const uint8_t* p,uint32_t n) {
+        HxkStageMeta meta;
+        assert(hxk_f4_reflect_spv(reinterpret_cast<const uint32_t *>(p),n/4,&meta));
+        assert(count++==i);
+        if(i==32) output=hxk_hash(p,n);
+        return i!=fail;
+    }
 };
 static uint32_t read32(const uint8_t* p,unsigned i) {
     uint32_t x; memcpy(&x,p+4*i,4); return x;
@@ -100,6 +126,7 @@ static void exercise(const char *path) {
     printf("PASS state=%zu frame=%zu uploads=%u peak=%zu\n",sizeof(m),sizeof(f),b.uploads,f4_stream_peak);
 }
 int main(int argc,char** argv) {
+    overflow();
     assert(argc>1);
     for(int i=1;i<argc;++i) exercise(argv[i]);
     const unsigned available=(paths[0]?1u:0u)|(paths[1]?2u:0u);

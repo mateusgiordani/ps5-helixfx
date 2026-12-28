@@ -14,6 +14,12 @@
 #include <unistd.h>
 
 namespace lsfg {
+struct ShaderScratch {
+    void *(*allocate)(size_t);
+    void (*release)(void *);
+    ShaderScratch(void *(*a)(size_t), void (*r)(void *)) : allocate(a), release(r) {}
+};
+
 class PackSha256 {
     std::array<std::uint32_t, 8> state{0x6A09E667U, 0xBB67AE85U, 0x3C6EF372U, 0xA54FF53AU,
                                        0x510E527FU, 0x9B05688CU, 0x1F83D9ABU, 0x5BE0CD19U};
@@ -222,18 +228,18 @@ public:
 
     // The sink owns its partial modules via RAII. It must copy the entry before returning.
     template<class Sink>
-    bool stream(bool wide, size_t &changed, Sink create, void *(*allocate)(size_t) = malloc)
+    bool stream(bool wide, size_t &changed, Sink create, ShaderScratch scratch = {malloc, free})
     {
         if (!ready) return false;
         ready = false;
         for (auto &r : rows) {
             size_t words = le(r+12), n = 4*words;
-            auto p = static_cast<uint32_t *>(allocate(n));
+            auto p = static_cast<uint32_t *>(scratch.allocate(n));
             if (!p) return false;
             bool ok = exact(p, n) && crc(reinterpret_cast<uint8_t *>(p), n) == le(r+16);
             const char *entry = ok ? prepare(p, words, wide, changed) : nullptr;
             ok = entry && create(le(r), p, words, entry);
-            free(p);
+            scratch.release(p);
             if (!ok) return false;
         }
         return true;
@@ -277,12 +283,12 @@ class ShaderPackV2 {
     }
 
     template<class Sink>
-    bool shaders(Sink create, PackSha256 *sha, void *(*allocate)(size_t))
+    bool shaders(Sink create, PackSha256 *sha, ShaderScratch scratch = {malloc, free})
     {
         uint32_t crc = 0;
         for (const auto &r : rows) {
             size_t n = 4*r.words, changed = 0;
-            auto code = static_cast<uint32_t *>(allocate(n));
+            auto code = static_cast<uint32_t *>(scratch.allocate(n));
             if (!code) return false;
             auto raw = reinterpret_cast<uint8_t *>(code);
             bool ok = file.exact(code, n) && ShaderPack::crc(raw, n) == r.crc;
@@ -294,7 +300,7 @@ class ShaderPackV2 {
             ok = entry && !strcmp(entry, "main") && code[1] >= 0x10000 && code[1] <= 0x10300 &&
                  code[3] && !code[4] && profile(code, r) &&
                  create(r.logical, r.flags, code, r.words, entry);
-            free(code);
+            scratch.release(code);
             if (!ok) return false;
         }
         return !sha || crc == sections[0].crc;
@@ -360,7 +366,7 @@ public:
         sha.update(reinterpret_cast<const uint8_t *>(rows), sizeof rows);
         sha.update(reinterpret_cast<const uint8_t *>(&dir), sizeof dir);
         sha.update(reinterpret_cast<const uint8_t *>(sections), sizeof sections);
-        if (!shaders([](auto...) { return true; }, &sha, malloc)) return false;
+        if (!shaders([](auto...) { return true; }, &sha)) return false;
         v2::Plan plan;
         for (unsigned i = 0; i < 4; ++i)
             if (!readGraph(i, plan, &sha)) return false;
@@ -374,11 +380,11 @@ public:
     }
 
     template<class Sink>
-    bool stream(Sink create, void *(*allocate)(size_t) = malloc)
+    bool stream(Sink create, ShaderScratch scratch = {malloc, free})
     {
         if (!ready) return false;
         ready = false;
-        return seek(sections[0].offset) && shaders(create, nullptr, allocate);
+        return seek(sections[0].offset) && shaders(create, nullptr, scratch);
     }
 };
 } // namespace lsfg

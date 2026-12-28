@@ -879,9 +879,9 @@ static void test_vipatch(void) {
     /* another file: R10 (a rel32 to the launch hook's data, and one just past it), and an entry in the padding */
     char other[3072];
     const int32_t hit = (int32_t)(0xe7c6a00u - (0x100000u + 3u + 4u)), miss = (int32_t)(0xe7c6b00u - (0x100100u + 3u + 4u));
-    /* VI-Patch step 2: the first stage's data (0xe7c6c40, 248 bytes), and the word just past it */
-    const int32_t st_hit = (int32_t)(0xe7c6c40u + 100u - (0x100200u + 3u + 4u)),
-                  st_miss = (int32_t)(0xe7c6c40u + 248u - (0x100300u + 3u + 4u));
+    /* VI-Patch step 2: the first stage's data (0xe7c6c40, 256 bytes), and the word just past it */
+    const int32_t st_hit = (int32_t)(0xe7c6c40u + 248u - (0x100200u + 3u + 4u)),
+                  st_miss = (int32_t)(0xe7c6c40u + 256u - (0x100300u + 3u + 4u));
     snprintf(other, sizeof(other),
              "<Patch><TitleID><ID>PPSA38500</ID></TitleID>\n"
              "<Metadata Name=\"Uses our data\" AppVer=\"01.002.001\"><PatchList>"

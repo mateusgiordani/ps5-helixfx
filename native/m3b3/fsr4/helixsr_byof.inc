@@ -264,6 +264,12 @@ static bool hx_byof_load_file(uint32_t lw, uint32_t lh, uint32_t ow, uint32_t oh
     HxBundleView v = {};
     if (!hx_bundle_parse_tables(hx_tables, &v, false, err, sizeof(err)))
         return refuse(err);
+    bool filter = false;
+#if G6_HX_STABILITY
+    filter = hx_filter_ready && hx_filter_pair(v.hdr.lw, v.hdr.lh, v.hdr.ow, v.hdr.oh);
+#endif
+    if (!hx_bundle_fits_pool(v, F4_RING, filter))
+        return refuse("descriptor pool capacity exceeded");
     hx_live.blob_at = tables;
     hx_live.view = v;
     hx_live.loaded = true;
@@ -392,7 +398,7 @@ static bool hx_byof_descriptors(uint32_t slot, uint32_t phase, VkDescriptorSet *
             return false;
         for (uint32_t h = 0; h < job.desc_count; h++)
         {
-            const HxBinDescriptor &d = v.descriptors[job.desc_first + h];
+            const auto d = v.descriptor(job.desc_first + h);
             VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w.dstSet = sets[j];
             w.dstBinding = d.slot;

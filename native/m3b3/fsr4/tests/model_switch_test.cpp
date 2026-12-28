@@ -42,20 +42,25 @@ static void f4_variant_destroy(){freed++;g_f4.var=-1;g_f4.phase=F4P_NONE;}
 static void ps5vk_flush_cpu_cache(const void*,int){}
 static void f4_fill(uint64_t,Key){filled++;}
 static uint64_t g_f4_last_skip, g_flip_seq;
-static bool g_ul_removing;
+static bool g_f4_reset_pending, g_fg_admitting;
 static uint64_t g_f4_rdrain_t0;
-static uint32_t g_ul_resets_done, g_ul_applied, g_ul_mode, g_f4q_fg_hold;
+static uint32_t g_ul_resets_seen, g_ul_resets_done, g_ul_applied, g_ul_mode, g_f4q_fg_hold;
 static bool g_ul_ready = true;
 static bool g_ul_req_open_mock = false;
 static bool ul_reset_open(void) { return g_ul_req_open_mock; }
+static bool f4_apply_reset_busy() { return ul_reset_open(); }
 static int f4_picked_mode() { return g_f4_flag; }
 using f4_variant = Variant;
 static uint64_t f4_variant_pool_bytes(int v) { return v>=3 ? 236 : v==1 ? 256 : 320; }
+#define F4Q_HOLD_RESET_PRE 32u
+#define F4Q_RESET_BITS (1u | F4Q_HOLD_RESET_PRE)
+static void f4fg_resume_es() {}
 #include "policy.inc"
 #include "retire.inc"
-enum { ES_RING=2, ES_NONE, ES_READY };
+enum { ES_RING=2, ES_NONE, ES_READY, ES_TAKEN };
 static struct EsSlot { int state; } g_es_slots[ES_RING], *g_es_pending;
-static uint64_t g_es_last_hit;
+using es_slot = EsSlot;
+static uint64_t g_es_last_hit, g_es_misses;
 static uint32_t es_marker, *g_es_marker=&es_marker;
 #include "es.inc"
 enum { F4_FSR4_NVAR=1, HX_BYOF_PAIRS=1, HXK_BYOF_PAIRS=1 };
@@ -91,6 +96,8 @@ int main(){
         g_es_pending=&g_es_slots[1];
         __atomic_store_n(&g_es_last_hit, 17, __ATOMIC_RELEASE);
     }
+    assert(!es_live_idle() && g_es_pending);
+    (void)__atomic_exchange_n(&g_es_pending, nullptr, __ATOMIC_ACQ_REL);
     assert(es_live_idle() && !g_es_pending && !es_live_gpu_done());
     es_marker=17;assert(es_live_gpu_done());
     compile(nullptr);
@@ -143,6 +150,16 @@ int main(){
     ++now;--g_f4c.calls;tick();assert(freed==5);
     label=51;++g_f4c.calls;tick();assert(freed==5);
     label=52;tick();assert(freed==6 && marker==8);
+    // No upscaler calls, marker never reached. Time and four extra flips are both required.
+    g_f4.phase=F4P_DRAINING;g_f4.var=2;g_f4c.last_seq=9;g_f4.drain_label_target=0;
+    g_f4.drain_t0=now;g_f4.drain_calls=g_f4c.calls;g_flip_seq=60;tick();
+    assert(g_f4.drain_label_target==62);
+    label=66;now+=9999999999ull;tick();assert(freed==6);
+    ++now;label=65;tick();assert(freed==6);
+    label=66;g_label=nullptr;tick();assert(freed==6);
+    g_label=&label;tick();assert(freed==7 && marker==8);
+    uint64_t fg_target=62;
+    assert(!f4_later_label(fg_target,10000000000ull,0)); // FG retains its old gate
     g_f4.failed[1]=true;tick();assert(g_f4.phase==F4P_NONE);
     g_f4_flag=0;tick();g_f4_flag=2;tick();assert(g_f4.phase==F4P_BUILDING && !g_f4.failed[1]);
     assert(f4_selected_bytes(720,2160)==256); // E on disk does not inflate Full
@@ -158,7 +175,7 @@ int main(){
         g_f4=decltype(g_f4)();g_f4.phase=F4P_READY;g_f4.var=1;have=calls;K={1280,720,3840,2160};g_f4_flag=0;
         g_f4c.last_seq=20;marker=19;g_f4_inflight=0;freed=0;
         tick();assert(g_f4.phase==F4P_READY && g_f4_live_var==-1); // the handoff alone keeps it
-        g_ul_removing=true;g_f4_rdrain_t0=7;
+        g_f4_reset_pending=true;g_f4_rdrain_t0=7;
         if(calls){ // before the handoff: the chain still shows, the TAA behind it warms up
             g_f4_live_var=1;g_f4_flag=2;g_f4_last_skip=++g_f4c.calls;
             tick();assert(g_f4.phase==F4P_READY && g_f4_live_var==1);
@@ -168,7 +185,9 @@ int main(){
         now+=300000000;tick();assert(!freed); // its last block still runs on the GPU
         marker=20;tick();assert(freed==1 && g_f4.phase==F4P_NONE);
         g_f4_flag=2;have=true;tick();tick();assert(g_f4.phase==F4P_NONE); // nothing is built on the way out
-        g_ul_removing=false;tick();assert(g_f4.phase==F4P_BUILDING && !g_f4_rdrain_t0);
+        g_f4_reset_pending=false;tick();assert(g_f4.phase==F4P_BUILDING && !g_f4_rdrain_t0);
+        g_f4_reset_pending=true;tick();assert(g_f4.phase==F4P_NONE); // never submitted
+        g_f4_reset_pending=false;
     }
     have=true;
     constexpr uint64_t M=1ull<<20;
@@ -183,6 +202,12 @@ int main(){
     g_flip_seq+=29;f4q_reset_hold();assert(g_f4q_fg_hold==9);
     ++g_ul_resets_done;f4q_reset_hold();g_flip_seq+=29;f4q_reset_hold();assert(g_f4q_fg_hold==9);
     ++g_flip_seq;f4q_reset_hold();assert(g_f4q_fg_hold==8);
+    ++g_ul_resets_seen; f4q_reset_hold(); assert(g_f4q_fg_hold==9);
+    g_flip_seq+=30; f4q_reset_hold(); assert(g_f4q_fg_hold==8);
+    g_ul_req_open_mock=true; f4q_reset_hold(); assert(g_f4q_fg_hold==9);
+    now+=16000000000ull; g_flip_seq+=200; f4q_reset_hold(); assert(g_f4q_fg_hold==9);
+    g_ul_req_open_mock=false; f4q_reset_hold(); g_flip_seq+=29; f4q_reset_hold(); assert(g_f4q_fg_hold==9);
+    ++g_flip_seq; f4q_reset_hold(); assert(g_f4q_fg_hold==8);
     // A failed RG16F allocation must not keep the R16F menu in a failed state.
     g_f4.phase=F4P_NONE;g_f4.var=-1;g_f4_flag=0;
     g_f4.failed[2]=f4_wait[2].memory=true;
@@ -238,6 +263,10 @@ int main(){
     }
     // Reset-in-progress guard: F4P_NONE defers starting a new build while ul_reset_open() is true.
     g_f4.phase=F4P_NONE;g_f4.var=-1;hxk_requested_ls1=hxk_ls1=0;g_f4_flag=5;K.lw=1280;K.lh=720;K.ow=3840;K.oh=2160;
+    // Even while TAA warms (want >= 0), the drained pair cannot be rebuilt.
+    g_f4_reset_pending=true;g_f4_live_var=3;g_f4_last_skip=++g_f4c.calls;
+    assert(f4_taa_warming());tick();assert(g_f4.phase==F4P_NONE);
+    g_f4_reset_pending=false;g_f4_live_var=-1;g_f4c.calls+=9;
     g_ul_req_open_mock=true;tick();assert(g_f4.phase==F4P_NONE);
     g_ul_req_open_mock=false;tick();assert(g_f4.phase==F4P_BUILDING);
     auto switch_inputs=[] {

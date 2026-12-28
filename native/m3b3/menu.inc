@@ -57,6 +57,7 @@ static volatile int g_menu_sel = 0;
 static volatile uint32_t g_menu_change = 1; /* bumped on every visible change (the menu is drawn again) */
 static volatile uint32_t g_menu_values = 0; /* bumped on every value change (the worker writes the switches) */
 static uint32_t g_menu_values_applied = 0;
+static bool g_menu_admitting; /* through switch writes and this poll's reset admission */
 #if G6_FSR4_F4
 /* F4k (fsr4/fsr4_f4k.inc): the action rows' presses, and each row's last result as its help ("Last: ...") */
 static volatile uint32_t g_f4k_req = 0, g_f4k_req_fg = 0, g_f4k_last_seq = 0;
@@ -645,7 +646,7 @@ static bool menu_k_sizes()
     if (changed)
     {
         if (ab_compare_on(g_ab)) g_ab_pick = true;
-        if (g_menu_values == g_menu_values_applied) g_menu_values++;
+        if (g_menu_values == __atomic_load_n(&g_menu_values_applied, __ATOMIC_ACQUIRE)) g_menu_values++;
     }
     return true;
 }
@@ -713,7 +714,8 @@ static int menu_compare_blocked(void)
     if (g_ival[IT_UPSCALER] == UPS_OFF && !on)
         return AB_NO_NATIVE;
     return MENU_UPS_LIVE(g_ival[IT_UPSCALER]) && on && menu_ul_ready() && !g_ups_press_t &&
-                   g_menu_values == g_menu_values_applied && ul_menu_state() == 0 && !ul_reset_open() &&
+                   !__atomic_load_n(&g_menu_admitting, __ATOMIC_ACQUIRE) &&
+                   g_menu_values == __atomic_load_n(&g_menu_values_applied, __ATOMIC_ACQUIRE) && ul_menu_state() == 0 && !ul_reset_open() &&
                    *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 &&
                    *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0 && !f4k_busy()
                ? AB_NO_NONE
@@ -746,9 +748,9 @@ static void menu_compare_poll(void)
 }
 /* ... and with a changed Upscaler, Render or Output, in the poll that writes its switches: the game goes from native to
  * the new pick, not back to the old one first */
-static void menu_compare_picked(void)
+static void menu_compare_picked(bool picked)
 {
-    if (!__atomic_exchange_n(&g_ab_pick, false, __ATOMIC_ACQ_REL) || !ab_compare_on(g_ab))
+    if (!picked || !ab_compare_on(g_ab))
         return;
     mpad_lock();
     ab_compare_end(g_ab);
@@ -1547,21 +1549,16 @@ static int menu_render_top(void)
 }
 /* the render and output picks -> the switches (upscale_live.inc applies them only with GAME TAA; kept while OFF, so
  * GAME TAA again brings them back) */
-static void menu_render_write(void)
+static void menu_render_write(int g_render_size, int g_out_pick, bool fixed_k, bool output_live)
 {
     const int launch_top = menu_render_launch_top();
-#if G6_HELIXSR_K_BYOF
-    const bool fixed_k = menu_k_shown >= 0;
-#else
-    const bool fixed_k = false;
-#endif
     if (launch_top >= 0 || (fixed_k && g_render_size == 2))
     {
         // K needs the explicit 1080P switch for startup pool sizing, even at a 1080P launch.
         flag_set("render-1080", g_render_size == 1 && (launch_top == 0 || fixed_k));
         flag_set("render-720", g_render_size == 2);
     }
-    if (menu_out_live())
+    if (output_live)
         flag_set("output-4k", g_out_pick == OUT_4K);
 }
 
@@ -1777,8 +1774,52 @@ static void mk_log(const char *why)
 static int g_f4fg_prev = -1; /* seeded by menu_boot_sync() so boot never triggers OFF->ON auto-promotion */
 #endif
 /* the worker: the switches from the rows' values (a row showing OTHER / MIXED leaves its switches alone) */
-static void menu_write_switches(void)
+struct menu_selection
 {
+    int values[IT_COUNT], render, output;
+    int xml[MX_MAX], preset;
+    bool graphics, compare, fixed_k, output_live;
+    uint32_t generation;
+    struct vp_write { char name[VP_SLOT_MAX + 8]; bool on; } vp[MD_VP_MAX * 2 + 1];
+    int count;
+};
+static menu_selection g_menu_snapshot; /* only the worker takes and writes a snapshot */
+
+#if G6_FSR4_F4
+static uint32_t g_output_generation, g_output_written;
+static void menu_output_failed()
+{
+    mpad_lock();
+    if (g_output_generation == g_output_written)
+    {
+        g_out_pick = OUT_1440;
+        g_menu_change++;
+        __atomic_store_n(&g_f4q_step_fail, true, __ATOMIC_RELEASE);
+    }
+    mpad_unlock();
+}
+#endif
+
+static bool menu_snapshot(bool force)
+{
+    mpad_lock();
+    menu_selection &pick = g_menu_snapshot;
+    if (!force && (g_menu_values == __atomic_load_n(&g_menu_values_applied, __ATOMIC_ACQUIRE)
+#if G6_FSR4_F4
+                   || menu_ups_waits()
+#endif
+                  ))
+    {
+        mpad_unlock();
+        return false;
+    }
+    pick.generation = g_menu_values;
+    __atomic_store_n(&g_menu_admitting, true, __ATOMIC_RELEASE);
+#if G6_FSR4_F4
+    g_ups_press_t = 0;
+    pick.compare = __atomic_exchange_n(&g_ab_pick, false, __ATOMIC_ACQ_REL);
+    g_output_written = g_output_generation;
+#endif
 #if G6_FSR4_F4
     {
         /* When Frame gen is toggled OFF -> ON live, auto-promote UNLOCK 60HZ / OFF (30) out of gens0 so generated
@@ -1796,7 +1837,40 @@ static void menu_write_switches(void)
         }
         g_f4fg_prev = cur_fg;
     }
+    g_ival[IT_F4FG] = md_f4fg_layout(g_ival[IT_F4FG], g_ival[IT_GEN] == GEN_FSR3, g_ival[IT_FGMULT],
+                                     g_ival[IT_MODE] == MODE_40_120);
+#else
+    g_ival[IT_RES] = 0;
 #endif
+    g_mk_mixed = false;
+    for (int i = 0; i < IT_COUNT; ++i) pick.values[i] = g_ival[i];
+    for (int i = 0; i < g_mx_n; ++i) pick.xml[i] = g_mx_on[i];
+    pick.graphics = g_gg.on;
+    pick.preset = g_gg.preset;
+    pick.render = g_render_size;
+    pick.output = g_out_pick;
+#if G6_FSR4_F4
+    if (__atomic_load_n(&g_f4q_step_fail, __ATOMIC_ACQUIRE)) pick.output = OUT_1440;
+#endif
+    pick.output_live = menu_out_live();
+#if G6_HELIXSR_K_BYOF
+    pick.fixed_k = menu_k_shown >= 0;
+#endif
+    pick.count = 0;
+    md_vp_switches(g_vp, [](const char *name, bool on, void *ptr) {
+        auto &p = *static_cast<menu_selection *>(ptr);
+        if (p.count >= (int)(sizeof(p.vp) / sizeof(p.vp[0]))) return;
+        auto &entry = p.vp[p.count++];
+        snprintf(entry.name, sizeof(entry.name), "%s", name);
+        entry.on = on;
+    }, &pick);
+    mpad_unlock();
+    return true;
+}
+
+static void menu_write_switches(const menu_selection &pick)
+{
+    const int *const g_ival = pick.values;
     const int mode = g_ival[IT_MODE];
     if (mode != MODE_OTHER)
     {
@@ -1852,7 +1926,6 @@ static void menu_write_switches(void)
         const int mk = mk_valid(g_ival[IT_MENUKEY]); /* the Menu button: one switch at a time (a mix is cleared) */
         for (int k = 1; k < MK_COUNT; k++)
             flag_set(MK_SWITCHES[k], mk == k);
-        g_mk_mixed = false;
     }
     for (int i = 1; i < FAN_NVALS; i++) /* F5f: one at a time; the payload / launcher reads them every 2 s */
     {
@@ -1878,16 +1951,19 @@ static void menu_write_switches(void)
     flag_set("patch-gfxtab", g_ival[IT_GFXTAB] == 1);
     /* F4z2 part B: Game graphics and its Graphics preset (native/one/seriess.inc ss_wanted: -low wins; next launch).
      * -off and -pro are the player's by hand: never written here */
-    flag_set("patch-gamegfx", g_gg.on);
-    if (g_gg.preset == 1 && !flag_on("patch-seriesx")) /* F4z3 (4.3): picking SERIES X gives the fuse a new start */
+    flag_set("patch-gamegfx", pick.graphics);
+    if (pick.preset == 1 && !flag_on("patch-seriesx")) /* F4z3 (4.3): picking SERIES X gives the fuse a new start */
     {
         flag_set("gfx-up-tripped.txt", false);
         flag_set("gfx-up-armed.txt", false);
-        g_gg.up_ok = flag_on("gfx-kbase.txt");
+        const bool ok = flag_on("gfx-kbase.txt");
+        mpad_lock();
+        if (pick.generation == g_menu_values) g_gg.up_ok = ok;
+        mpad_unlock();
     }
-    flag_set("patch-seriesx", g_gg.preset == 1); /* one file at a time */
-    flag_set("patch-seriess", g_gg.preset == 2);
-    flag_set("patch-seriess-low", g_gg.preset == 3);
+    flag_set("patch-seriesx", pick.preset == 1); /* one file at a time */
+    flag_set("patch-seriess", pick.preset == 2);
+    flag_set("patch-seriess-low", pick.preset == 3);
     for (int k = 1; k < MD_FOV_NVALS; k++) /* one at a time (native/one/patches.inc gp_is_fov) */
     {
         char n[24];
@@ -1899,25 +1975,8 @@ static void menu_write_switches(void)
         /* the VI-Patch page: vp-<slot> per pick (a new entry's xml-<id>), an old xml-<id> pick moved to its slot, and
          * vp-untested (menu_draw.h md_vp_switches; never vp-trying or vp-ids.txt: the payload's). Taken under the pad
          * hook's lock (it changes the picks), written after it (flag_set may reach /data) */
-        struct vp_w
-        {
-            char name[VP_SLOT_MAX + 8];
-            bool on;
-        };
-        static vp_w w[MD_VP_MAX * 2 + 1];
-        static int nw;
-        nw = 0;
-        mpad_lock();
-        md_vp_switches(
-            g_vp,
-            [](const char *name, bool on, void *) {
-                if (nw < (int)(sizeof(w) / sizeof(w[0])))
-                    snprintf(w[nw].name, sizeof(w[nw].name), "%s", name), w[nw].on = on, nw++;
-            },
-            nullptr);
-        mpad_unlock();
-        for (int i = 0; i < nw; i++)
-            flag_set(w[i].name, w[i].on);
+        for (int i = 0; i < pick.count; ++i)
+            flag_set(pick.vp[i].name, pick.vp[i].on);
     }
     /* the launch render resolution (QUALITY: the game's own 1440p): written into the game at the next launch */
 #if G6_FSR4_F4
@@ -1935,8 +1994,6 @@ static void menu_write_switches(void)
      * that row always was. FSR3 only (the Multiplier row is greyed at X2 on MOTION). F6g (the row reads OFF / ON
      * now, so nothing else takes the layout down): X2 asks for the x2 layout, unless Mode 40->120 (x3); DYNAMIC leaves
      * it - md_f4fg_layout (menu_draw.h, host-tested) */
-    g_ival[IT_F4FG] = md_f4fg_layout(g_ival[IT_F4FG], g_ival[IT_GEN] == GEN_FSR3, g_ival[IT_FGMULT],
-                                     g_ival[IT_MODE] == MODE_40_120);
 #if G6_HELIXSR_BYOF_ONLY
     __atomic_store_n(&hx_fg_requested, g_ival[IT_F4FG] >= 1, __ATOMIC_RELEASE);
 #endif
@@ -1945,7 +2002,6 @@ static void menu_write_switches(void)
     flag_set("f4-x4", g_ival[IT_F4FG] == 3); /* F5d: the x4 layout (ON X4 clears f4-x3, ON X3 clears f4-x4) */
 #else
     /* no Launch resolution row any more: the game launches at its own size, RENDER RESOLUTION picks the render live */
-    g_ival[IT_RES] = 0;
     flag_set("profile-balanced", false);
     flag_set("profile-fast", false);
     flag_set("profile-perf", false);
@@ -1975,7 +2031,7 @@ static void menu_write_switches(void)
         flag_set("fsr4-skip-taa", false);
 #endif
     }
-    menu_render_write(); /* live: upscale_live.inc asks for the game's reset */
+    menu_render_write(pick.render, pick.output, pick.fixed_k, pick.output_live); /* live: upscale_live.inc asks for the game's reset */
 #if G6_HELIXSR_K_BYOF
     flag_set("hxk-finish-lanczos", g_ival[IT_HXK_FINISH] == 1); /* live: hxk_finish_poll (fsr4/helixsr_k_f4.inc) */
     flag_set("hxk-finish-catmull", g_ival[IT_HXK_FINISH] == 2);
@@ -1996,7 +2052,7 @@ static void menu_write_switches(void)
         {
             char name[24];
             snprintf(name, sizeof(name), "xml-%s", g_mx[k].id);
-            flag_set(name, g_mx_on[k] != 0);
+            flag_set(name, pick.xml[k] != 0);
         }
 }
 
@@ -2462,6 +2518,11 @@ static void menu_input(uint32_t b, uint64_t now)
 #endif
     }
 #if G6_FSR4_F4
+    if (id == IT_OUTPUT || g_ival[IT_UPSCALER] != ups_was || g_out_pick != out_was)
+    {
+        ++g_output_generation;
+        __atomic_store_n(&g_f4q_step_fail, false, __ATOMIC_RELEASE);
+    }
     if (ab_compare_on(g_ab) && (id == IT_UPSCALER || id == IT_RENDER || id == IT_OUTPUT ||
                                 g_ival[IT_UPSCALER] != ups_was || g_render_size != render_was || g_out_pick != out_was))
         g_ab_pick = true; /* before g_menu_values (menu_compare_picked); a preset can change them too */
@@ -3213,6 +3274,11 @@ static void *menu_thread(void *arg)
 static uint32_t g_menu_last_layers = 0;
 /* the present thread (show()): the frame into our display buffer - with the menu and / or the stats overlay
  * blended in */
+#if G6_FSR4_F4
+static bool g_shot_clean;
+static bool f4v_wants_copy(void);
+#endif
+
 static void menu_frame_copy(void *dst, const void *src, size_t bytes, bool gpu_src)
 {
     if (bytes != MENU_FRAME_BYTES)
@@ -3237,7 +3303,12 @@ static void menu_frame_copy(void *dst, const void *src, size_t bytes, bool gpu_s
             layers |= 1u;
         }
     }
-    const bool stats_on = menu_stats_on();
+#if G6_FSR4_F4
+    const bool clean = __atomic_load_n(&g_shot_clean, __ATOMIC_ACQUIRE) && f4v_wants_copy();
+#else
+    const bool clean = false;
+#endif
+    const bool stats_on = menu_stats_on() && !clean;
     if (stats_on)
     {
         const int f = pic_claim(g_spic);
@@ -3250,7 +3321,7 @@ static void menu_frame_copy(void *dst, const void *src, size_t bytes, bool gpu_s
             layers |= 2u;
         }
     }
-    if (menu_note_on()) /* the banner: top right (the stats overlay keeps the top left) */
+    if (menu_note_on() && !clean) /* the banner: top right (the stats overlay keeps the top left) */
     {
         const int f = pic_claim(g_bpic);
         banner_claimed = true;
@@ -3359,6 +3430,7 @@ static void menu_boot_sync(void)
     mgg_start(); /* F4z2 part B: this launch's switches, before the menu writes any, and the own choices' file */
     menu_read_switches();
 #if G6_FSR4_F4
+    g_menu_snapshot.values[IT_GEN] = g_ival[IT_GEN];
     g_f4fg_prev = g_ival[IT_F4FG]; /* seed so boot never fires live OFF->ON auto-promotion */
 #endif
     mk_log("at launch");
@@ -3379,7 +3451,9 @@ static void menu_boot_sync(void)
     if (flag_on("preset-auto"))
     {
         mp_apply(0);
-        menu_write_switches();
+        menu_snapshot(true);
+        menu_write_switches(g_menu_snapshot);
+        __atomic_store_n(&g_menu_values_applied, g_menu_snapshot.generation, __ATOMIC_RELEASE);
         flag_set("preset-auto", false);
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: a new install - the AUTO preset applied (mode %d, generator %d)\n",
              g_ival[IT_MODE], g_ival[IT_GEN]);
@@ -3467,7 +3541,7 @@ static void menu_poll(void)
         if (open)
         {
             mpad_lock();
-            const bool reread = g_menu_values == g_menu_values_applied;
+            const bool reread = g_menu_values == __atomic_load_n(&g_menu_values_applied, __ATOMIC_ACQUIRE);
             if (reread)
             {
                 menu_read_values();
@@ -3553,24 +3627,16 @@ static void menu_poll(void)
         menu_refresh();
         mpad_unlock();
     }
-    const uint32_t v = g_menu_values;
-    if (v == g_menu_values_applied)
-        return;
+    if (!menu_snapshot(false)) return;
+    const menu_selection &pick = g_menu_snapshot;
+    menu_write_switches(pick);
 #if G6_FSR4_F4
-    uint64_t press = g_ups_press_t;
-    if (menu_ups_waits())
-        return; /* the Upscaler row is still being pressed: every pick goes together once it settles */
-    /* a press since keeps its own wait (its value may go now, as before v1.4.3b) */
-    (void)__atomic_compare_exchange_n(&g_ups_press_t, &press, (uint64_t)0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    menu_compare_picked(pick.compare);
 #endif
-    g_menu_values_applied = v;
-    menu_write_switches();
-#if G6_FSR4_F4
-    menu_compare_picked(); /* before this poll's ul_poll */
-#endif
+    __atomic_store_n(&g_menu_values_applied, pick.generation, __ATOMIC_RELEASE);
     mk_log("picked in the menu, at once");
     fov_live(); /* V1: the Field of view, at once while the view code is in */
-    const int pr = g_ival[IT_PRESET];
+    const int pr = pick.values[IT_PRESET];
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
          "menu: switches written (preset %s | mode %d generator %d sharpness %d color %d | hud %d uimask %d scenes %d "
          "guard %d flow %d lsfghdr %d antilag %d | overlay %d noblur %d skipintro %d weather %d wstory %d fov %d resolution %d "
@@ -3578,10 +3644,10 @@ static void menu_poll(void)
          "upscaler %d "
          "output %d render %d | your XML patches on %d of %d | VI-Patch picks %d, changes %d | game graphics %d preset "
          "%d)\n",
-         pr >= 0 && pr < g_mp_n ? g_mp[pr].name : "CUSTOM / STOCK", g_ival[IT_MODE], g_ival[IT_GEN], g_ival[IT_RCAS],
-         g_ival[IT_COLOR], g_ival[IT_HUD], g_ival[IT_UIMASK], g_ival[IT_SCENE], g_ival[IT_GUARD], g_ival[IT_FLOW],
-         g_ival[IT_LSFGHDR], g_ival[IT_ANTILAG], g_ival[IT_OVERLAY], g_ival[IT_BLUR], g_ival[IT_SKIPINTRO], g_ival[IT_WEATHER],
-         g_ival[IT_WSTORY], g_ival[IT_FOV], g_ival[IT_RES], g_ival[IT_GFXTAB],
-         g_ival[IT_UPSCALER], g_out_pick, g_render_size, mx_count_on(), g_mx_n, md_vp_picked(g_vp), md_vp_changes(g_vp),
+         pr >= 0 && pr < g_mp_n ? g_mp[pr].name : "CUSTOM / STOCK", pick.values[IT_MODE], pick.values[IT_GEN], pick.values[IT_RCAS],
+         pick.values[IT_COLOR], pick.values[IT_HUD], pick.values[IT_UIMASK], pick.values[IT_SCENE], pick.values[IT_GUARD], pick.values[IT_FLOW],
+         pick.values[IT_LSFGHDR], pick.values[IT_ANTILAG], pick.values[IT_OVERLAY], pick.values[IT_BLUR], pick.values[IT_SKIPINTRO], pick.values[IT_WEATHER],
+         pick.values[IT_WSTORY], pick.values[IT_FOV], pick.values[IT_RES], pick.values[IT_GFXTAB],
+         pick.values[IT_UPSCALER], pick.output, pick.render, mx_count_on(), g_mx_n, md_vp_picked(g_vp), md_vp_changes(g_vp),
          g_gg.on ? 1 : 0, g_gg.preset);
 }

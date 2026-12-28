@@ -842,8 +842,20 @@ static void tr_run(const tr_cmd &c, const uint64_t ped[2], uint64_t t0)
  * (or'ing "none" into its handle word, as the game's own code does at 0x537a395), calls the game's vehicle cheat
  * function, and says DONE. The function's bytes were checked by the payload (spawn_ok). More than 2 s after the
  * hand-over it is not called: the key is taken back (the tick then releases the model). */
+static bool tr_reset_busy(void)
+{
+#if G6_MVVIEW
+    return ul_reset_open() || *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING ||
+           *(volatile uint8_t *)(uintptr_t)UL_IN_RESET;
+#else
+    return false;
+#endif
+}
+
 static void tr_spawn_caller(void)
 {
+    if (tr_reset_busy())
+        return;
     uint64_t k = __atomic_load_n(&g_tr_spawn_go, __ATOMIC_ACQUIRE);
     if (k <= TR_SPAWN_DONE)
         return;
@@ -1104,6 +1116,8 @@ static void tr_holds_tick(const uint64_t ped[2])
 
 static void tr_tick_body(uint64_t t0)
 {
+    if (tr_reset_busy())
+        return;
     /* (3) the story guard: the object the worker checked, its words read again now */
     const uint64_t obj = *(volatile uint64_t *)(uintptr_t)(GAME_BASE + TR_VA_MODE_PTR);
     if (!obj || obj != g_tr_obj_ok || g_tr_latched)
@@ -1978,6 +1992,62 @@ static bool tr_season_cycle(uint32_t *cyc)
     return true;
 }
 
+/* The external level temporarily owns the same row as the pad. */
+static void tr_freeze_level(bool step1)
+{
+    static bool held;
+    const bool want = sw_on("/data/ps5-fg-tr-freeze");
+    mpad_lock();
+    if ((want && step1 && !g_tr_freeze_want) || (!want && held))
+    {
+        g_tr_freeze_want = want;
+        g_menu_change++;
+    }
+    mpad_unlock();
+    if (want != held)
+        flog(TR_LOG, "freeze: %s by /data/ps5-fg-tr-freeze\n", want ? "held" : "released");
+    held = want;
+}
+
+/* One edge. Only the worker produces queue entries. Check room immediately before take(). */
+static void tr_spawn_edge(uint64_t now, bool ready)
+{
+    static uint64_t seen;
+    const char *path = "/data/ps5-fg-tr-spawn";
+    struct stat st;
+    if (stat(path, &st) != 0)
+    {
+        seen = 0;
+        return;
+    }
+    if (!seen)
+        seen = now;
+    if (TSC_NS(seen, now) >= 30000000000ull)
+    {
+        if (unlink(path) == 0)
+        {
+            seen = 0;
+            flog(TR_LOG, "spawn: %s dropped after 30 s (state %s)\n", path, TR_STATE_NAMES[g_tr_ps.state]);
+        }
+        return;
+    }
+    if (!ready || !g_tr_story || tr_reset_busy() || g_tr_spawn_st != TR_SP_IDLE ||
+        !tr_bound(TR_NEED_SPAWN) || !g_tr_shared.spawn_ok ||
+        g_tr_qw - __atomic_load_n(&g_tr_qr, __ATOMIC_ACQUIRE) >= 16u)
+        return;
+    char buf[64];
+    const bool have_pick = menu_read_file(TR_VEHICLE_FILE, buf, sizeof buf) >= 0;
+    if (tr_reset_busy() || unlink(path) != 0)
+        return;
+    seen = 0;
+    mpad_lock();
+    const int pick = have_pick ? tr_veh_parse(buf) : g_tr_veh_pick;
+    g_tr_veh_pick = pick;
+    __atomic_add_fetch(&g_tr_req_spawn, 1u, __ATOMIC_RELEASE);
+    mpad_unlock();
+    flog(TR_LOG, "spawn: %s by %s\n", TR_VEHS[pick].name, path);
+}
+
 static void tr_poll(void)
 {
     const uint64_t now = tsc();
@@ -2138,6 +2208,7 @@ static void tr_poll(void)
             flog(TR_LOG, "clock %02d:%02d -> %02d:%02d (direct)\n", h, m, nh, m);
         }
     }
+    tr_freeze_level(step1);
     /* Freeze time: ON stores 1 in the pause byte, OFF puts back what was there */
     const int fw = g_tr_freeze_want;
     if (fw != g_tr_freeze_applied)
@@ -2203,8 +2274,12 @@ static void tr_poll(void)
         take(g_tr_req_repair, repair_seen, tr_cmd{TR_OP_REPAIR, 0, 0, 0, 0, 0, 0}, "repair");
         take(g_tr_req_flip, flip_seen, tr_cmd{TR_OP_FLIP, 0, 0, 0, 0, 0, 0}, "flip");
         static uint32_t spawn_seen = 0;
+        tr_spawn_edge(now, ready);
+        mpad_lock();
         const int vp = g_tr_veh_pick >= 0 && g_tr_veh_pick < TR_NVEH ? g_tr_veh_pick : 0;
-        take(g_tr_req_spawn, spawn_seen, tr_cmd{TR_OP_SPAWN, vp, 0, 0, 0, 0, 0}, "spawn");
+        const uint32_t spawn = __atomic_load_n(&g_tr_req_spawn, __ATOMIC_ACQUIRE);
+        mpad_unlock();
+        take(spawn, spawn_seen, tr_cmd{TR_OP_SPAWN, vp, 0, 0, 0, 0, 0}, "spawn");
         static uint32_t wset_seen = 0;
         const int ws = g_tr_wset_pick >= 0 && g_tr_wset_pick < TR_NWSET ? g_tr_wset_pick : 0;
         take(g_tr_req_wset, wset_seen, tr_cmd{TR_OP_WSET, ws, 0, 0, 0, 0, 0}, "weapon set");

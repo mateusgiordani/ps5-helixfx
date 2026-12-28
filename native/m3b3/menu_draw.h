@@ -1033,14 +1033,14 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             it.help = MD_OUT_HELP[o][s.out_now >= 0 && s.out_now != o];
             if (s.f5_x3 && s.out_off_help != MD_OUT_PSSR_HELP) /* F5 / F5d: x3 / x4 run with Output 1440P only */
                 it.greyed = true, it.help = MD_OUT_X34_HELP;
+            else if (s.out_step_fail)
+                it.greyed = s.out_off, it.help = MD_OUT_YIELD_HELP[4];
             else if (s.out_off)
                 it.greyed = true, it.help = s.out_off_help ? s.out_off_help : MD_OUT_OFF_HELP;
             else if (o == OUT_4K && (s.out_gate == 2 || s.out_yield == 4)) /* F4q: waits for the kernel */
                 it.help = MD_OUT_YIELD_HELP[2];
             else if (o == OUT_4K && s.out_gate == 1) /* F4q: the staged route's render step */
                 it.help = MD_OUT_YIELD_HELP[3];
-            else if (o == OUT_1440 && s.out_step_fail)
-                it.help = MD_OUT_YIELD_HELP[4];
             else if (s.out_yield == 1 && o == OUT_1440) /* F4n: MOTION runs and would give way */
                 it.help = MD_OUT_YIELD_HELP[0];
             else if ((s.out_yield == 1 || s.out_yield == 2) && o == OUT_4K)

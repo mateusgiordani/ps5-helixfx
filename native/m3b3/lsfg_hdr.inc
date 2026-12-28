@@ -175,6 +175,19 @@ static bool lh_post_views(const VkImageView view[3], void *const mapped[3])
 }
 #endif
 
+/* Drop driver keys while the backend and post images still own their views. */
+static void lh_forget(void)
+{
+    lh_install(0, 0);
+    g_lh_state = 0;
+    g_lh_fmt = 0;
+#if G6_FSR3
+    g_lh_post_ok = false;
+#endif
+    memset(g_lh_view, 0, sizeof g_lh_view);
+    memset(g_lh_addr, 0, sizeof g_lh_addr);
+}
+
 /* worker_frame, before it takes this frame's ring image and records the block (a history Reset is only safe there):
  * the views' descriptors for this block. False when its generated frames must not be shown (10-bit buffers and no
  * 10-bit path for them). */

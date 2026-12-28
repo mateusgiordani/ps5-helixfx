@@ -10,14 +10,14 @@ template<unsigned Max>
 struct ps5vk_inline_barriers {
     VkCommandBuffer owner;
     uint64_t sequence;
-    unsigned prefix, count, barriers;
-    bool automatic, keep[Max];
+    unsigned scanOffset, count, barriers;
+    bool pending, automatic, keep[Max];
 
     void begin(VkCommandBuffer cmd, uint64_t seq, unsigned before) {
         owner = cmd;
         sequence = seq;
-        prefix = before;
-        automatic = true;
+        scanOffset = before;
+        pending = automatic = true;
         count = barriers = 0;
     }
     void ps5vk_ps5_set_dispatch_barrier(VkCommandBuffer cmd, int enable) {
@@ -34,25 +34,28 @@ struct ps5vk_inline_barriers {
         if (automatic) ps5vk_ps5_emit_compute_barrier(cmd);
     }
 
-    // Validate the entire requested span before moving any words. Unknown
-    // packets leave all automatic barriers and timestamp positions intact.
+    // Validate every dispatch even when batching is disabled. Zero refuses
+    // export without moving packets or changing timestamp positions.
     unsigned compact(uint32_t *buf, unsigned n, uint64_t seq, uint32_t *marks, unsigned markCount) {
-        if (sequence != seq || !count || barriers == count || !keep[count-1] ||
-            n < 9+16 || prefix > n-9-16 || buf[0] != 0xc0079300u) return n;
+        if (sequence != seq || !count || count > Max || !keep[count-1] ||
+            n < 9+16 || scanOffset > n-9-16 || buf[0] != 0xc0079300u) return 0;
         unsigned ends[Max];
-        unsigned at = 9+prefix;
+        unsigned at = 9+scanOffset;
         for (unsigned i=0; i<count; ++i) {
             const unsigned end = n-16;
             while (at < end && (buf[at] & 0xc000ffffu) == 0xc0007600u) {
                 unsigned size = 2+((buf[at] >> 16) & 0x3fff);
-                if (size > end-at) return n;
+                if (size > end-at) return 0;
                 at += size;
             }
             if (end-at < 24 || buf[at] != 0xc0031500u || buf[at+5] != 0xc0004600u ||
-                buf[at+6] != 0x407u || !f4_is_barrier(buf+at+7)) return n;
+                buf[at+6] != 0x407u || !f4_is_barrier(buf+at+7)) return 0;
             at += 24;
             ends[i] = at;
         }
+        // No compaction prefix in nobatch mode, even after a post pass.
+        const unsigned prefix = barriers == count ? 0u : scanOffset;
+        if (barriers == count) return n;
         unsigned src = 9+prefix, dst = src;
         for (unsigned i=0; i<count; ++i) {
             const unsigned length = ends[i]-src-(keep[i] ? 0 : 19);

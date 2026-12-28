@@ -2489,6 +2489,7 @@ static void mvfg_uimask_check(VkCommandBuffer cmd, uint64_t seq, VkDescriptorSet
 #define ES_GOT_WRITE (GAME_BASE + 0xa3eb368ull)
 #define ES_RING 8
 #define ES_MAX_WORDS 4096u
+static_assert(ES_MAX_WORDS - 2u <= 0x3ffeu, "snapshot reservation must fit a PM4 NOP");
 enum
 {
     ES_NONE = 0,
@@ -2521,6 +2522,20 @@ static volatile uint32_t *g_es_marker = nullptr;
 
 static volatile bool g_es_live_block = false; /* v1.3.1: blocks ES admission during live FG OFF teardown */
 static int g_es_inflight;
+/* Render-thread tag and length survive slot retirement. A delayed matching
+ * write must still fill the reserved prefix even after the backend is gone. */
+static uint64_t g_es_size_seq, g_es_pending_size_seq;
+static uint32_t g_es_reserved_words;
+static bool g_es_idle_seen; /* worker only */
+static bool es_discard_pending(es_slot *s)
+{
+    if (!__atomic_compare_exchange_n(&g_es_pending, &s, nullptr, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return false;
+    int taken = ES_TAKEN;
+    (void)__atomic_compare_exchange_n(&s->state, &taken, ES_NONE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
+    return true;
+}
 struct es_guard
 {
     es_guard() { __atomic_add_fetch(&g_es_inflight, 1, __ATOMIC_SEQ_CST); }
@@ -2529,6 +2544,7 @@ struct es_guard
 };
 static void es_live_stop(void)
 {
+    g_es_idle_seen = false;
     __atomic_store_n(&g_es_live_block, true, __ATOMIC_SEQ_CST);
     for (int i = 0; i < ES_RING; i++)
     {
@@ -2539,9 +2555,24 @@ static void es_live_stop(void)
 }
 static bool es_live_idle()
 {
-    if (__atomic_load_n(&g_es_inflight, __ATOMIC_SEQ_CST)) return false;
-    __atomic_store_n(&g_es_pending, nullptr, __ATOMIC_RELEASE);
-    return true;
+    if (__atomic_load_n(&g_es_inflight, __ATOMIC_SEQ_CST))
+    {
+        g_es_idle_seen = false;
+        return false;
+    }
+    es_slot *s = __atomic_load_n(&g_es_pending, __ATOMIC_ACQUIRE);
+    if (s)
+    {
+        if (!__atomic_load_n(&g_es_live_block, __ATOMIC_SEQ_CST)) return false;
+        if (!g_es_idle_seen)
+        {
+            g_es_idle_seen = true;
+            return false;
+        }
+        if (!es_discard_pending(s)) return false;
+    }
+    /* A writer may have claimed the span after the first inflight sample. */
+    return !__atomic_load_n(&g_es_inflight, __ATOMIC_SEQ_CST);
 }
 static bool es_live_gpu_done(void)
 {
@@ -2560,11 +2591,22 @@ static void es_live_resume(void)
  * came (as mv_apply_hook does), and the library is called before anything of ours runs. */
 static uint64_t es_size_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
+    es_guard guard;
+    ++g_es_size_seq;
+    es_slot *old = __atomic_load_n(&g_es_pending, __ATOMIC_ACQUIRE);
+    if (old && g_es_pending_size_seq != g_es_size_seq)
+        (void)es_discard_pending(old);
+    g_es_reserved_words = 0;
     const uint64_t rc = ((es_fn6)g_es_orig_size)(a, b, c, d, e, f);
     uint32_t *const out = (uint32_t *)(uintptr_t)b;
-    es_guard guard;
+#if G6_FSR4_F4 && G6_FSR4_FG
+    if (g_es_on && f4fg_insert_blocked())
+    {
+        __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
+        return rc;
+    }
+#endif
     if (guard.blocked()) return rc;
-    __atomic_store_n(&g_es_pending, nullptr, __ATOMIC_RELEASE);
     if ((uint32_t)rc == 0 && out != nullptr && g_es_on)
     {
         const uint64_t fr = g_es_next_frame;
@@ -2573,28 +2615,44 @@ static uint64_t es_size_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
         if (fr != 0 && s.frame == fr &&
             __atomic_compare_exchange_n(&s.state, &ready, ES_TAKEN, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         {
+            g_es_pending_size_seq = g_es_size_seq;
+            g_es_reserved_words = s.words;
             *out += s.words;
             __atomic_store_n(&g_es_pending, &s, __ATOMIC_RELEASE);
         }
         else
-            g_es_misses++;
+            __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
     }
     return rc;
 }
 static uint64_t es_write_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     es_guard guard;
-    es_slot *const s = guard.blocked() ? nullptr : __atomic_exchange_n(&g_es_pending, nullptr, __ATOMIC_ACQ_REL);
+    if (!g_es_reserved_words || g_es_pending_size_seq != g_es_size_seq)
+        return ((es_fn6)g_es_orig_write)(a, b, c, d, e, f);
+    const uint32_t reserved = g_es_reserved_words;
+    g_es_reserved_words = 0;
+    es_slot *const s = __atomic_exchange_n(&g_es_pending, nullptr, __ATOMIC_ACQ_REL);
     es_span *const span = (es_span *)(uintptr_t)b;
-    if (s == nullptr || span == nullptr || span->ptr == nullptr || span->words <= s->words)
+    if (span == nullptr || span->ptr == nullptr)
         return ((es_fn6)g_es_orig_write)(a, b, c, d, e, f);
     /* our block first in the span, the library's words after it: the library writes its part, then ours is copied */
     uint32_t *const ours = span->ptr;
-    es_span rest = {span->ptr + s->words, span->words - s->words};
+    /* A malformed short span cannot hold the whole reservation. Never underflow rest. */
+    const uint32_t n = span->words < reserved ? span->words : reserved;
+    es_span rest = {span->ptr + n, span->words - n};
     const uint64_t rc = ((es_fn6)g_es_orig_write)(a, (uint64_t)(uintptr_t)&rest, c, d, e, f);
-    if ((uint32_t)rc == 0) /* else the wrapper does not move its write pointer: nothing of the span is run */
+    if (!s || guard.blocked() || span->words <= reserved)
     {
-        memcpy(ours, s->buf, (size_t)s->words * sizeof(uint32_t));
+        if (n)
+        {
+            memset(ours, 0, n * sizeof(*ours));
+            ours[0] = n >= 2 ? (0xC0001000u | ((n - 2u) << 16)) : 0x80000000u;
+        }
+    }
+    else if ((uint32_t)rc == 0) /* else the wrapper does not move its write pointer: nothing of the span is run */
+    {
+        memcpy(ours, s->buf, (size_t)reserved * sizeof(uint32_t));
         g_es_hits++;
         __atomic_store_n(&g_es_last_hit, s->frame, __ATOMIC_RELEASE);
     }
@@ -2619,6 +2677,13 @@ static volatile uint64_t g_es_fb_noroom = 0, g_es_fb_unread = 0;
 static void es_fallback_insert(void)
 {
     es_guard guard;
+#if G6_FSR4_F4 && G6_FSR4_FG
+    if (g_es_fb && g_es_on && f4fg_insert_blocked())
+    {
+        __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
+        return;
+    }
+#endif
     if (guard.blocked() || !g_es_fb || !g_es_on)
         return;
     const uint64_t fr = g_es_next_frame;
@@ -2627,13 +2692,13 @@ static void es_fallback_insert(void)
     if (fr == 0 || s.frame != fr ||
         !__atomic_compare_exchange_n(&s.state, &ready, ES_TAKEN, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
     {
-        g_es_misses++;
+        __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
         return;
     }
     const uint64_t fs = dcbp_fs();
     if (!dcbp_readable(fs - 0x28, 8))
     {
-        g_es_misses++;
+        __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
         g_es_fb_unread++;
         return;
     }
@@ -2641,7 +2706,7 @@ static void es_fallback_insert(void)
     const uint64_t cb = ctx + 0x12610ull;
     if (!dcbp_readable(cb, 0x38) || !dcbp_readable(ctx + 0x12124ull, 1))
     {
-        g_es_misses++;
+        __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
         return;
     }
     volatile uint64_t *const up = (volatile uint64_t *)(uintptr_t)(cb + 0x10);
@@ -2659,9 +2724,13 @@ static void es_fallback_insert(void)
             room = (*down > *up && ((*down - *up) >> 2) > held) ? ((*down - *up) >> 2) - held : 0;
         }
     }
-    if (room < need || !dcbp_readable(*up, need * 4u))
+    void *start = nullptr, *end = nullptr;
+    uint32_t prot = 0;
+    if (room < need || !dcbp_readable(*up, need * 4u) ||
+        sceKernelQueryMemoryProtection((void *)(uintptr_t)*up, &start, &end, &prot) != 0 ||
+        !(prot & 2u) || *up < (uintptr_t)start || *up + need * 4ull > (uintptr_t)end)
     {
-        g_es_misses++;
+        __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
         g_es_fb_noroom++;
         return;
     }

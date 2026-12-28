@@ -25,18 +25,19 @@ static std::vector<uint8_t> make_valid_bundle()
     const uint32_t wdata[4] = {1, 2, 3, 4};
     memcpy(blob.data() + 32, wdata, sizeof(wdata));
 
-    HxBinBuffer buf = {2, 16, 0x80, 32};
+    HxBinBuffer buf = {2, 16, 0x20, 32};
     HxBinImage img = {10, 2560, 1440, 97};
-    HxBinLayout lay[2] = {{0, 6, 1}, {32, 7, 1}};
-    HxBinPipe pipe = {0, 5, 0, 2};
-    HxBinDescriptor desc[2] = {
+    HxBinLayout lay[3] = {{0, 6, 1}, {32, 7, 1}, {96, 0, 1}};
+    HxBinPipe pipe = {0, 5, 0, 3};
+    HxBinDescriptor desc[3] = {
         {0, 0, 6, 1, 0, 0, 64},
         {32, 0, 7, 2, 0, 0, 16},
+        {96, 0, 0, 1, 0, 0, 0},
     };
     HxBinDispatch disp[3] = {
-        {0, 16, 16, 1, 0, 2},
-        {0, 16, 16, 1, 0, 2},
-        {0, 16, 16, 1, 0, 2},
+        {0, 16, 16, 1, 0, 3},
+        {0, 16, 16, 1, 0, 3},
+        {0, 16, 16, 1, 0, 3},
     };
     HxBinPlan plans[3] = {
         {0, 1, 64, 16, 20, 0, 0, 24, 28, 0},
@@ -56,9 +57,9 @@ static std::vector<uint8_t> make_valid_bundle()
     h.ubo_bytes = HX_UBO_BYTES;
     h.n_buffers = 1;
     h.n_images = 1;
-    h.n_layouts = 2;
+    h.n_layouts = 3;
     h.n_pipes = 1;
-    h.n_descriptors = 2;
+    h.n_descriptors = 3;
     h.n_dispatches = 3;
     h.n_plans = 3;
     h.blob_bytes = (uint32_t)blob.size();
@@ -89,7 +90,7 @@ static void rehash(std::vector<uint8_t> &raw)
     memcpy(raw.data() + offsetof(HxBundleHeader, payload_fnv64), &fnv, sizeof(fnv));
 }
 
-int main()
+int main(int argc, char **argv)
 {
     char path[128];
     hx_bundle_path(path, sizeof(path), "/data/helixsr", 1920, 1080, 2560, 1440);
@@ -146,6 +147,69 @@ int main()
     rehash(bad_patch);
     CHECK(!hx_bundle_parse(bad_patch.data(), bad_patch.size(), &v, err, sizeof(err)), "bad UBO offset rejected");
 
+    for (unsigned field = 0; field < 7; ++field)
+        for (uint32_t value : {0u, 3u, HX_UBO_BYTES - 4, HX_UBO_BYTES, UINT32_MAX - 3})
+        {
+            auto copy = raw;
+            memcpy(copy.data() + plans_off + sizeof(HxBinPlan) + offsetof(HxBinPlan, x) + field * 4, &value, 4);
+            rehash(copy);
+            CHECK(hx_bundle_parse(copy.data(), copy.size(), &v) == (value == HX_UBO_BYTES - 4), "patch boundary");
+        }
+    CHECK(hx_bundle_parse(raw.data(), raw.size(), &v), "odd layout");
+    CHECK(uintptr_t(v.descriptors) % 8 == 4, "unaligned wire descriptor");
+    const size_t layout_off = reinterpret_cast<const uint8_t *>(v.layouts) - raw.data();
+    const size_t start = v.descriptors - raw.data();
+    for (auto layout : {HxBinLayout{0, 7, 1}, HxBinLayout{32, 7, 0}, HxBinLayout{32, 7, 33},
+                        HxBinLayout{32, 5, 1}, HxBinLayout{128, 7, 1}})
+    {
+        auto copy = raw;
+        memcpy(copy.data() + layout_off + sizeof(layout), &layout, sizeof(layout));
+        rehash(copy);
+        CHECK(!hx_bundle_parse(copy.data(), copy.size(), &v), "invalid layout");
+    }
+    CHECK(hx_bundle_parse(raw.data(), raw.size(), &v), "descriptor fixture");
+    for (auto d : {v.descriptor(0), HxBinDescriptor{32,1,7,2,0,0,4}, HxBinDescriptor{32,0,6,2,0,0,4},
+                   HxBinDescriptor{128,0,7,2,0,0,4}, HxBinDescriptor{32,0,7,2,1,0,16},
+                   HxBinDescriptor{32,0,7,2,1,0,UINT64_MAX-1}, HxBinDescriptor{32,0,7,2,0,0,0}})
+    {
+        auto copy = raw;
+        memcpy(copy.data() + start + sizeof(d), &d, sizeof(d));
+        rehash(copy);
+        CHECK(!hx_bundle_parse(copy.data(), copy.size(), &v), "invalid descriptor");
+    }
+    for (uint64_t bytes : {UINT64_MAX, UINT64_MAX - 1, uint64_t(HX_UBO_BYTES)})
+    {
+        auto copy = raw;
+        HxBinDescriptor ubo{0, 0, 6, 1, 4, 0, bytes};
+        memcpy(copy.data() + start, &ubo, sizeof(ubo));
+        rehash(copy);
+        CHECK(!hx_bundle_parse(copy.data(), copy.size(), &v), "UBO range wrap");
+    }
+    CHECK(hx_bundle_parse(raw.data(), raw.size(), &v), "pool fixture");
+    HxBinDispatch jobs[32]{};
+    HxBinPlan plans[3]{};
+    v.dispatches = jobs;
+    v.plans = plans;
+    for (auto &p : plans) p.count = 28;
+    CHECK(hx_bundle_fits_pool(v, 8, false) && !hx_bundle_fits_pool(v, 8, true), "filter pool limit");
+    HxBinLayout layouts[] = {{0,6,32}, {32,7,1}, {96,0,1}};
+    v.layouts = layouts;
+    CHECK(!hx_bundle_fits_pool(v, 8, false), "per-type pool limit");
+    layouts[0].count = 1;
+    plans[1].count = 32;
+    CHECK(!hx_bundle_fits_pool(v, 8, false), "phase pool limit");
+    for (int i = 1; i < argc; ++i)
+    {
+        FILE *f = fopen(argv[i], "rb");
+        if (!f || fseek(f, 0, SEEK_END)) return 2;
+        std::vector<uint8_t> file(ftell(f));
+        rewind(f);
+        if (fread(file.data(), 1, file.size(), f) != file.size()) return 2;
+        fclose(f);
+        CHECK(hx_bundle_parse(file.data(), file.size(), &v, err, sizeof(err)) &&
+              hx_bundle_fits_pool(v, 8, true), err);
+    }
+    printf("Model E packages tested: %d\n", argc - 1);
     if (g_fail)
         return 1;
     printf("hx_bundle_test: all checks passed\n");

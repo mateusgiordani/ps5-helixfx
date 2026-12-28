@@ -104,7 +104,7 @@ static int g_f4_live_var = -1, g_f4_flag = 0, g_f4_skiptaa = 0;
 static uint64_t g_f4_last_skip = 0;
 static struct
 {
-    uint64_t calls;
+    uint64_t calls, last_seq;
 } g_f4c;
 static bool g_f4_reset_pending = false;
 static bool g_k_changing = false;
@@ -127,9 +127,19 @@ enum
 static struct
 {
     int phase;
-    void *pool;
+    void *pool, *va;
+    uint64_t pool_bytes;
+    bool deferred;
+    uint64_t drain_calls;
 } g_f4;
-template <class... A> static void flog(const char *, const char *, A...) {}
+static int g_f4_inflight;
+static uint32_t *g_label, test_marker;
+static uint32_t *f4_marker() { return &test_marker; }
+static void ps5vk_flush_cpu_cache(const void *,int) {}
+static unsigned drain_logs;
+template <class... A> static void flog(const char *, const char *fmt, A...) {
+    if (strstr(fmt,"waiting for GPU retirement after")) ++drain_logs;
+}
 #include "mode.inc"
 
 /* the console's side of R1's way (E): the game's bytes, the menu's values, what ul_poll and f4q_poll call besides */
@@ -221,13 +231,30 @@ static int ul_fx_check(bool) { return 0; }
 static void ul_fxo_check() {}
 static void ul_fxo_reset_due(const char *) {}
 static bool ul_fxo_reset_ok() { return true; }
-static bool ul_same_size_reset(const char *, bool) { return false; }
+enum { FXO_HELD = 1 };
+static struct { int state; bool back_failed, back_wanted, back_done; uint64_t back_asked; const char *back_why; } g_fxo;
+static void ul_fxo_restore_now(const char *) { g_fxo.state = 0; }
 static void f4fg_live_poll() {}
 static void f4q_shape_poll() {}
-static void f4q_reset_hold() {}
+static void f4q_reset_hold();
 static bool f4fg_draining(int) { return false; }
-static bool f4s_holds_4k() { return false; }
-static bool f4t_holds_4k() { return false; }
+static bool g_f4fg_asked;
+#define G6_FSR3 1
+#define F4S_FLAG_MS "measure3"
+#define F4S_FSR3_FLAG "fsr3"
+#define F4T_FLAG_OFF "disabled"
+#define F4T_FLAG_MS "measure"
+#define F4T_LSFG_FLAG "lsfg"
+static int f4t_v2 = -1;
+static bool f4t_ms_asked() { return false; }
+static bool f4t_ms_on() { return false; }
+static bool f4t_on_switch() { return true; }
+static struct { bool started, ms, want0, gate_gave_up; int build; } g_f4s, g_f4t;
+static bool f4fg_build_window();
+static uint64_t g_ul_frame_size;
+static uint32_t g_f4q_fg_hold;
+static bool g_menu_admitting;
+static void menu_output_failed() { g_f4q_step_fail = true; g_out_pick = 0; }
 static uint64_t f4q_kfree() { return g_kernel; }
 /* the menu */
 static int g_ival[IT_N], g_menu_page = 4;
@@ -240,6 +267,35 @@ static bool f4k_busy() { return g_f4k_run; }
 static bool menu_ul_ready() { return g_ul_ready; }
 static bool menu_upscaler_stuck() { return g_ul_stuck; }
 static void menu_refresh() {}
+static uint64_t g_flip_seq, g_present_done, g_fjobs_taken, g_fjobs_pushed, g_inline_submitted, g_reset_real_flips;
+static uint64_t reached;
+static constexpr unsigned g_gens=1, f5_cap=1;
+enum { SLOT_READY=1, SLOT_CALLED, SLOT_MISSED };
+static struct { int state; uint64_t seq; unsigned gens; } g_slots[3];
+enum { ES_NONE, ES_READY, ES_TAKEN };
+static struct { int state; } g_es_slots[2];
+static bool g_stopped, es_block, es_idle=true, es_gpu=true, lsfg_gpu=true;
+static void es_live_stop() { es_block=true; }
+static void f4fg_resume_es() { es_block=false; }
+static bool f4fg_tearing_down() { return false; }
+static bool es_live_idle() { return es_idle; }
+static bool es_live_gpu_done() { return es_gpu; }
+static struct { uint64_t used[2]; } g_f4o={{~0ull,~0ull}};
+static bool f4o_gpu_done(int i) { return i==1 && lsfg_gpu; }
+static bool f4fg_lsfg_done(uint64_t);
+static bool marker_reached(uint64_t seq) { return reached>=seq; }
+struct reg_shared { uint64_t magic,expanded,expand_count,game_bufs[2],our_start,last[5]; };
+static reg_shared reg={1,1,1,{100,200},2,{3}};
+#define REG_STRUCT_ADDR (&reg)
+#define REG_MAGIC_MIRROR 1
+#define VK_NULL_HANDLE nullptr
+struct VmaDetailedStatistics { struct { unsigned allocationCount; } statistics; };
+static void vmaCalculatePoolStatistics(void*,void*,VmaDetailedStatistics*) {}
+static void vmaDestroyPool(void*,void*) {}
+static int reclaims;
+static size_t lsfg_heap_reclaim() { CHECK(!g_ul_req_open); ++reclaims; return 1; }
+static void f4_kernel_free(uint64_t*,uint64_t*) {}
+#include "reset.inc"
 #include "native.inc"
 #include "pad.inc"
 
@@ -492,7 +548,7 @@ struct w_game
     bool frozen = false;
     bool no_upscaler = false; /* a screen that never calls it */
     bool gpu_stuck = false; /* the chain's last block never ends */
-    int with_chain = 0;     /* resets that ran with a chain still loaded, the hook on its way out */
+    int with_chain = 0;     /* resets that ran with a chain still loaded */
     uint64_t reset_at = 0;
     uint32_t s90 = 0x3f2aaaabu, s94 = 0x3f2aaaabu; /* the scales its images are made with */
 };
@@ -507,7 +563,7 @@ static std::set<std::string> g_pick_sw; /* what the menu's worker writes for the
 
 static void game_reset()
 {
-    if (g_ul_removing && g_f4.phase != F4P_NONE)
+    if (g_f4.phase != F4P_NONE)
         g_game.with_chain++;
     g_game.frozen = g_game.freezes, g_game.freezes = false;
     uint32_t self[64] = {};
@@ -518,6 +574,8 @@ static void game_reset()
     g_in_reset = 0, g_pending = 0;
     if (!g_game.broken) /* else its images stay as they are */
         g_game.s90 = self[0x90 / 4], g_game.s94 = self[0x94 / 4];
+    const uint64_t h = g_game.s90 == UL_RENDER_BITS[UL_720] ? 720 : g_game.s90 == UL_RENDER_BITS[UL_1080] ? 1080 : 1440;
+    g_ul_frame_size = (h*16/9 << 48) | (h << 32) | (2560u << 16) | 1440u;
     g_game.resets++;
 }
 /* f4_tick, in short: the model's chain is there with the hook in, at its own sizes, and takes 200 ms to go back */
@@ -526,13 +584,13 @@ static void f4_tick_short(bool have)
     const bool out4k = sw_on(HXK_HYBRID_FLAG);
     bool want = !have || (g_ul_on && g_game.s90 == UL_RENDER_BITS[sw_on(UL_FLAG_1080) ? UL_1080 : UL_720] &&
                           g_game.s94 == (out4k ? UL_POST_4K : UL_POST_1440));
-    if (!g_ul_removing)
+    if (!g_f4_reset_pending)
         g_f4_rdrain_t0 = 0;
     else if (!f4_taa_warming())
         want = false;
     if (g_f4.phase == F4P_NONE)
     {
-        if (want && have && g_f4_flag >= 4 && !ul_reset_open())
+        if (want && have && g_f4_flag >= 4 && !ul_reset_open() && !g_f4_reset_pending)
             g_f4.phase = F4P_READY;
     }
     else if (g_f4.phase == F4P_READY && !want)
@@ -550,7 +608,7 @@ static void worker_poll()
     {
         g_ups_press_t = 0, g_menu_values_applied = g_menu_values;
         g_sw = g_pick_sw, g_worker.writes++;
-        menu_compare_picked();
+        menu_compare_picked(__atomic_exchange_n(&g_ab_pick, false, __ATOMIC_ACQ_REL));
     }
     ul_poll();
     f4_handoff(f4_selected_mode());
@@ -560,6 +618,7 @@ static void worker_poll()
 static void frame()
 {
     g_now += 16 * MS;
+    ul_reset_fallback();
     if (g_game.frozen) /* no flip, no upscaler call: the worker's loop alone, a poll once nothing came for a second */
     {
         f4_tick_short(false);
@@ -567,6 +626,8 @@ static void frame()
             worker_poll();
         return;
     }
+    g_present_done=++g_flip_seq;
+    if (!effective_gens()) ++g_reset_real_flips;
     g_ul_flips++;
     if (!g_game.no_upscaler)
         g_f4c.calls++, g_ul_applies++;
@@ -577,6 +638,7 @@ static void frame()
         if (g_f4_skiptaa)
             g_f4_last_skip = g_f4c.calls;
     }
+    if (!g_game.no_upscaler) ul_reset_boundary();
     if (g_pending && !g_game.reset_at)
         g_game.reset_at = g_now + 100 * MS;
     if (g_game.reset_at && g_now >= g_game.reset_at)
@@ -630,6 +692,7 @@ static void world(std::set<std::string> sw, int ups)
     g_menu_values = g_menu_values_applied = 0, g_ups_press_t = 0;
     g_ul_ready = true, g_ul_on = g_ul_stuck = g_ul_removing = g_ul_req_open = false;
     g_ul_mode = UL_KEEP, g_ul_tries = 0, g_slot10 = nullptr;
+    g_ul_reset_arm = 0;
     g_pending = g_in_reset = 0;
     g_f4_live_var = -1, g_f4_flag = 0, g_f4_skiptaa = 0, g_f4.phase = F4P_NONE;
     g_f4q_step_fail = false, g_f4fg_on = 1, g_kernel = 400 * MIB, g_f4k_run = false;
@@ -754,8 +817,8 @@ static void test_native()
     world({UL_FLAG_TAA}, UPS_TAA);
     CHECK(g_ul_on && g_game.resets == 0);
     press(MB_R1);
-    run_for(100 * MS);
-    CHECK(ab_compare_on(g_ab) && at_native() && g_game.resets == 0);
+    CHECK(run_until(at_native, S)); // hook removal now includes the real-only pre-hold
+    CHECK(ab_compare_on(g_ab) && g_game.resets == 0);
     press(MB_R1);
     run_for(100 * MS);
     CHECK(g_ul_on && g_game.resets == 0);
@@ -868,20 +931,330 @@ static void test_reset_order()
         CHECK(run_until(up, 5 * S));
         run_for(3 * S);
         CHECK(up() && g_game.resets == 0);
-        /* a block that never ends holds R1 for 5 s, not for ever; the next way has its own 5 s */
+        /* A submitted block stays protected after the 5 s warning, until retirement. */
         for (int i = 0; i < 2; i++)
         {
             g_game.gpu_stuck = true, g_game.resets = 0;
             press(MB_R1);
             run_for(4500 * MS);
             CHECK(g_game.resets == 0 && g_ul_on);
-            CHECK(run_until(at_native, 3 * S) && g_game.resets == 1);
+            run_for(3*S);
+            CHECK(!g_game.resets && !ul_reset_open() && g_f4_rdrain_said);
             g_game.gpu_stuck = false;
+            CHECK(run_until(at_native, 3 * S) && g_game.resets == 1);
             press(MB_R1);
             CHECK(run_until(up, 5 * S));
             run_for(S);
         }
     }
+}
+
+static void test_live_gate()
+{
+    g_f4.deferred = true;
+    for (int gen = 0; gen < 4; ++gen)
+    {
+        world(K1440, UPS_K_HYBRID);
+        auto hybrid = K4;
+        if (gen == 1) hybrid.insert(F4S_FSR3_FLAG);
+        if (gen == 2) hybrid.insert(F4T_LSFG_FLAG);
+        f4t_v2 = gen == 3 ? 0 : -1;
+        g_f4fg_live_state = F4FG_LIVE_OFF;
+        g_f4fg_on = 0;
+        CHECK(!f4fg_build_window());
+        pick(IT_UPSCALER, hybrid);
+        CHECK(run_until(at_hybrid4k, 8*S) && g_f4q_gate == F4Q_G_OPEN);
+        CHECK(!f4s_holds_4k() && !f4t_holds_4k());
+        press(MB_R1);
+        CHECK(run_until(at_native, 5*S));
+        press(MB_R1);
+        CHECK(run_until(at_hybrid4k, 8*S));
+        g_f4fg_live_state = F4FG_LIVE_ON;
+        g_f4fg_on = 1;
+        CHECK(f4fg_build_window());
+        CHECK(f4s_holds_4k() == (gen == 1));
+        CHECK(f4t_holds_4k() == (gen >= 2));
+        g_f4s.started = g_f4t.started = true;
+        g_f4s.build = g_f4t.build = 1;
+        CHECK(!f4s_holds_4k() && !f4t_holds_4k());
+        g_f4s = g_f4t = {};
+        f4t_v2 = -1;
+    }
+    for (bool low : {true, false})
+    {
+        world({}, UPS_K_HYBRID);
+        g_f4q_up_seen = false;
+        g_kernel = 90*MIB;
+        g_f4fg_on = 0;
+        g_sw = K4;
+        if (!low) g_sw.erase(UL_FLAG_720), g_sw.insert(UL_FLAG_1080);
+        f4q_poll();
+        f4q_poll();
+        CHECK(g_f4q_gate == F4Q_G_STEP1 && g_f4q_step_r == (low ? UL_720 : UL_1080));
+        if (low) {
+            g_sw.erase(UL_FLAG_720); g_sw.insert(UL_FLAG_1080);
+            g_now += 39*S;
+            f4q_poll();
+            CHECK(g_f4q_step_r == UL_1080);
+            g_sw.erase(UL_FLAG_1080); g_sw.insert(UL_FLAG_720);
+            g_now += 2*S;
+            f4q_poll();
+            CHECK(g_f4q_step_r == UL_720 && !g_f4q_step_fail);
+        }
+        CHECK(run_until([] { return g_f4q_gate == F4Q_G_OPEN; }, 6*S));
+        CHECK(!g_f4q_step_fail && (g_ul_applied & 15) == (low ? UL_720 : UL_1080));
+    }
+}
+
+static void test_safety()
+{
+    world(K1440, UPS_K_HYBRID);
+    CHECK(at_k(UL_720, 4));
+    g_game.resets = g_game.with_chain = 0;
+    g_sw = K4;
+    g_ul_out_ok = false;
+    g_f4n_yield = F4N_Y_NO;
+    CHECK(!f4q_4k_hold());
+    g_f4n_yield = F4N_Y_CAN;
+    CHECK(f4q_4k_hold());
+    g_f4n_yield = F4N_Y_BOTH;
+    g_ul_out_ok = true;
+    CHECK(f4q_4k_hold());
+    g_f4q_gate = F4Q_G_STEP1;
+    g_f4q_step_r = UL_1080;
+    g_ul_one_reset.run = true;
+    g_sw = {UL_FLAG_TAA, HXK_BYOF_FLAG};
+    CHECK(ul_switch_mode() == UL_KEEP); // stale staged render must not leak into the first 1440p poll
+    g_sw = K1440;
+    worker_poll();
+    CHECK(!f4q_4k_hold() && !g_f4q_4k_go && g_f4q_gate == F4Q_G_IDLE && g_f4q_step_r == -1);
+    CHECK(!g_ul_one_reset.run && !ul_reset_open());
+    pick(IT_RENDER, {UL_FLAG_TAA, HXK_BYOF_FLAG, UL_FLAG_1080});
+    CHECK(run_until([] { return g_ul_reset_arm == 1; }, 4*S));
+    CHECK(g_f4.phase == F4P_NONE && !g_pending && ul_reset_open() && f4_apply_reset_busy());
+    ul_poll();
+    CHECK(ul_reset_open() && !g_pending);
+    uint32_t self[64] = {};
+    CHECK(g_slot10);
+    g_slot10((uintptr_t)self);
+    CHECK(g_pending && !g_ul_reset_arm);
+    CHECK(run_until([] { return at_k(UL_1080, 4); }, 5*S));
+    CHECK(g_game.resets == 1 && !g_game.with_chain);
+    CHECK(!f4_apply_reset_busy());
+    g_pending = 1;
+    CHECK(f4_apply_reset_busy());
+    g_pending = 0;
+    g_in_reset = 1;
+    CHECK(f4_apply_reset_busy());
+    g_in_reset = 0;
+    g_f4q_fg_hold = 8;
+    g_sw.insert(F4R_RESET_FLAG);
+    CHECK(run_until([] { return g_ul_reset_arm == 1; }, 4*S));
+    CHECK(!g_pending && g_f4.phase == F4P_NONE && g_f4q_fg_hold == (9 | F4Q_HOLD_RESET_PRE));
+    g_now += 499*MS;
+    ul_reset_fallback();
+    CHECK(!g_pending);
+    g_now += MS;
+    ul_reset_fallback();
+    CHECK(g_pending && !g_ul_reset_arm);
+    CHECK(run_until([] { return at_k(UL_1080, 4); }, 5*S));
+    CHECK(g_game.resets == 2 && !g_game.with_chain && !sw_on(F4R_RESET_FLAG));
+    ul_reset_boundary();
+    CHECK(!g_pending);
+    g_fxo.state = FXO_HELD;
+    CHECK(!ul_fxo_restore_safe("test") && g_fxo.back_wanted);
+    g_now += S-1;
+    CHECK(!ul_fxo_restore_safe("test") && g_fxo.state == FXO_HELD);
+    ++g_now;
+    CHECK(ul_fxo_restore_safe("test") && !g_fxo.state);
+    char buf[80];
+    CHECK(std::string(f4o_settled_text(buf, ~0ull)) == "(Frame gen switched off, the row unchanged)");
+    CHECK(std::string(f4o_settled_text(buf, 1500)) == "the Generator row left it 1.5 s ago");
+}
+
+static void test_drain_log()
+{
+    g_f4.phase=F4P_DRAINING;
+    g_f4_rdrain_t0=0;
+    drain_logs=0;
+    CHECK(!f4_reset_drained());
+    g_now+=5*S-1;
+    CHECK(!f4_reset_drained() && !drain_logs);
+    ++g_now;
+    CHECK(!f4_reset_drained() && drain_logs==1);
+    g_now+=25*S-1;
+    CHECK(!f4_reset_drained() && drain_logs==1);
+    ++g_now;
+    CHECK(!f4_reset_drained() && drain_logs==2);
+    g_now+=60*S;
+    CHECK(!f4_reset_drained() && drain_logs==2);
+}
+
+static void test_fg_reset()
+{
+    world(K1440, UPS_K_HYBRID);
+    g_sw={UL_FLAG_TAA,HXK_BYOF_FLAG,UL_FLAG_1080};
+    g_f4q_fg_hold=0;
+    g_f4.phase=F4P_DRAINING;
+    g_slots[0]={SLOT_READY,6,1};
+    g_slots[1]={SLOT_CALLED,4,1};
+    g_slots[2]={SLOT_READY,5,0};
+    g_fjobs_pushed=1;
+    ul_poll();
+    CHECK((g_f4q_fg_hold & F4Q_HOLD_RESET_PRE) && es_block && effective_gens()==0); // T2
+    CHECK(g_slots[0].state==SLOT_MISSED && g_slots[2].state==SLOT_READY);
+    CHECK(!g_ul_reset_arm && g_ul_mode==UL_720);
+    g_f4.va=g_f4.pool=&reg;
+    g_f4.pool_bytes=1024;
+    g_f4.phase=F4P_NONE;
+    f4_pool_release("chain freed");
+    CHECK(!g_f4.pool && reclaims==0 && g_reclaim_bytes==1024); // T5
+    g_stopped=true;
+    CHECK(!f4fg_reset_quiesced()); // stopped does not waive jobs or markers
+    g_stopped=false;
+    g_reset_real_flips+=2;
+    ul_poll();
+    CHECK(!g_ul_reset_arm);
+    ++g_reset_real_flips;
+    CHECK(!f4fg_reset_quiesced());
+    reached=4;
+    CHECK(!f4fg_reset_quiesced());
+    g_fjobs_taken=1;
+    g_present_done=g_flip_seq-2;
+    CHECK(!f4fg_reset_quiesced());
+    g_present_done=g_flip_seq;
+    es_idle=false;
+    CHECK(!f4fg_reset_quiesced());
+    es_idle=true; lsfg_gpu=false;
+    g_f4o.used[1]=4;
+    CHECK(!f4fg_reset_quiesced());
+    g_f4o.used[1]=6; // canceled READY, then reused before the poll
+    g_slots[0]={0,9,0};
+    g_slots[1]={0,10,0};
+    g_inline_submitted=4;
+    reached=3;
+    CHECK(!f4fg_reset_quiesced());
+    reached=4;
+    CHECK(f4fg_reset_quiesced());
+    g_f4o.used[1]=4;
+    lsfg_gpu=true;
+    g_now+=S; // TAA warm-up complete
+    ul_poll();
+    CHECK(g_ul_mode==UL_1080 && g_ul_reset_arm && reclaims==1); // T1
+    ul_poll();
+    CHECK(reclaims==1);
+    // Force expiry before posting an arm. An arm or an open request must win even then.
+    g_ul_reset_arm=0; g_ul_req_open=false; g_fg_admitting=false;
+    f4q_reset_hold();
+    g_now+=16*S; g_flip_seq+=90;
+    g_ul_reset_arm=1;
+    g_f4_reset_pending=false;
+    g_flip_seq+=31;
+    f4q_reset_hold();
+    CHECK((g_f4q_fg_hold & F4Q_RESET_BITS)==F4Q_RESET_BITS); // T6
+    g_ul_reset_arm=0; g_ul_req_open=true; g_flip_seq+=31;
+    f4q_reset_hold();
+    CHECK((g_f4q_fg_hold & F4Q_RESET_BITS)==F4Q_RESET_BITS);
+    g_ul_req_open=false; g_pending=1; g_flip_seq+=31;
+    f4q_reset_hold();
+    CHECK((g_f4q_fg_hold & F4Q_RESET_BITS)==F4Q_RESET_BITS);
+    g_pending=0; g_in_reset=1; g_flip_seq+=31;
+    f4q_reset_hold();
+    CHECK((g_f4q_fg_hold & F4Q_RESET_BITS)==F4Q_RESET_BITS);
+    g_in_reset=0; g_ul_applied=g_ul_mode; g_fg_admitting=g_f4_reset_pending=false;
+    f4q_reset_hold(); g_flip_seq+=30; f4q_reset_hold();
+    CHECK(!es_block && !(g_f4q_fg_hold & F4Q_RESET_BITS));
+    g_sw=K1440;
+    ul_poll();
+    g_now+=5*S; ul_poll();
+    CHECK(g_pre_warned && !g_pre_timeout && !g_ul_reset_arm);
+    g_now+=25*S; ul_poll();
+    CHECK(g_pre_timeout && !g_f4_reset_pending && !g_ul_reset_arm);
+    g_flip_seq+=30;
+    f4q_reset_hold();
+    CHECK(!es_block);
+    // Registration fields can be reused by Custom radio. Buffer-only
+    // writes are ignored. One same-handle registration belongs to 4K.
+    g_f4fg_on=0;
+    ++reg.game_bufs[0]; ul_videoout_poll();
+    CHECK(!(g_f4q_fg_hold & F4Q_HOLD_VIDEOOUT));
+    g_ul_mode=g_ul_applied ^ UL_OUT4K;
+    CHECK(ul_request_reset("output",true));
+    ++reg.expand_count; ul_videoout_poll();
+    CHECK(!(g_f4q_fg_hold & F4Q_HOLD_VIDEOOUT));
+    g_ul_reset_arm=0; g_ul_req_open=false;
+    g_ul_mode=g_ul_applied;
+    ++reg.expand_count;
+    CHECK(!ul_request_reset("test",true) && (g_f4q_fg_hold & F4Q_HOLD_VIDEOOUT)); // T7
+    g_now+=2*S; ++reg.last[0]; ul_videoout_poll();
+    g_now+=3*S-1;
+    CHECK(!ul_request_reset("test",true));
+    ++g_now;
+    CHECK(ul_request_reset("test",true) && !(g_f4q_fg_hold & F4Q_HOLD_VIDEOOUT));
+    g_ul_reset_arm=0; g_ul_req_open=false;
+    for (int i=0;i<6;++i) { ++reg.expand_count; ul_videoout_poll(); }
+    CHECK(!(g_f4q_fg_hold & F4Q_HOLD_VIDEOOUT));
+    g_now+=31*S; ++reg.expand_count; ul_videoout_poll();
+    CHECK(g_f4q_fg_hold & F4Q_HOLD_VIDEOOUT);
+    g_now+=3*S; ul_videoout_poll();
+}
+
+static void test_abandoned_fg_reset()
+{
+    world({UL_FLAG_TAA}, UPS_TAA); // leave the previous fixture's stalled pick
+    world(K1440, UPS_K_HYBRID);
+    CHECK(at_k(UL_720,4));
+    g_f4.phase=F4P_NONE; g_f4_live_var=-1;
+    g_sw={UL_FLAG_TAA,HXK_BYOF_FLAG,UL_FLAG_1080};
+    g_kind=5; g_stopped=true;
+    ul_poll(); f4q_reset_hold();
+    CHECK(g_fg_admitting && es_block && !g_ul_reset_arm);
+    CHECK(f4fg_reset_quiesced()); // stopped and fully drained, no worker flips
+    g_now+=16*S; ul_poll(); f4q_reset_hold();
+    CHECK(!g_fg_admitting && !g_ul_reset_arm && g_ul_mode==g_ul_applied);
+    g_stopped=false;
+    auto verify_resume=[] {
+        g_now+=16*S; g_present_done=(g_flip_seq+=31);
+        ul_poll(); f4q_reset_hold();
+        CHECK(!g_ul_reset_arm && !es_block && !(g_f4q_fg_hold & F4Q_RESET_BITS));
+        CHECK(effective_gens()==1);
+    };
+    verify_resume();
+
+    // A fresh pick after give-up must work, even within the release window.
+    g_sw=K1440; ul_poll();
+    g_sw={UL_FLAG_TAA,HXK_BYOF_FLAG,UL_FLAG_1080};
+    ul_poll(); f4q_reset_hold();
+    CHECK(!g_pre_timeout && g_fg_admitting && es_block);
+    g_reset_real_flips+=3; ul_poll(); f4q_reset_hold();
+    CHECK(g_ul_mode==UL_1080);
+    g_ul_tries=UL_MAX_TRIES+UL_SLOW_TRIES;
+    g_kind=6; ul_poll(); f4q_reset_hold();
+    CHECK(!g_fg_admitting && g_ul_tries==UL_MAX_TRIES+UL_SLOW_TRIES+1);
+    verify_resume();
+
+    g_sw.clear(); ul_poll(); f4q_reset_hold();
+    CHECK(g_ul_removing && es_block);
+    g_kind=5; g_reset_real_flips+=3; ul_poll(); f4q_reset_hold();
+    g_ul_tries=UL_MAX_TRIES+UL_SLOW_TRIES;
+    ul_poll(); f4q_reset_hold();
+    CHECK(g_ul_stuck && !g_fg_admitting);
+    verify_resume();
+
+    // Cancel before retirement, then drop PRE. The next ordinary poll
+    // must account for the release once, even if no reset follows.
+    g_kind=6; g_sw=K1440; ul_poll();
+    g_sw={UL_FLAG_TAA,HXK_BYOF_FLAG,UL_FLAG_1080};
+    ul_poll(); f4q_reset_hold();
+    const int before=reclaims;
+    g_f4.va=g_f4.pool=&reg; g_f4.pool_bytes=4096;
+    f4_pool_release("cancel");
+    CHECK(g_reclaim_bytes==4096 && reclaims==before);
+    g_sw=K1440; ul_poll(); f4q_reset_hold();
+    g_present_done=(g_flip_seq+=31); f4q_reset_hold();
+    CHECK(!es_block && !g_fg_admitting);
+    ul_poll(); ul_poll();
+    CHECK(!g_reclaim_bytes && reclaims==before+1);
 }
 
 int main()
@@ -894,6 +1267,11 @@ int main()
     test_one_reset();
     test_native();
     test_reset_order();
+    test_live_gate();
+    test_safety();
+    test_drain_log();
+    test_fg_reset();
+    test_abandoned_fg_reset();
     printf("ab_compare: %d checks passed\n", g_checks);
     return 0;
 }

@@ -43,7 +43,7 @@ static bool load(const fs::path &path, int fail = -1, int fail_create = -1, bool
         ++created;
         modules.emplace_back(std::make_unique<Module>(entry));
         return true;
-    }, scratch);
+    }, {scratch, free});
     if (ok) {
         assert(created == 25 && live == 25 && changed == (wide ? 25 : 0));
         for (const auto &m : modules) assert(m->name == "fixture");
@@ -86,7 +86,7 @@ static void validV2(const fs::path &path)
         ++index;
         return true;
     };
-    assert(pack.stream(sink, scratch) && index == 33 && allocations == 33);
+    assert(pack.stream(sink, {scratch, free}) && index == 33 && allocations == 33);
     assert(!pack.stream(sink) && !pack.graph(0, plan));
 }
 
@@ -113,7 +113,7 @@ static void testV2(const fs::path &dir, const fs::path &v1)
         assert(pack.verify(good.c_str()));
         fail_alloc = i;
         allocations = 0;
-        assert(!pack.stream([](auto...) { return true; }, scratch));
+        assert(!pack.stream([](auto...) { return true; }, {scratch, free}));
         assert(allocations == i+1);
     }
     {

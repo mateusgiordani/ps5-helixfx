@@ -665,12 +665,7 @@ int one_patch_game(int pid) {
     if (keytest)
         ss_keytest_apply((pid_t)pid, base, model);
     if (stopped)
-        for (int i = 0; i < 10; i++) {
-            kill(pid, SIGCONT);
-            sleep_ms(3);
-            if (proc_stopped(pid) == 0)
-                break;
-        }
+        resume_game(pid);
     out("game patches: %d applied%s%s\n", applied, applied ? ": " : "", done);
     up_write_lists();
     return 1;

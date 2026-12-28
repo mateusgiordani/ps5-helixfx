@@ -203,6 +203,29 @@ int main()
         CHECK(np_need_set(&s, 3, 1, 1000 + 600u * ms, gap), "0.6 s since the last frame: again");
         CHECK(np_need_set(&s, 4, 1, 1001, gap), "another handle");
         CHECK(np_need_set(&s, 3, 2, 1001, gap), "another rate");
+        np_epoch epoch = {};
+        int actual = 1, calls = 0;
+        auto frame = [&](uint64_t t, unsigned seen, unsigned done, unsigned registration) {
+            np_refresh(&s, &epoch, registration, seen, done);
+            if (np_need_set(&s, 3, 1, t, gap)) {
+                actual = 1;
+                ++calls;
+                s = np_set{3, 1, t, true};
+            }
+            s.t = t;
+        };
+        actual = 0; // system changed the same handle behind the cache
+        frame(1000 + gap + 1, 0, 0, 0);
+        CHECK(actual == 1 && calls == 1, "reassert after a gap");
+        actual = 0;
+        frame(1000 + gap + 2, 1, 0, 0);
+        CHECK(actual == 1 && calls == 2, "game reset observed");
+        actual = 0;
+        frame(1000 + gap + 3, 1, 1, 0);
+        CHECK(actual == 1 && calls == 3, "short reset completed");
+        frame(1000 + gap + 4, 1, 1, 1);
+        frame(1000 + gap + 5, 1, 1, 1);
+        CHECK(calls == 4, "registration changed once, then stable");
         s.valid = false;
         CHECK(np_need_set(&s, 3, 1, 1001, gap), "invalidated");
     }

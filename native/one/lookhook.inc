@@ -13,20 +13,25 @@ static int g_look_installed = 0;
 static int g_look_tried = 0;
 
 __attribute__((unused)) static void look_reset_live(void) {
+    pthread_mutex_lock(&g_hook_mx);
     g_look_installed = 0;
     g_look_tried = 0;
+    pthread_mutex_unlock(&g_hook_mx);
 }
 
-static void look_install(pid_t pid, uintptr_t base) {
+static void look_install_locked(pid_t pid, uintptr_t base) {
     struct stat st;
-    if (g_look_installed)
+    if (g_look_installed || g_look_tried)
         return;
+    g_look_tried = 1;
     if (stat("/data/ps5-fg-look", &st) != 0) {
+        g_look_tried = 0;
         out("look: no /data/ps5-fg-look - no look tick, the game's code is not touched\n");
         return;
     }
     if (base != 0x400000u) {
         out("look: the game is at %#lx, not 0x400000: no look tick\n", (unsigned long)base);
+        g_look_tried = 0;
         return;
     }
     /* the module's addresses (it writes them at its start, menu_install) */
@@ -46,6 +51,7 @@ static void look_install(pid_t pid, uintptr_t base) {
     }
     if (!ok) {
         out("look: the module did not write %s within 20 s: no look tick\n", LK_THUNK_FILE);
+        g_look_tried = 0;
         return;
     }
     /* the module's marks: the file is this module's */
@@ -59,12 +65,14 @@ static void look_install(pid_t pid, uintptr_t base) {
         sh.magic != LK_SHARED_MAGIC) {
         out("look: %s names addresses without the module's marks (thunk %#llx shared %#llx): no look tick\n",
             LK_THUNK_FILE, (unsigned long long)thunk, (unsigned long long)shared);
+        g_look_tried = 0;
         return;
     }
     {
         const uint32_t seen = 1;
         if (wr(pid, shared + offsetof(struct lk_shared, seen), &seen, 4) != 0) {
             out("look: could not write the module's shared words: no look tick\n");
+            g_look_tried = 0;
             return;
         }
     }
@@ -73,6 +81,7 @@ static void look_install(pid_t pid, uintptr_t base) {
     uint32_t fail = LK_FAIL_NONE, anchor = 0;
     (void)tr_detour_bytes(patch, LK_SITE_LEN, thunk);
     if (rd(pid, base + LK_VA_SITE, cur, sizeof(cur)) != 0) {
+        g_look_tried = 0;
         out("look: %#x could not be read: not installed\n", LK_VA_SITE);
         fail = LK_FAIL_BYTES;
     } else {
@@ -111,7 +120,13 @@ static void look_install(pid_t pid, uintptr_t base) {
 
 /* Live watch (called once a second while the game runs): quiet & non-blocking while /data/ps5-fg-look
  * or LK_THUNK_FILE is absent, installs on-demand the instant the user picks a look in the menu (or via FTP). */
-__attribute__((unused)) static void look_try_live(pid_t pid, uintptr_t base) {
+__attribute__((unused)) static void look_install(pid_t pid, uintptr_t base) {
+    pthread_mutex_lock(&g_hook_mx);
+    look_install_locked(pid, base);
+    pthread_mutex_unlock(&g_hook_mx);
+}
+
+static void look_try_locked(pid_t pid, uintptr_t base) {
     if (g_look_installed || pid <= 0 || base == 0)
         return;
     struct stat st;
@@ -123,7 +138,12 @@ __attribute__((unused)) static void look_try_live(pid_t pid, uintptr_t base) {
         return; /* module has not published thunk addresses yet; never stall the 1 Hz loop */
     if (g_look_tried)
         return;
-    g_look_tried = 1;
     out("look: /data/ps5-fg-look appeared live - installing look tick now\n");
-    look_install(pid, base);
+    look_install_locked(pid, base);
+}
+
+__attribute__((unused)) static void look_try_live(pid_t pid, uintptr_t base) {
+    pthread_mutex_lock(&g_hook_mx);
+    look_try_locked(pid, base);
+    pthread_mutex_unlock(&g_hook_mx);
 }

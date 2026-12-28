@@ -77,7 +77,28 @@ python3 tools/helixsr-byof/pack_hxbin.py --verify <out-dir>/model-e-1920x1080-25
 
 Run `capture.exe --verify <file.hxbin>` for native validation. Exit code zero indicates success.
 
-Never commit `.hxbin` files, `helixsr.dll`, weights, or SPIR-V shaders — they are gitignored and local-only.
+## Other BYOF packers (Model K, LSFG 3.1, LSFG 4.0, LS1)
+
+Each script validates its output before publishing and refuses to overwrite its own input:
+
+```bash
+# Model K (single resolution directory -> single .hxbin, or --all -> output directory)
+python3 tools/helixsr-byof/pack_hxkbin.py <capture-dir> <kernels-dir> <out-file.hxbin> [--ro-weights]
+python3 tools/helixsr-byof/pack_hxkbin.py --all <captures-root> <kernels-dir> <out-dir> [--ro-weights]
+
+# LSFG 3.1 (ABI 1, requires Lossless.dll 3.1–3.2; Steam 3.3 uses LSFG 4.0 below)
+python3 tools/helixsr-byof/pack_lsfg.py --dll <Lossless.dll> --ls-version 3.1 --out <lsfg.pack>
+
+# LSFG 4.0 (ABI 2, Steam 3.3+ Lossless.dll; optional --inspect <lsfg4.pack>)
+python3 tools/helixsr-byof/pack_lsfg4.py --dll <Lossless.dll> --out <lsfg4.pack>
+
+# LS1 Performance K Hybrid finish (ABI 1, Steam Lossless.dll; optional --inspect <ls1.pack>)
+python3 tools/helixsr-byof/pack_ls1.py --dll <Lossless.dll> --out <ls1.pack>
+```
+
+External tools: `spirv-val` (optional in `pack_lsfg.py`, reported in summary) and DXIL/DXBC-to-SPIR-V tooling where required by the packer. On POSIX, `pack_lsfg.py` stages via a private temporary file (`0600`), while `pack_lsfg4.py`, `pack_ls1.py`, and `pack_hxbin.py` publish with normal umask-derived permissions via atomic `os.replace`.
+
+Never commit `.hxbin` files, `.pack` files, `helixsr.dll`, `Lossless.dll`, weights, or SPIR-V shaders — they are gitignored and local-only.
 
 ## Loading, shader cache and errors
 

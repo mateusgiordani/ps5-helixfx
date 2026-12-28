@@ -54,7 +54,16 @@ static char f4sc_dir[128];         /* "" = off */
 static char f4sc_home[128];        /* the player's directory, "" = off; f4sc_dir is this load's */
 static const char *f4sc_root = F4SC_ROOT; /* where this load's marker goes */
 static void (*f4sc_missed)(void);  /* the cache had no entry: a real compile follows (null: nobody to tell) */
-static int f4sc_scope = 0;         /* the worker alone writes it, around one vkCreateComputePipelines */
+#ifdef F4SC_OWNER
+static int f4sc_scope;
+#else
+static thread_local int f4sc_scope;
+#define F4SC_OWNER() true
+#endif
+static bool f4sc_active()
+{
+    return F4SC_OWNER() && __atomic_load_n(&f4sc_scope, __ATOMIC_ACQUIRE);
+}
 static f4sc_counts f4sc_n;         /* written under the driver's compile mutex, read by the worker after the call */
 static uint64_t (*f4sc_clock)(void); /* ns, for the costs above; null: not timed */
 
@@ -293,14 +302,14 @@ struct f4sc_lsfg_scope
 /* ---- what the driver's objects call (build-lsfg.sh) ---- */
 extern "C" __attribute__((used, visibility("hidden"))) char *ps5fg_cache_getenv(const char *name)
 {
-    if (__atomic_load_n(&f4sc_scope, __ATOMIC_ACQUIRE) > 0 && f4sc_dir[0] && strcmp(name, "PS5VK_SHADER_CACHE_DIR") == 0)
+    if (f4sc_active() && f4sc_dir[0] && strcmp(name, "PS5VK_SHADER_CACHE_DIR") == 0)
         return f4sc_dir;
     return nullptr; /* the driver's own default, as before */
 }
 /* key: struct ps5vk_shader_cache_key, whose first member is the file's path */
 extern "C" __attribute__((used, visibility("hidden"))) bool ps5fg_shader_cache_load(const void *key, void *output)
 {
-    if (!__atomic_load_n(&f4sc_scope, __ATOMIC_ACQUIRE))
+    if (!f4sc_active())
         return ps5vk_shader_cache_load(key, output);
     const uint64_t t0 = f4sc_clock ? f4sc_clock() : 0;
     const bool hit = ps5vk_shader_cache_load(key, output);
@@ -317,7 +326,7 @@ extern "C" __attribute__((used, visibility("hidden"))) bool ps5fg_shader_cache_l
 }
 extern "C" __attribute__((used, visibility("hidden"))) void ps5fg_shader_cache_store(const void *key, const void *output)
 {
-    if (!__atomic_load_n(&f4sc_scope, __ATOMIC_ACQUIRE))
+    if (!f4sc_active())
         return ps5vk_shader_cache_store(key, output);
     const uint64_t t0 = f4sc_clock ? f4sc_clock() : 0;
     (void)unlink((const char *)key); /* a bad entry: so that what is there afterwards is this store's */

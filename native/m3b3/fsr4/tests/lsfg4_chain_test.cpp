@@ -115,13 +115,18 @@ static void vkCmdDispatch(VkCommandBuffer,unsigned x,unsigned y,unsigned z) {
     assert(x && y && z==1 && live.count(selected)); ++dispatches;
 }
 static void ps5vk_flush_cpu_cache(const void *,size_t) {}
-static bool f4_is_barrier(const uint32_t *w) {
-    return w[0]==0xc0064900 && w[1]==0xc52d && w[2]==0x20000000 && w[8]==0xc0079300 &&
-           (w[9]|0x100)==0x06000115 && w[10]==w[3] && w[11]==w[4] && w[12]==w[5] && !w[13];
-}
+#include "barrier.inc"
 #include "../lsfg4_chain.inc"
 
 using namespace lsfg::v2;
+static Chain *lsfg4_chain;
+constexpr unsigned F4S_MARKS = 3;
+static struct { uint32_t at[F4S_MARKS]; } g_f4s_rec;
+static struct { bool slots_bad; } g_f4t;
+static unsigned exports;
+static uint32_t f4s_rec_end(uint32_t *, uint32_t n, uint64_t, bool) { ++exports; return n; }
+static void f4s_log(const char *, ...) {}
+#include "export.inc"
 static void verifySchedule(lsfg::ShaderPackV2 &pack,unsigned profile) {
     Plan plan;
     Planner planner;
@@ -201,12 +206,33 @@ static void verifyExport(Chain &c,unsigned seq,unsigned groups) {
     uint32_t marks[]={3,3+27*d.count,3+27*d.count+8};
     const auto n=buf.size();
     auto saved=buf;
-    assert(d.compact(buf.data(),n,seq+1,marks,3)==n && buf==saved);
+    assert(d.compact(buf.data(),n,seq+1,marks,3)==0 && buf==saved);
     buf[n-24-17]=0;
     auto corrupt=buf;
-    assert(d.compact(buf.data(),n,seq,marks,3)==n && buf==corrupt);
+    assert(d.compact(buf.data(),n,seq,marks,3)==0 && buf==corrupt);
     buf=saved;
-    unsigned size=d.compact(buf.data(),n,seq,marks,3);
+    for (unsigned word : {6u,7u,14u,15u,16u}) {
+        buf[n-24-17+word] ^= word == 16 ? 64u : 1u;
+        assert(!d.compact(buf.data(),n,seq,marks,3));
+        buf=saved;
+    }
+    buf.erase(buf.begin()+12+10,buf.begin()+12+27); // partial flush only
+    assert(!d.compact(buf.data(),buf.size(),seq,marks,3));
+    // The production wrapper must stop before inserting timestamps or publishing.
+    lsfg4_chain=&c;
+    const auto frames=c.frames;
+    exports=0;
+    assert(d.pending && !f4t_rec_end(buf.data(),buf.size(),seq,true));
+    assert(!exports && !d.pending && g_f4t.slots_bad && !c.frames);
+    g_f4t.slots_bad=false;
+    c.frames=frames;
+    d.pending=true;
+    buf=saved;
+    memcpy(g_f4s_rec.at,marks,sizeof marks);
+    unsigned size=f4t_rec_end(buf.data(),n,seq,true);
+    assert(exports==1 && !d.pending && !g_f4t.slots_bad);
+    memcpy(marks,g_f4s_rec.at,sizeof marks);
+    lsfg4_chain=nullptr;
     if (!c.noBatch && d.count==301) {
         assert((d.count-groups)*17==3893 && n-size==4351);
     }

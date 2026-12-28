@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Host test of fsr4/shader_cache.h with the driver's own ps5vk_shader_cache.o (the PS5 object, linked on Linux).
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -113,6 +114,10 @@ int main()
     f4sc_scope = 0;
     CHECK(ps5fg_cache_getenv("PS5VK_SHADER_CACHE_DIR") == nullptr);
     f4sc_scope = 1;
+    char *foreign = f4sc_dir;
+    std::thread concurrent([&] { foreign = ps5fg_cache_getenv("PS5VK_SHADER_CACHE_DIR"); });
+    concurrent.join();
+    CHECK(!foreign);
     CHECK(ps5fg_cache_getenv("PS5VK_SHADER_CACHE_DIR") == f4sc_dir && ps5fg_cache_getenv("HOME") == nullptr);
     f4sc_scope = 0;
 

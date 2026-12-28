@@ -86,7 +86,7 @@ static struct
     uint32_t zero_run;
     uint64_t blocks, generated, resets, held_back, slot_errors;
     uint32_t first_said, ms_said;
-    bool slots_bad; /* a block did not give its raw-view slots back: LSFG off this session */
+    bool slots_bad; /* invalid raw-view ownership or unverifiable graph drains: LSFG off this session */
     bool no_room;   /* the build stopped at one of its memory budgets (g_f4t_bc): "no room", not "failed" */
     /* the -live marker */
     bool live_marker, live_done;
@@ -305,6 +305,7 @@ static const char *f4t_why_not(void)
 /* the build is still to come at the session's start: FSR3's waits for it, and so does the measure */
 static bool f4t_first(void)
 {
+    if (!f4fg_build_window()) return false;
     if (!__atomic_load_n(&g_f4t.started, __ATOMIC_ACQUIRE))
         return !sw_on(F4T_FLAG_OFF) && (sw_on(F4T_FLAG_MS) || (f4t_on_switch() && (sw_on(F4T_LSFG_FLAG) || f4t_v2 >= 0)));
     return (g_f4t.ms || g_f4t.want0) && g_f4t.build == 0 && !g_f4t.gate_gave_up;
@@ -734,7 +735,8 @@ static void f4t_live_marker_poll(void)
  * (f4t_build) when the row picks it */
 static void f4t_free(void)
 {
-    const double settled = (double)f4o_settled_ms() / 1000.0;
+    char elapsed[80];
+    const char *settled = f4o_settled_text(elapsed, f4o_settled_ms());
     uint64_t un0[VK_MAX_MEMORY_TYPES] = {}, un1[VK_MAX_MEMORY_TYPES] = {};
     (void)f4s_default_unused(un0);
     const uint64_t k0 = f4q_kfree();
@@ -765,7 +767,7 @@ static void f4t_free(void)
     f4_mem_report("F4o: after LSFG was freed", 0, true);
     f4t_heap_line("after LSFG was freed");
     const uint32_t t = g_f4t.type < VK_MAX_MEMORY_TYPES ? g_f4t.type : 0u;
-    f4s_log("F4o: LSFG freed - the Generator row left it %.1f s ago and the GPU has run its last LSFG block (one generator "
+    f4s_log("F4o: LSFG freed %s - the GPU has run its last LSFG block (one generator "
             "at a time): kernel free %.1f -> %.1f MiB, type %u's unused room in the module's blocks %.1f -> %.1f MiB; "
             "built again when the row picks it\n",
             settled, f4s_mib(k0), f4s_mib(k1), t, f4s_mib(un0[t]), f4s_mib(un1[t]));
@@ -870,6 +872,12 @@ static void f4t_slots_give(void)
  * [0][0]). LSFG's history starts again after a gap (f4t_reset_due): two blocks without a generated frame */
 static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip_gen = false)
 {
+    if (lsfg4_chain) {
+        if (!ps5vk_debug_compute_barrier(g_f4.dev)) {
+            lsfg4_chain->frames = 0;
+            return f4o_plain_block(cmd, seq, 0u);
+        }
+    }
     f4q_diet_begin(seq); /* the game's frame under g_f4q_gview, word 56 */
     const bool hdr = g_fg_hdr;
     const uint32_t target = f4t_target(hdr, g_f4t.views_ok, g_f4t.rawcheck);
@@ -911,11 +919,17 @@ static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip
         } else {
             g_f4t.resets += reset;
             // Snapshot the exact prefix (e.g. post RCAS), even without stamps.
-            const unsigned before = lsfg4_chain->noBatch ? 0 :
+            const unsigned before =
                 ps5vk_ps5_build_inline(cmd,g_f4s_rec.scratch,INLINE_MAX_WORDS,nullptr,0,
                                        (uint32_t *)g_chain_marker,0);
-            made = lsfg4_chain->record(cmd, seq, 0.5f, hdr, reset, skip_gen,
-                [&](bool active) { f4s_mark(cmd, F4S_MARK_RES, active); }, before-F4S_END_WORDS);
+            if (before < F4S_END_WORDS) {
+                g_f4t.last_seq = previous;
+                lsfg4_chain->frames = 0;
+                f4s_mark(cmd, F4S_MARK_RES, false);
+            } else {
+                made = lsfg4_chain->record(cmd, seq, 0.5f, hdr, reset, skip_gen,
+                    [&](bool active) { f4s_mark(cmd, F4S_MARK_RES, active); }, before-F4S_END_WORDS);
+            }
             n = lsfg4_chain->frames;
         }
     } else {
@@ -1004,7 +1018,7 @@ static void f4t_minute(double secs)
             secs, g_f4t.made_img, g_f4t.made_buf, f4s_mib(g_f4t.made_bytes), g_f4t.type,
             f4s_mib(f4s_pool_free(g_f4t_pool)), f4s_mib(f4q_kfree()),
             (unsigned long long)g_f4t.blocks, (unsigned long long)g_f4t.generated, (unsigned long long)g_f4t.resets,
-            (unsigned long long)g_f4t.held_back, g_f4t.slots_bad ? " | OFF: raw-view slots not given back" : "");
+            (unsigned long long)g_f4t.held_back, g_f4t.slots_bad ? " | OFF: raw-view slots or graph drains invalid" : "");
 }
 /* the shown LSFG blocks' ms of the last minute (f4s_bg_line) */
 static void f4t_bg_line(const f4s_bg &G, double secs)
@@ -1084,16 +1098,21 @@ static void f4t_report(void)
 // timestamp insertion and word accounting see the compacted stream.
 static uint32_t f4t_rec_end(uint32_t *buf, uint32_t n, uint64_t seq, bool shown)
 {
-    if (lsfg4_chain && f4s_gen_lsfg(g_f4s_rec.gen)) {
+    if (lsfg4_chain && lsfg4_chain->drains.pending) {
         auto &d = lsfg4_chain->drains;
-        if (d.sequence == seq && d.count) {
-            const auto old = n;
-            n = d.compact(buf,n,seq,g_f4s_rec.at,F4S_MARKS);
-            if (lsfg4_chain->frames <= 3)
-                f4s_log("F4t: LSFG beside FSR4: lsfg4.pack (%u barriers across %u dispatches) saved %u words\n",
-                        d.count-(old-n)/19,d.count,old-n);
-            d.count = 0;
+        d.pending = false;
+        const auto old = n;
+        n = d.compact(buf,n,seq,g_f4s_rec.at,F4S_MARKS);
+        if (!n) {
+            lsfg4_chain->frames = 0;
+            if (!g_f4t.slots_bad)
+                f4s_log("F4t: invalid LSFG drains, real frames only\n");
+            g_f4t.slots_bad = true;
+            return 0;
         }
+        if (lsfg4_chain->frames <= 3)
+            f4s_log("F4t: LSFG beside FSR4: lsfg4.pack (%u barriers across %u dispatches) saved %u words\n",
+                    d.count-(old-n)/19,d.count,old-n);
     }
     return f4s_rec_end(buf,n,seq,shown);
 }

@@ -216,11 +216,13 @@ static const struct {
     {0x62e8200u, 0xe00u, "the upscaler the motion vectors come from"},
     {0x62eae60u, 0x800u, "the upscaler the motion vectors come from"},
     /* v1.2: protect only our exact .bss sub-ranges so VI-Patch's fixed slots (0xe7c5500..0xe7c56d0,
-     * 0xe7c6b00..0xe7c6c10, 0xe7c7200..0xe7c7c18, 0xe7c7f00, 0xe7c7f80) stay open for coexistence. */
+     * 0xe7c6b00..0xe7c6c10, 0xe7c7200..0xe7c7c18, 0xe7c7f00, 0xe7c7f80) stay open for coexistence.
+     * Custom radio uses 0xe7c6000..0xe7c6b00, exactly our reg_shared range.
+     * Its song data starts at 0xe7c6cc0, inside the optional stage structure. */
     {0xe7c5700u, 216u, "frame generation's upscaler inputs"},
     {0xe7c5800u, 0x258u, "frame generation's loader shared data"},
     {0xe7c6000u, 0xb00u, "frame generation's launch hook data"},
-    {0xe7c6c40u, 248u, "frame generation's first stage data"},
+    {0xe7c6c40u, 256u, "frame generation's first stage data"},
     {0xe7c7f10u, 16u, "frame generation's settings probe words"},
     {VA_EBOOT_END - 8u, 8u, "frame generation's world-wait counter"},
 };
@@ -340,7 +342,7 @@ static inline int up_words_hit(uint32_t va, const uint8_t *b, uint32_t len, cons
 /* VI-Patch step 2's first stage: its struct stage_shared, behind Gyro aim's state in the launch hook's data page
  * (THIET-KE-VIPATCH-STEP2.md 2.2; native/m2r/stage_shared.h has the struct) */
 #define UP_OUR_STAGE 0xe7c6c40u
-#define UP_OUR_STAGE_LEN 248u
+#define UP_OUR_STAGE_LEN 256u
 static const struct {
     uint32_t va, len;
     const char *what;
@@ -717,6 +719,10 @@ static void up_load(void) {
         int on = 0;
         for (int k = 0; k < up_n; k++)
             if (up_is_psp_file(up_ents[k].file) && up_psp_writes(&up_ents[k].e)) {
+                const struct up_ent *u = &up_ents[k];
+                char why[sizeof(u->why)];
+                if (up_ours_hit(up_files[u->file].buf, &u->e, why, sizeof why))
+                    out("WARNING: PS Patch System entry \"%s\" conflicts with frame generation: %s\n", u->e.name, why);
                 on++;
                 const size_t l = strlen(names);
                 if (l + 8 < sizeof(names))

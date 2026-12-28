@@ -147,6 +147,18 @@ struct np_set
     uint64_t t; /* the worker's last frame */
     bool valid;
 };
+// A reset can reprogram the same handle even without a long frame gap.
+struct np_epoch
+{
+    uint64_t registration;
+    uint32_t seen, done;
+};
+static inline void np_refresh(np_set *s, np_epoch *previous, uint64_t registration, uint32_t seen, uint32_t done)
+{
+    if (previous->registration != registration || previous->seen != seen || previous->done != done)
+        s->valid = false;
+    *previous = np_epoch{registration, seen, done};
+}
 static inline bool np_need_set(const np_set *s, int64_t handle, int rate, uint64_t now, uint64_t gap)
 {
     return !s->valid || s->handle != handle || s->rate != rate || now - s->t > gap;

@@ -78,6 +78,21 @@ static void test()
             assert(switches == before);
         }
     }
+    // Transient 4K selection, immediate undo, then a render-only change.
+    g_ul_boot_rh = 1440;
+    mask = 3;
+    switches.clear();
+    g_render_size = 2;
+    for (int ups : {UPS_HELIXSR_K_HYBRID, UPS_HELIXSR_K, UPS_HELIXSR_K}) {
+        g_ival[0] = ups;
+        g_out_pick = ups == UPS_HELIXSR_K ? OUT_1440 : OUT_4K;
+        assert(menu_k_sizes());
+        write_picks();
+        assert(sw_on(UL_FLAG_OUT4K) == (ups == UPS_HELIXSR_K_HYBRID));
+        assert(sw_on(UL_FLAG_720) == (g_render_size == 2));
+        assert(sw_on(UL_FLAG_1080) == (g_render_size == 1));
+        if (ups == UPS_HELIXSR_K) g_render_size = 1;
+    }
     // Legacy Hybrid defaults and conflicting flags.
     switches = {UL_FLAG_TAA, UL_FLAG_KEEP, "/data/ps5-fg-upscaler-helixsr-k-hybrid"};
     ul_start_native();
@@ -183,6 +198,7 @@ static int logs, fail_at, easu, passes, spatials, fail_spatial = -1;
 #define flog(p, ...) ((void)(p), (void)snprintf(nullptr, 0, __VA_ARGS__))
 #include "pick.inc"
 #include "drop.inc"
+static void hxk_ls1_free_resources() { hxk_live.ls1_built = 0; }
 static bool hxk_ls1_compile(int pass) { assert(pass == passes); ++passes; return pass != fail_at; }
 static bool hxk_spatial_compile(int i)
 {
@@ -285,13 +301,23 @@ namespace sets {
 enum { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER = 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER };
 using VkDescriptorType = int;
 enum { MID = 100, OUT = 103, POINT = 200, LINEAR = 201 };
-struct Pass { int dsl, pipe, set; };
+struct Pass { int dsl, pipe, set, pl; };
 static struct {
     bool hybrid, ls1;
     int easu, mid_view, point, linear, const_ubo, ls1_view[2];
     Pass spatial[HXK_SPATIAL], ls1_pass[3];
+    int ls1_img[2], ls1_img_a[2], ls1_built;
+    uint64_t ls1_charge;
 } hxk_live;
-static struct { int dview[4]; } g_f4;
+static struct { int dview[4], dev, va; uint64_t bytes; } g_f4;
+static int freed;
+static constexpr int VK_NULL_HANDLE = 0;
+static void vkDestroyImageView(int,int,void*) { ++freed; }
+static void vmaDestroyImage(int,int,int) { ++freed; }
+static void vkDestroyPipeline(int,int,void*) { ++freed; }
+static void vkDestroyPipelineLayout(int,int,void*) { ++freed; }
+static void vkDestroyDescriptorSetLayout(int,int,void*) { ++freed; }
+#include "free.inc"
 struct Bind { int type, view, sampler; };
 static std::map<int, std::map<int, Bind>> written;
 static int next, fail_set, logs;
@@ -323,7 +349,7 @@ static void test()
         for (int missing = -1; missing < HXK_SPATIAL; ++missing) {
             written.clear();
             next = logs = 0;
-            hxk_live = {true, ls1 != 0, 0, MID, POINT, LINEAR, 1, {101, 102}, {}, {}};
+            hxk_live = {true, ls1 != 0, 0, MID, POINT, LINEAR, 1, {101, 102}, {}, {}, {}, {}, 0, 0};
             g_f4.dview[3] = OUT;
             for (int i = 0; i < HXK_SPATIAL; ++i) hxk_live.spatial[i].pipe = i != missing;
             assert(run() && logs == 1);
@@ -337,6 +363,17 @@ static void test()
                 for (const auto &b : s.second) combined += b.second.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             assert(combined == 4 - (missing >= 0) + 4 * ls1);
         }
+    for (fail_set = 5; fail_set <= 7; ++fail_set) {
+        written.clear();
+        next = freed = 0;
+        hxk_live = {true, true, 0, MID, POINT, LINEAR, 1, {101,102}, {}, {}, {1,2}, {3,4}, 3, 99};
+        for (auto &p : hxk_live.spatial) p.pipe = 1;
+        for (auto &p : hxk_live.ls1_pass) p = {1,2,0,3};
+        g_f4.bytes = 123;
+        assert(run() && !hxk_live.ls1 && freed == 13 && g_f4.bytes == 24);
+        hxk_ls1_free_resources();
+        assert(freed == 13 && g_f4.bytes == 24);
+    }
     fail_set = 3;
     next = 0;
     written.clear();

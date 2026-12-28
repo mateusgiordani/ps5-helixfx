@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Host tests for multi-profile Nontemporal (NT16) BYOF conversion across all six Model E profiles."""
 from hashlib import sha256
-from pathlib import Path
 import struct
 import unittest
 

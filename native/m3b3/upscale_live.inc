@@ -168,6 +168,27 @@ static volatile uint32_t g_ul_render_switches = 0, g_ul_same_resets = 0, g_ul_re
 static uint32_t g_ul_prev_s90 = 0, g_ul_prev_s94 = 0; /* the scales of the last reset seen (0: the launch's) */
 #define F4R_RESET_FLAG "/data/ps5-fg-f4r-reset" /* F4r P2, by hand: one same-size reset (the file is removed) */
 
+/* The worker publishes the request and timestamp before arming. Keep the arm
+ * nonzero through the byte store so ul_poll cannot mistake it for a completed reset. */
+static unsigned g_ul_reset_arm; /* 0 idle, 1 armed, 2 claimed */
+static void ul_reset_boundary()
+{
+    unsigned armed = 1;
+    if (__atomic_load_n(&g_ul_reset_arm, __ATOMIC_ACQUIRE) != 1 ||
+        !__atomic_compare_exchange_n(&g_ul_reset_arm, &armed, 2u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return;
+    /* A game-initiated reset in the meantime already services the request. */
+    if (!*(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING && !*(volatile uint8_t *)(uintptr_t)UL_IN_RESET)
+        *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING = 1;
+    __atomic_store_n(&g_ul_reset_arm, 0u, __ATOMIC_RELEASE);
+}
+
+static void ul_reset_fallback()
+{
+    if (__atomic_load_n(&g_ul_reset_arm, __ATOMIC_ACQUIRE) == 1 && TSC_NS(g_ul_req_tsc, tsc()) >= 500000000ull)
+        ul_reset_boundary();
+}
+
 static void ul_slot10_hook(uint64_t self)
 {
     ((void (*)(uint64_t))g_ul_orig10)(self);
@@ -202,10 +223,12 @@ static void ul_slot10_hook(uint64_t self)
         __atomic_add_fetch(&g_ul_s10_reset_calls, 1u, __ATOMIC_RELEASE);
     }
     __atomic_add_fetch(&g_ul_s10_calls, 1u, __ATOMIC_RELEASE);
+    if (!in_reset) ul_reset_boundary();
 }
 
 /* the apply hook, before the original call: true when the render / post size changed since the last frame (a reset
  * re-created the images) - not on the first frame seen */
+static uint64_t g_ul_frame_size; /* last observed render and post, four 16-bit dimensions */
 static bool ul_apply_before(uint64_t b)
 {
     if (!g_ul_ready || b != MV_OBJ_FALLBACK || !mv_plausible(b))
@@ -215,6 +238,8 @@ static bool ul_apply_before(uint64_t b)
         return false;
     const bool resized = (g_ul_seen[0] | g_ul_seen[2]) != 0;
     memcpy(g_ul_seen, s, sizeof(s));
+    __atomic_store_n(&g_ul_frame_size, (uint64_t)s[0] << 48 | (uint64_t)s[1] << 32 |
+                     (uint64_t)s[2] << 16 | s[3], __ATOMIC_RELEASE);
     g_ul_ret_seen[0] = g_ul_ret_seen[1] = ~0u; /* publish after the call, with the returned size */
     g_ul_size_cuts += resized;
     return resized;
@@ -273,13 +298,83 @@ static bool ul_taa_wanted(void)
 static bool f4_reset_warming();
 static bool f4_reset_drained();
 static bool g_f4_reset_pending;
+#if G6_FSR4_FG
+#define F4Q_HOLD_RESET_PRE 32u
+#define F4Q_HOLD_VIDEOOUT 64u
+#define F4Q_RESET_BITS (1u | F4Q_HOLD_RESET_PRE)
+static bool f4_apply_reset_busy();
+static bool f4fg_reset_quiesced();
+static void f4fg_prehold();
+static bool g_pre_timeout, g_fg_admitting;
+static bool f4fg_tearing_down();
+static uint64_t g_reclaim_bytes;
+static void f4_pool_reclaim_pending();
+static bool f4fg_insert_blocked()
+{
+    return f4_apply_reset_busy() ||
+           (__atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE) & (F4Q_RESET_BITS | F4Q_HOLD_VIDEOOUT));
+}
+
+/* Worker only. A registration change is observable without a new firmware import.
+ * Remote Play without a registration change is visible only to the klog harness. */
+static uint64_t g_videoout_epoch;
+static bool g_expect_output_registration;
+static void ul_videoout_poll()
+{
+    static uint64_t count, handle, changed, window;
+    static unsigned events;
+    static bool seen;
+    volatile reg_shared *r = (volatile reg_shared *)REG_STRUCT_ADDR;
+    if (r->magic == REG_MAGIC_MIRROR && r->expanded == 1)
+    {
+        const uint64_t n = r->expand_count, h = r->last[0];
+        if (seen && (n != count || h != handle))
+        {
+            const uint64_t now = tsc();
+            ++g_videoout_epoch; // reassert the rate even for expected registrations
+            const bool own = g_expect_output_registration && g_ul_req_open && h == handle && n == count + 1;
+            g_expect_output_registration = false;
+            if (own)
+                flog(UL_LOG, "upscale: expected output reset registration %llu on handle %llu\n",
+                     (unsigned long long)n, (unsigned long long)h);
+            else
+            {
+                // Bound repeated writes to the shared registration page. After five
+                // changes in 30 s require a quiet 30 s before trusting it again.
+                if (!events || TSC_NS(window, now) >= 30000000000ull) { window = now; events = 0; }
+                if (events < 5) ++events;
+                if (events == 5)
+                {
+                    flog(UL_LOG, "upscale: VideoOut guard flapping, suspended until 30 s quiet\n");
+                    __atomic_and_fetch(&g_f4q_fg_hold, ~F4Q_HOLD_VIDEOOUT, __ATOMIC_ACQ_REL);
+                    ++events;
+                }
+                if (events > 5) window = now;
+                else
+                {
+                    changed = now;
+                    __atomic_or_fetch(&g_f4q_fg_hold, F4Q_HOLD_VIDEOOUT, __ATOMIC_ACQ_REL);
+                    flog(UL_LOG, "upscale: VideoOut changed (registration %llu handle %llu), real only, resets deferred 3 s\n",
+                         (unsigned long long)n, (unsigned long long)h);
+                }
+            }
+        }
+        seen = true;
+        count = n; handle = h;
+    }
+    if ((__atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE) & F4Q_HOLD_VIDEOOUT) &&
+        TSC_NS(changed, tsc()) >= 3000000000ull)
+        __atomic_and_fetch(&g_f4q_fg_hold, ~F4Q_HOLD_VIDEOOUT, __ATOMIC_ACQ_REL);
+}
+#endif
 #endif
 static uint32_t ul_switch_mode(void)
 {
     uint32_t r = sw_on(UL_FLAG_720) ? UL_720 : sw_on(UL_FLAG_1080) ? UL_1080 : UL_KEEP;
 #if G6_FSR4_F4
     /* F4q: the staged route's own render (step 1 of 1440p -> 4K at a launch with no upscale step), and the 4K gate */
-    const int step_r = __atomic_load_n(&g_f4q_step_r, __ATOMIC_ACQUIRE);
+    /* ul_poll runs before f4q_poll. Ignore the staged step immediately on undo. */
+    const int step_r = sw_on(UL_FLAG_OUT4K) ? __atomic_load_n(&g_f4q_step_r, __ATOMIC_ACQUIRE) : -1;
     if (r == UL_KEEP && step_r > (int)UL_KEEP && step_r <= (int)UL_720)
         r = (uint32_t)step_r;
     const bool out4k = g_ul_out_ok && sw_on(UL_FLAG_OUT4K) && __atomic_load_n(&g_f4q_4k_go, __ATOMIC_ACQUIRE);
@@ -487,7 +582,10 @@ static void ul_install(void)
 /* for the menu (any thread): 0 the images are made with the wanted mode (or the hook is out), 1 a mode waits for the
  * game's reset (switching), 2 the resets did not take it (given up; OFF: the hook stays in until a later reset of the
  * game's own or the next launch) */
-static bool ul_reset_open(void) { return __atomic_load_n(&g_ul_req_open, __ATOMIC_ACQUIRE); }
+static bool ul_reset_open(void)
+{
+    return __atomic_load_n(&g_ul_reset_arm, __ATOMIC_ACQUIRE) || __atomic_load_n(&g_ul_req_open, __ATOMIC_ACQUIRE);
+}
 
 static int ul_menu_state(void)
 {
@@ -507,6 +605,14 @@ static bool ul_fxo_reset_ok(void); /* the L3+R3 effect's own memory: below */
 /* the game's own reset request, when it is safe to ask (say: log a refusal) */
 static bool ul_request_reset(const char *why, bool say)
 {
+#if G6_FSR4_F4 && G6_FSR4_FG
+    ul_videoout_poll();
+    if (__atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE) & F4Q_HOLD_VIDEOOUT)
+    {
+        if (say) flog(UL_LOG, "upscale: reset refused: VideoOut changed within 3 s (%s)\n", why);
+        return false;
+    }
+#endif
     const uint8_t up = *(volatile uint8_t *)(uintptr_t)UL_RENDERER_UP;
     const uint8_t pend = *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING;
     const uint8_t inr = *(volatile uint8_t *)(uintptr_t)UL_IN_RESET;
@@ -522,12 +628,19 @@ static bool ul_request_reset(const char *why, bool say)
     }
     if (!ul_fxo_reset_ok())
         return false; /* the L3+R3 effect's own memory: the game's goes back at a frame's end first (below) */
+#if G6_FSR4_F4 && G6_FSR4_FG
+    if (f4fg_tearing_down() || (g_f4fg_on && !f4fg_reset_quiesced())) return false;
+    g_expect_output_registration = ((g_ul_mode ^ g_ul_applied) & UL_OUT4K) != 0;
+    f4_pool_reclaim_pending();
+    if (g_f4fg_on) flog(UL_LOG, "upscale: FG quiesced before reset\n");
+    __atomic_or_fetch(&g_f4q_fg_hold, 1u, __ATOMIC_ACQ_REL);
+#endif
     g_ul_req_tsc = tsc();
     g_ul_req_s10 = __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_ACQUIRE); /* the calls inside it: from here */
     __atomic_store_n(&g_ul_req_open, true, __ATOMIC_RELEASE);
     g_ul_resets_req++;
-    *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING = 1; /* what the game's 0x852f9a0 does */
-    flog(UL_LOG, "upscale: game reset requested #%llu (%s; wanted %s, images made with %s; slot-10 calls so far %llu, "
+    __atomic_store_n(&g_ul_reset_arm, 1u, __ATOMIC_RELEASE);
+    flog(UL_LOG, "upscale: game reset requested #%llu, armed (%s; wanted %s, images made with %s; slot-10 calls so far %llu, "
                  "%llu inside resets)\n",
          (unsigned long long)g_ul_resets_req, why, ul_name(g_ul_mode), ul_name(g_ul_applied),
          (unsigned long long)__atomic_load_n(&g_ul_s10_calls, __ATOMIC_ACQUIRE),
@@ -550,6 +663,14 @@ static bool ul_same_size_reset(const char *why, bool say)
                  ul_name(g_ul_mode), ul_name(g_ul_applied), g_ul_removing || g_ul_stuck ? 1 : 0);
         return false;
     }
+#if G6_FSR4_F4
+    /* The F4r kit can also call here directly between polls. It retries on each tick. */
+    g_f4_reset_pending = true;
+#if G6_FSR4_FG
+    if (g_f4fg_on) f4fg_prehold();
+#endif
+    if (f4_reset_warming() || !f4_reset_drained()) return false;
+#endif
     return ul_request_reset(why, say);
 }
 
@@ -950,7 +1071,7 @@ static int64_t ul_fxo_off_at(uint64_t p)
 }
 
 static inline uint64_t ul_fxo_epoch(void) { return __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_ACQUIRE); }
-static inline bool ul_fxo_effect_on(void) { return ul_fx_cur_colour() != 0; }
+
 
 /* a live render of ours, no reset asked for, due or running */
 static bool ul_fxo_layout_ok(void)
@@ -1034,11 +1155,11 @@ static void ul_fxo_restore_now(const char *why)
     g_fxo.off_polls = 0;
 }
 
-/* the poll: the game's memory back - now if the effect is off (nothing uses the range), else at the next frame's end
+/* the poll: the game's memory back - even with the effect off, wait for the next frame end
  * the frame worker sees (a second at most, then now). true = done (or nothing to do) */
 static bool ul_fxo_restore_safe(const char *why)
 {
-    if (g_fxo.state == FXO_HELD && ul_fxo_effect_on() && !g_fxo.back_failed)
+    if (g_fxo.state == FXO_HELD && !g_fxo.back_failed)
     {
         if (!g_fxo.back_wanted)
         {
@@ -1380,6 +1501,14 @@ static void ul_fxo_check(void)
 /* with the live switches (the worker, twice a second) */
 static void ul_poll(void)
 {
+#if G6_FSR4_F4 && G6_FSR4_FG
+    ul_videoout_poll();
+    // A canceled request can outlive PRE. A later ordinary reclaim must
+    // finish its accounting even with the upscaler hook already removed.
+    if (g_reclaim_bytes && !f4_apply_reset_busy() && !f4fg_tearing_down() &&
+        !(__atomic_load_n(&g_f4q_fg_hold, __ATOMIC_ACQUIRE) & F4Q_HOLD_RESET_PRE))
+        f4_pool_reclaim_pending();
+#endif
     ul_haze_log();
     __atomic_store_n(&g_ul_hz_off, sw_on(UL_FLAG_NOHAZEFIX), __ATOMIC_RELEASE); /* read here, used by the render thread */
     if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE))
@@ -1404,6 +1533,12 @@ static void ul_poll(void)
     }
     if (!__atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE))
     {
+#if G6_FSR4_F4
+        g_f4_reset_pending = false;
+#if G6_FSR4_FG
+        g_fg_admitting = false;
+#endif
+#endif
         ul_fxo_reset_due("the Upscaler hook is out"); /* the L3+R3 effect's own memory */
         return;
     }
@@ -1416,11 +1551,55 @@ static void ul_poll(void)
 #if G6_FSR4_F4
     g_f4_reset_pending = g_ul_removing || (g_ul_stuck && !taa && g_ul_applied == UL_KEEP) ||
                          m != g_ul_applied || sw_on(F4R_RESET_FLAG);
-    warming = g_f4_reset_pending && f4_reset_warming();
-    /* v1.4.3e: on the way to ROCKSTAR NATIVE the chain is never used again. It goes back before the game's reset, with
-     * its last block over on the GPU, not after it */
-    if (g_ul_removing && !warming)
-        warming = !f4_reset_drained();
+#if G6_FSR4_FG
+    static uint32_t attempt_mode;
+    static uint64_t unposted;
+    static bool stalled;
+    if (!g_f4_reset_pending || attempt_mode != m)
+    {
+        stalled = false;
+        g_fg_admitting = false;
+        unposted = 0;
+    }
+    attempt_mode = m;
+    // Keep the mode for a game-initiated reset after give-up. No new
+    // worker attempt until a new pick (which also resets the try count).
+    const bool exhausted = m != g_ul_applied &&
+        (g_ul_stuck || (m == g_ul_mode && g_ul_tries >= UL_MAX_TRIES + UL_SLOW_TRIES));
+    if (exhausted || stalled) g_f4_reset_pending = false;
+    warming = stalled || (g_f4_reset_pending && f4fg_tearing_down());
+    if (g_f4_reset_pending && g_f4fg_on && !warming)
+    {
+        f4fg_prehold();
+        warming = !f4fg_reset_quiesced();
+    }
+    else
+        g_fg_admitting = false;
+#endif
+    const bool taa_warming = g_f4_reset_pending && f4_reset_warming();
+    /* Every requested reset can replace images referenced by the active chain. */
+    if (g_f4_reset_pending)
+        warming = taa_warming || !f4_reset_drained() || warming;
+#if G6_FSR4_FG
+    // Time only a quiet, unposted attempt. Busy game bytes and an open
+    // request own their hold independently of both admission deadlines.
+    const bool busy = f4_apply_reset_busy();
+    if (!g_fg_admitting || busy) unposted = 0;
+    else if (!warming && !unposted) unposted = tsc();
+    if (g_fg_admitting && !busy && ((warming && g_pre_timeout) ||
+        (!warming && unposted && TSC_NS(unposted, tsc()) >= 15000000000ull)))
+    {
+        if (!warming) flog(UL_LOG, "upscale: reset refused for 15 s, abandoning until next pick\n");
+        stalled = true;
+        g_fg_admitting = g_f4_reset_pending = false;
+        warming = true;
+        __atomic_store_n(&g_ul_mode, g_ul_applied, __ATOMIC_RELEASE);
+        if (sw_on(F4R_RESET_FLAG)) sw_set(F4R_RESET_FLAG, false);
+    }
+    if (g_reclaim_bytes && !g_f4_reset_pending && !busy && !f4fg_tearing_down() &&
+        (!g_f4fg_on || f4fg_reset_quiesced()))
+        f4_pool_reclaim_pending();
+#endif
 #endif
     if (!warming && m != g_ul_mode)
     {
@@ -1432,7 +1611,8 @@ static void ul_poll(void)
     /* the reset ran (the game cleared both bytes) */
     static uint64_t s10_seen = 0;
     const uint64_t s10 = __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_ACQUIRE);
-    const bool req_ran = g_ul_req_open && *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 &&
+    const bool req_ran = g_ul_req_open && !__atomic_load_n(&g_ul_reset_arm, __ATOMIC_ACQUIRE) &&
+                          *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 &&
                          *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0;
     /* v1.4.3e: both bytes are clear before the first frame with the remade images is recorded. Until that frame's
      * upscaler call has returned nothing here takes the reset as over (the hook stays, no chain or generator is built).
@@ -1504,11 +1684,11 @@ static void ul_poll(void)
     /* F4r (P2): the hand switch - one same-size reset a file (removed once seen) */
     if (!warming && sw_on(F4R_RESET_FLAG))
     {
-        sw_set(F4R_RESET_FLAG, false);
-        (void)ul_same_size_reset("F4r: same-size reset, " F4R_RESET_FLAG, true);
+        if (ul_same_size_reset("F4r: same-size reset, " F4R_RESET_FLAG, true))
+            sw_set(F4R_RESET_FLAG, false);
     }
     /* the wanted mode is not the one the images were made with: ask for the game's reset */
-    if (!warming && !g_ul_req_open && g_ul_mode != g_ul_applied)
+    if (!warming && !g_ul_stuck && !g_ul_req_open && g_ul_mode != g_ul_applied)
     {
         static uint32_t said_for = ~0u;
         static int said_slow = -1;

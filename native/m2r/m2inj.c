@@ -233,6 +233,23 @@ static int wr(pid_t pid, uintptr_t addr, const void *src, size_t n) {
     free(back);
     return ok ? 0 : -1;
 }
+static void resume_game(pid_t pid) {
+    for (int i = 0; i < 10; i++) {
+        kill(pid, SIGCONT);
+        sleep_ms(3);
+        if (proc_stopped(pid) == 0)
+            return;
+    }
+    if (proc_stopped(pid) == 1) {
+        out("WARNING: game still stopped after SIGCONT, retrying\n");
+        for (int i = 0; i < 40 && proc_stopped(pid) == 1; i++) {
+            kill(pid, SIGCONT);
+            sleep_ms(50);
+        }
+        if (proc_stopped(pid) == 1)
+            out("WARNING: game still stopped after 2 s of retries\n");
+    }
+}
 static int set_got(pid_t pid, uintptr_t got, uint64_t value) {
     int stopped = (kill(pid, SIGSTOP) == 0);
     if (stopped)
@@ -240,12 +257,7 @@ static int set_got(pid_t pid, uintptr_t got, uint64_t value) {
             sleep_ms(2);
     const int r = wr(pid, got, &value, 8);
     if (stopped)
-        for (int i = 0; i < 10; i++) {
-            kill(pid, SIGCONT);
-            sleep_ms(3);
-            if (proc_stopped(pid) == 0)
-                break;
-        }
+        resume_game(pid);
     return r;
 }
 static uintptr_t lib_sym(pid_t pid, const char *const *libs, int nlibs, const char *sym) {
@@ -279,7 +291,7 @@ uintptr_t M2INJ_STAGE(int pid, uintptr_t base, const struct m2inj_stage_in *in);
 int M2INJ_STAGE_POLL(int pid, uintptr_t base);
 static int g_hook_is_stage; /* the first stage is on the GOT slot (the handshake is polled, the watch is its bytes) */
 /* v1.2: try_install writes only REG_H2_END (0xb00) bytes of reg_shared, stopping strictly before VI-Patch Gyro Aim
- * (0xe7c6b00..0xe7c6c10), stage_shared (0xe7c6c40..0xe7c6d38), and VI-Patch ctx/rowtab (0xe7c7200..0xe7c7c18). */
+ * (0xe7c6b00..0xe7c6c10), stage_shared (0xe7c6c40..0xe7c6d40), and VI-Patch ctx/rowtab (0xe7c7200..0xe7c7c18). */
 _Static_assert(STAGE_VA_SHARED - VA_DATA >= __builtin_offsetof(struct reg_shared, h2) +
                                                REG_H2_MAX * sizeof(((struct reg_shared *)0)->h2[0]),
                "stage_shared overlaps the launch hook's allocation log");

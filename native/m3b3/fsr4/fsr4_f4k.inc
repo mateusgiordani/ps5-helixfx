@@ -463,13 +463,13 @@ static void f4k_refuse(int which, const char *why)
  * the frame generation path: the ring image just filled, CPU memory) */
 static void f4k_grab(const void *src, bool gpu_src, uint64_t seq)
 {
-    if (g_f4k.grab != 1 || !g_f4k.stage || !src)
+    if (__atomic_load_n(&g_f4k.grab, __ATOMIC_ACQUIRE) != 1 || !g_f4k.stage || !src)
         return;
     const uint64_t t0 = tsc();
     frame_copy(g_f4k.stage, src, (size_t)g_buf_bytes, gpu_src);
     g_f4k.copy_ns = TSC_NS(t0, tsc());
     g_f4k.grab_seq = seq;
-    g_f4k.grab = 2;
+    __atomic_store_n(&g_f4k.grab, 2, __ATOMIC_RELEASE);
 }
 /* the writer thread (mvview.inc), or the worker when there is none: the staged frame to its file, then its line */
 static void f4k_write_now(void)
@@ -492,13 +492,25 @@ static void f4k_write_now(void)
             p += w;
             left -= (size_t)w;
         }
-        close(fd);
+        if (close(fd) != 0) written = -1;
     }
     const unsigned long long ms = (unsigned long long)(TSC_NS(t0, tsc()) / 1000000ull);
     if (written == (int64_t)g_buf_bytes)
+    {
+        if (g_f4k.first_img < 0)
+            g_f4k.first_img = g_f4k.nimg;
+        if (g_f4k.step == g_f4k.again_step)
+            g_f4k.again_img = g_f4k.nimg;
+        if (g_f4k.sharp_step > 0 && g_f4k.step == g_f4k.sharp_step - 1)
+            g_f4k.sweep_base_img = g_f4k.nimg; /* s8.82: the sweep's shots are set against it */
+        ++g_f4k.nimg;
         f4k_mf("%s write_ms=%llu", g_f4k.line, ms);
+    }
     else
+    {
+        ++g_f4k.nfail;
         f4k_mf("%s write_ms=%llu FAILED=written-%lld", g_f4k.line, ms, (long long)written);
+    }
 }
 /* the frame gen set's images (loop_label_inline.inc capture_image, while g_cap_f4k_dir is set): their lines */
 static void f4k_fg_image_written(const char *file, uint64_t seq, const char *kind, uint32_t gens, int64_t bytes,
@@ -705,7 +717,7 @@ static void f4k_arm(bool rswitch)
         return f4k_refuse(which, "an FSR4 chain is being built");
     if (f4v_busy())
         return f4k_refuse(which, "a screenshot is being taken");
-    if (__atomic_load_n(&g_capture_left, __ATOMIC_ACQUIRE) > 0 || g_cap_write_req)
+    if (__atomic_load_n(&g_cap_owner, __ATOMIC_ACQUIRE) != CAP_IDLE)
         return f4k_refuse(which, "a frame capture runs");
     if (__atomic_load_n(&g_cal_state, __ATOMIC_ACQUIRE) != CAL_OFF)
         return f4k_refuse(which, "a calibration capture runs");
@@ -900,7 +912,7 @@ static void f4k_arm(bool rswitch)
     g_f4k.nimg = 0;
     g_f4k.nfail = 0;
     g_f4k.first_img = -1;
-    g_f4k.grab = 0;
+    __atomic_store_n(&g_f4k.grab, 0, __ATOMIC_RELEASE);
     g_f4k.f_mark = g_flips;
     g_f4k.st = F4K_ARMING;
     g_menu_open = false; /* the menu goes; the shots start F4K_ARM_FRAMES later */
@@ -949,7 +961,7 @@ static void f4k_arm_fg(void)
         return f4k_refuse(1, "Frame gen is not running this session");
     if (f4v_busy())
         return f4k_refuse(1, "a screenshot is being taken");
-    if (__atomic_load_n(&g_capture_left, __ATOMIC_ACQUIRE) > 0 || g_cap_write_req)
+    if (__atomic_load_n(&g_cap_owner, __ATOMIC_ACQUIRE) != CAP_IDLE)
         return f4k_refuse(1, "a frame capture runs");
     if (__atomic_load_n(&g_cal_state, __ATOMIC_ACQUIRE) != CAL_OFF)
         return f4k_refuse(1, "a calibration capture runs");
@@ -983,8 +995,13 @@ static void f4k_arm_fg(void)
             return f4k_refuse(1, "not enough memory beside Frame gen");
         }
     }
+    if (!cap_reserve(CAP_KIT))
+        return f4k_refuse(1, "a frame capture runs");
     if (!f4k_open_set(true))
+    {
+        __atomic_store_n(&g_cap_owner, CAP_IDLE, __ATOMIC_RELEASE);
         return f4k_refuse(1, "cannot make the folder in /data");
+    }
     g_f4k.t0 = tsc();
     g_f4k.nimg = 0;
     g_f4k.nfail = 0;
@@ -997,10 +1014,14 @@ static void f4k_arm_fg(void)
 }
 static void f4k_fg_finish(const char *why)
 {
+    if (!cap_retire(CAP_KIT)) return;
+    if (!why && (g_cap_failed || g_capture_index < 3u))
+        why = g_cap_failed ? "image write failed" : "no complete real-gen-real block";
     snprintf(g_cap_f4k_dir, sizeof(g_cap_f4k_dir), "%s", "");
     const unsigned long long s = (unsigned long long)(TSC_NS(g_f4k.t0, tsc()) / 1000000000ull);
     const int n = (int)g_capture_index;
     f4k_cap_free();
+    __atomic_store_n(&g_cap_owner, CAP_IDLE, __ATOMIC_RELEASE);
     f4k_mf("done=1 images=%d failed=%d total_s=%llu%s%s", n, why ? 1 : 0, s, why ? " note=" : "", why ? why : "");
     f4_mem_report("F4k: frame gen set staging freed", 0, true);
     if (why)
@@ -1291,26 +1312,19 @@ static void f4k_tick(void)
         F4L("F4k: step %d/%d %s: live after %.1f s; settled %u frames (%.1f fps%s); grabbing the next frame\n",
             g_f4k.step + 1, g_f4k.npicks, f4k_ups_key(pick), g_f4k.live_s, F4K_CHECK_FRAMES * F4K_SETTLE_CHECKS, fps,
             cms >= 0.0 ? ", chain GPU timed" : "");
-        g_f4k.grab = 1;
+        __atomic_store_n(&g_f4k.grab, 1, __ATOMIC_RELEASE);
         g_f4k.t_grab = now;
         g_f4k.st = F4K_GRAB;
         break;
     }
     case F4K_GRAB:
-        if (g_f4k.grab == 2)
+        if (__atomic_load_n(&g_f4k.grab, __ATOMIC_ACQUIRE) == 2)
         {
             /* the seq and the copy time go on the line now that the frame is in */
             const size_t ln = strlen(g_f4k.line);
             snprintf(g_f4k.line + ln, sizeof(g_f4k.line) - ln, " seq=%llu copy_ms=%llu",
                      (unsigned long long)g_f4k.grab_seq, (unsigned long long)(g_f4k.copy_ns / 1000000ull));
-            g_f4k.grab = 0;
-            if (g_f4k.first_img < 0)
-                g_f4k.first_img = g_f4k.nimg;
-            if (g_f4k.step == g_f4k.again_step)
-                g_f4k.again_img = g_f4k.nimg;
-            if (g_f4k.sharp_step > 0 && g_f4k.step == g_f4k.sharp_step - 1)
-                g_f4k.sweep_base_img = g_f4k.nimg; /* s8.82: the sweep's shots are set against it */
-            g_f4k.nimg++;
+            __atomic_store_n(&g_f4k.grab, 0, __ATOMIC_RELEASE);
             F4L("F4k: step %d/%d %s: grabbed frame %llu (copy %llu ms) -> %s\n", g_f4k.step + 1, g_f4k.npicks,
                 f4k_ups_key(g_f4k.picks[g_f4k.step]), (unsigned long long)g_f4k.grab_seq,
                 (unsigned long long)(g_f4k.copy_ns / 1000000ull), g_f4k.file);
@@ -1327,7 +1341,7 @@ static void f4k_tick(void)
         }
         else if (TSC_NS(g_f4k.t_grab, now) > F4K_GRAB_TIMEOUT_S * 1000000000ull)
         {
-            g_f4k.grab = 0;
+            __atomic_store_n(&g_f4k.grab, 0, __ATOMIC_RELEASE);
             F4L("F4k: step %d/%d: FAILED - no frame came in %llu s\n", g_f4k.step + 1, g_f4k.npicks,
                 F4K_GRAB_TIMEOUT_S);
             f4k_mf("step ups=%s failed=no-frame", f4k_ups_key(g_f4k.picks[g_f4k.step]));
@@ -1347,11 +1361,6 @@ static void f4k_tick(void)
             f4k_fg_finish("no generated frames now (Mode)");
             break;
         }
-        if (__atomic_load_n(&g_capture_left, __ATOMIC_ACQUIRE) > 0 || g_cap_write_req)
-        {
-            f4k_fg_finish("a frame capture runs");
-            break;
-        }
         f4_mem_report("F4k: before the frame gen set's staging", 3ull * g_buf_bytes, true);
         g_capture_index = 0;
         snprintf(g_cap_f4k_dir, sizeof(g_cap_f4k_dir), "%s", g_f4k.dir);
@@ -1364,25 +1373,15 @@ static void f4k_tick(void)
         __atomic_store_n(&g_capture_left, CAPTURE_TRIES, __ATOMIC_RELEASE);
         F4L("F4k: frame gen set: capture armed (%d staging images)\n", g_cap_n);
         g_f4k.t_step = now;
-        g_f4k.f_check = 0; /* F4K_FG_RUN: when both "over" signs were first seen */
         g_f4k.st = F4K_FG_RUN;
         break;
     case F4K_FG_RUN:
-        /* the present thread ends a complete set with g_capture_left = 0 and THEN g_cap_write_req = true: over only
-         * when both have said so for 200 ms (never freeing the staging under a set about to be written) */
-        if (__atomic_load_n(&g_capture_left, __ATOMIC_ACQUIRE) == 0 && !g_cap_write_req)
+        if (TSC_NS(g_f4k.t_step, now) > F4K_FG_TIMEOUT_S * 1000000000ull)
         {
-            if (g_f4k.f_check == 0)
-                g_f4k.f_check = now;
-            else if (TSC_NS(g_f4k.f_check, now) > 200000000ull && !g_cap_write_req)
-                f4k_fg_finish(g_capture_index >= 3u ? nullptr : "no complete real-gen-real block");
+            __atomic_store_n(&g_cap_cancel, true, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_capture_left, 0, __ATOMIC_RELEASE);
         }
-        else
-        {
-            g_f4k.f_check = 0;
-            if (TSC_NS(g_f4k.t_step, now) > F4K_FG_TIMEOUT_S * 1000000000ull && !g_cap_write_req)
-                __atomic_store_n(&g_capture_left, 0, __ATOMIC_RELEASE); /* given up: over after the 200 ms above */
-        }
+        f4k_fg_finish(nullptr); /* waits for both present and writer */
         break;
     default:
         break;
