@@ -127,6 +127,12 @@ static uint64_t g_ul_req_s10 = 0; /* g_ul_s10_reset_calls when the last reset wa
 static volatile uint64_t g_ul_latches = 0;         /* new modes taken over inside a reset */
 static volatile uint32_t g_ul_s10_last[3] = {};    /* the last call in a reset: mode, +0x90 bits, +0x94 bits */
 static uint64_t g_ul_resets_req = 0, g_ul_req_tsc = 0;
+/* v1.4.3e: the game's upscaler calls that returned, and their count at the last slot-10 call inside a reset. Both are
+ * written on the game's render thread. A reset is over for us only once a frame made after it got that far */
+static volatile uint64_t g_ul_applies = 0, g_ul_reset_applies = 0;
+/* the same with the game's flips (flip_hook, paused or not): a screen without the upscaler (title, loading) */
+static volatile uint64_t g_ul_flips = 0, g_ul_reset_flips = 0;
+static constexpr uint64_t UL_RESET_FLIPS = 60; /* far more than the frames queued before the reset */
 static bool g_ul_req_open = false;
 static volatile int g_ul_tries = 0; /* requests for the wanted mode (the menu reads it: ul_menu_state) */
 static uint64_t g_ul_next_try = 0;   /* tsc: the next slow request */
@@ -191,6 +197,8 @@ static void ul_slot10_hook(uint64_t self)
         g_ul_s10_last[0] = m;
         g_ul_s10_last[1] = ul_ld32(self, 0x90);
         g_ul_s10_last[2] = ul_ld32(self, 0x94);
+        __atomic_store_n(&g_ul_reset_applies, __atomic_load_n(&g_ul_applies, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ul_reset_flips, __atomic_load_n(&g_ul_flips, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
         __atomic_add_fetch(&g_ul_s10_reset_calls, 1u, __ATOMIC_RELEASE);
     }
     __atomic_add_fetch(&g_ul_s10_calls, 1u, __ATOMIC_RELEASE);
@@ -217,6 +225,7 @@ static void ul_apply_after(uint64_t a, uint64_t b)
 {
     if (!g_ul_ready || b != MV_OBJ_FALLBACK || !mv_plausible(a) || !mv_plausible(b))
         return;
+    __atomic_add_fetch(&g_ul_applies, 1u, __ATOMIC_RELEASE);
     const uint64_t obj = *(const volatile uint64_t *)(uintptr_t)a; /* returned[+0] */
     const uint64_t desc = mv_ld(mv_ld(mv_ld(obj, 8), 0x28), 0x18);
     uint32_t tw = 0, th = 0;
@@ -262,6 +271,7 @@ static bool ul_taa_wanted(void)
 /* the wanted mode from the switches (the worker's switch cache) */
 #if G6_FSR4_F4
 static bool f4_reset_warming();
+static bool f4_reset_drained();
 static bool g_f4_reset_pending;
 #endif
 static uint32_t ul_switch_mode(void)
@@ -379,8 +389,8 @@ static void ul_start_native(void)
     {
         if (sw_on("/data/ps5-fg-upscaler-helixsr-k-hybrid"))
         {
-            sw_set(UL_FLAG_720, true);
-            sw_set(UL_FLAG_1080, false);
+            // An explicit 1080P pick survives restart. Older Hybrid saves default to 720P.
+            sw_set(UL_FLAG_720, !sw_on(UL_FLAG_1080));
             sw_set(UL_FLAG_OUT4K, true);
         }
         else if (sw_on("/data/ps5-fg-upscaler-helixsr-k") && !sw_on("/data/ps5-fg-hxk-native-4k"))
@@ -1407,6 +1417,10 @@ static void ul_poll(void)
     g_f4_reset_pending = g_ul_removing || (g_ul_stuck && !taa && g_ul_applied == UL_KEEP) ||
                          m != g_ul_applied || sw_on(F4R_RESET_FLAG);
     warming = g_f4_reset_pending && f4_reset_warming();
+    /* v1.4.3e: on the way to ROCKSTAR NATIVE the chain is never used again. It goes back before the game's reset, with
+     * its last block over on the GPU, not after it */
+    if (g_ul_removing && !warming)
+        warming = !f4_reset_drained();
 #endif
     if (!warming && m != g_ul_mode)
     {
@@ -1418,8 +1432,26 @@ static void ul_poll(void)
     /* the reset ran (the game cleared both bytes) */
     static uint64_t s10_seen = 0;
     const uint64_t s10 = __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_ACQUIRE);
-    if (g_ul_req_open && *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 &&
-        *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0)
+    const bool req_ran = g_ul_req_open && *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 &&
+                         *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0;
+    /* v1.4.3e: both bytes are clear before the first frame with the remade images is recorded. Until that frame's
+     * upscaler call has returned nothing here takes the reset as over (the hook stays, no chain or generator is built).
+     * A reset with no slot-10 call inside it took no mode: nothing to wait for. Nor on a screen that never calls the
+     * upscaler: its flips say that the game goes on */
+    const bool req_frame = s10 == g_ul_req_s10 ||
+                           __atomic_load_n(&g_ul_applies, __ATOMIC_ACQUIRE) !=
+                               __atomic_load_n(&g_ul_reset_applies, __ATOMIC_ACQUIRE) ||
+                           __atomic_load_n(&g_ul_flips, __ATOMIC_ACQUIRE) -
+                                   __atomic_load_n(&g_ul_reset_flips, __ATOMIC_ACQUIRE) >= UL_RESET_FLIPS;
+    static uint64_t late_said = 0;
+    if (req_ran && !req_frame && late_said != g_ul_resets_req && TSC_NS(g_ul_req_tsc, tsc()) >= 1000000000ull)
+    {
+        late_said = g_ul_resets_req;
+        flog(UL_LOG, "upscale: reset #%llu ran, but %.0f ms after the request the game has not finished a frame with "
+                     "its new images - waiting for it\n",
+             (unsigned long long)g_ul_resets_req, (double)TSC_NS(g_ul_req_tsc, tsc()) / 1e6);
+    }
+    if (req_ran && req_frame)
     {
         __atomic_store_n(&g_ul_req_open, false, __ATOMIC_RELEASE);
         __atomic_add_fetch(&g_ul_resets_done, 1u, __ATOMIC_RELEASE); /* mvfg_poll looks for the UI layer again */

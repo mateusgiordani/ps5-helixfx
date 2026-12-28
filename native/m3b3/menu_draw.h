@@ -290,7 +290,7 @@ static const char *const MD_UPS_HELP[UPS_COUNT] = {
     "DLSS Model E via HelixSR (BYOF). Loads user bundles\nfrom /data/helixsr/*.hxbin. Missing pair: GAME TAA.",
 #if G6_HELIXSR_K_BYOF
     "DLSS Model K via HelixSR (BYOF, per resolution).\nLoads HXPS5K01 from /data/helixsr. Missing: GAME TAA.",
-    "Model K Hybrid: 720P to 1440P, then 4K.\nNeeds the 720P to 1440P Model K pack.",
+    "Model K Hybrid: 720P or 1080P to 1440P, then 4K.\nNeeds a matching Model K pack for 1440P.",
 #endif
     "PSSR, kept on this PS5 Pro (/data/ps5-fg-keep-pssr).\nShown only: it cannot be changed here."};
 #if G6_HELIXSR_K_BYOF
@@ -528,6 +528,18 @@ static const md_item MD_IT[IT_COUNT] = {
 };
 static_assert(FAN_NVALS == 6, "the Fan row's values are k_fan_names");
 /* the Render resolution row's values, the highest first: the row starts at the one the game launched with */
+#if G6_HELIXSR_K_BYOF
+static inline const char *md_k_output_help(int ups)
+{
+    return ups == UPS_HELIXSR_K_HYBRID ? "K HYBRID runs at 4K.\nChoose K for 1440P."
+                                       : "K runs at 1440P.\nChoose K HYBRID for 4K.";
+}
+/* Visible order is 720P then 1080P. Internal switches use 2 and 1 respectively. */
+static inline int md_k_input(int mask, int row)
+{
+    return (mask & 1) && row == 0 ? 2 : 1;
+}
+#endif
 static const char *const MD_RENDER_VALS[3] = {"1440P", "1080P", "720P"};
 /* the help of the rows whose values differ most: one a value */
 #if G6_FSR4_F4 /* F4d: what each mode does with frame generation off (loop_label_inline.inc: gens forced 0) */
@@ -811,6 +823,7 @@ struct md_state
     int vp_note_item = -1;
     const char *vp_note_help = nullptr;
 #if G6_HELIXSR_K_BYOF
+    int k_inputs = -1; /* -1 ordinary Render row, otherwise eligible 1440p pack bits */
     bool hxk_hybrid = false;  /* K HYBRID's pack is there: the Hybrid finish row */
     bool ls1_pack = false;    /* the player's ls1.pack is there: the row offers LS1 */
     bool ls1_refused = false; /* LS1 is picked, but its pack or memory did not do: EASU runs */
@@ -1040,8 +1053,17 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             for (int j = 0; j < MD_MAX_VALS; j++)
                 it.vals[j] = j < it.nvals ? MD_RENDER_VALS[top + j] : nullptr;
 #if G6_HELIXSR_K_BYOF
-            if (s.v[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID)
-                it.greyed = true, it.help = "K HYBRID uses 720P input for 4K output.";
+            if (s.k_inputs >= 0)
+            {
+                it.nvals = s.k_inputs == 3 ? 2 : 1;
+                for (int j = 0; j < MD_MAX_VALS; ++j)
+                    it.vals[j] = j >= it.nvals ? nullptr : !s.k_inputs ? "UNAVAILABLE" : MD_RENDER_VALS[md_k_input(s.k_inputs, j)];
+                it.greyed = s.k_inputs != 3;
+                it.help = !s.k_inputs ? "No matching Model K pack.\nNeeds a valid pack for 1440P."
+                        : s.k_inputs == 1 ? "Only the 720P to 1440P pack is available.\nAdd the 1080P pack to switch inputs."
+                        : s.k_inputs == 2 ? "Only the 1080P to 1440P pack is available.\nAdd the 720P pack to switch inputs."
+                        : "Choose the Model K input for the 1440P pass.\nHybrid finishes at 4K.";
+            }
             else
 #endif
             if (s.render_off)

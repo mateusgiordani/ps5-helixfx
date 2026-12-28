@@ -7,10 +7,109 @@
 #include <map>
 #include <set>
 #include <string>
-enum { IT_UPSCALER, UPS_HELIXSR_K = 5, UPS_HELIXSR_K_HYBRID, OUT_1440, OUT_4K };
-static int g_ival[1], g_render_size, g_out_pick;
-static bool menu_k_native_4k;
+namespace menu {
+#define G6_MVVIEW 1
+#define G6_HELIXSR_K_BYOF 1
+#define MENU_UPS_LIVE(v) ((v) != UPS_OFF)
+#define flog(...) ((void)0)
+enum { IT_UPSCALER, UPS_OFF, UPS_TAA, UPS_HELIXSR_K = 5, UPS_HELIXSR_K_HYBRID, OUT_1440, OUT_4K };
+static int g_ival[1], g_render_size, g_out_pick, mask;
+static unsigned g_menu_values, g_menu_values_applied, g_ul_boot_rh;
+static bool menu_k_native_4k, g_ul_ready, g_ab, g_ab_pick;
+static bool ab_compare_on(bool on) { return on; }
+static bool menu_out_live() { return g_ul_ready && g_ul_boot_rh != 720; }
+static unsigned hxk_input_mask() { return mask; }
+static bool hxk_f4_any_present() { return mask != 0; }
+static std::set<std::string> switches;
+static bool sw_on(const char *key) { return switches.count(key); }
+static void sw_set(const char *key, bool on) { if (on) switches.insert(key); else switches.erase(key); }
+static bool flag_on(const char *key) { return switches.count(std::string("/data/ps5-fg-") + key); }
+static void flag_set(const char *key, bool on) { sw_set((std::string("/data/ps5-fg-") + key).c_str(), on); }
 #include "sizes.inc"
+#undef flog
+#undef MENU_UPS_LIVE
+#undef G6_HELIXSR_K_BYOF
+#undef G6_MVVIEW
+
+static void test()
+{
+    g_ul_ready = true;
+    for (int ups : {UPS_HELIXSR_K, UPS_HELIXSR_K_HYBRID})
+    for (int boot : {1440, 1080, 720})
+    for (mask = 0; mask <= 3; ++mask)
+    for (int pick : {0, 1, 2})
+    for (bool keep : {false, true}) {
+        const bool hybrid = ups == UPS_HELIXSR_K_HYBRID;
+        g_ul_boot_rh = boot;
+        const int eligible = boot == 720 ? mask & 1 : mask;
+        const bool allowed = eligible && !(hybrid && boot == 720);
+        assert(menu_k_allowed(ups) == allowed);
+        switches.clear();
+        sw_set(UL_FLAG_KEEP, keep);
+        g_menu_values = g_menu_values_applied = 0;
+        g_ival[0] = ups;
+        g_out_pick = hybrid ? OUT_4K : OUT_1440;
+        g_render_size = pick;
+        const bool fixed = menu_k_sizes();
+        assert(fixed == !(hybrid && boot == 720));
+        if (!allowed) {
+            assert(!g_menu_values && g_render_size == pick);
+            continue;
+        }
+        const int current = pick ? pick : boot == 1080 ? 1 : boot == 720 ? 2 : 0;
+        const int expected = eligible == 2 || (eligible == 3 && current == 1) ? 1 : 2;
+        assert(g_render_size == expected && g_menu_values == unsigned(current != expected));
+        write_picks();
+        g_menu_values_applied = g_menu_values;
+        assert(sw_on(UL_FLAG_1080) == (expected == 1) && sw_on(UL_FLAG_720) == (expected == 2));
+        assert(sw_on(UL_FLAG_OUT4K) == hybrid);
+        for (int reopen = 0; reopen < 2; ++reopen) {
+            const auto before = switches;
+            read_picks();
+            assert(g_ival[0] == ups && menu_k_sizes() && g_render_size == expected);
+            assert(g_menu_values == g_menu_values_applied);
+            write_picks(); // unrelated row changed
+            assert(switches == before);
+            ul_start_native();
+            if (!keep) {
+                assert(!sw_on(UL_FLAG_720) && !sw_on(UL_FLAG_1080) && !sw_on(UL_FLAG_OUT4K));
+                break;
+            }
+            assert(switches == before);
+        }
+    }
+    // Legacy Hybrid defaults and conflicting flags.
+    switches = {UL_FLAG_TAA, UL_FLAG_KEEP, "/data/ps5-fg-upscaler-helixsr-k-hybrid"};
+    ul_start_native();
+    assert(sw_on(UL_FLAG_720) && sw_on(UL_FLAG_OUT4K) && !sw_on(UL_FLAG_1080));
+    sw_set(UL_FLAG_1080, true);
+    ul_start_native();
+    assert(!sw_on(UL_FLAG_720) && sw_on(UL_FLAG_1080) && sw_on(UL_FLAG_OUT4K));
+    // A pack rescan queues one write, ends R1, and cannot cause a later surprise reset.
+    g_ul_boot_rh = 1080;
+    mask = 3;
+    read_picks();
+    g_menu_values = g_menu_values_applied = 0;
+    assert(menu_k_sizes() && g_render_size == 1 && !g_menu_values);
+    mask = 1;
+    g_ab = true;
+    assert(menu_k_sizes() && g_render_size == 2 && g_menu_values == 1 && g_ab_pick);
+    assert(menu_k_sizes() && g_menu_values == 1);
+    write_picks();
+    g_menu_values_applied = 1;
+    read_picks();
+    assert(menu_k_sizes() && g_render_size == 2 && g_menu_values == 1);
+    g_ul_ready = false;
+    mask = 2;
+    assert(!menu_k_allowed(UPS_HELIXSR_K) && !menu_k_sizes() && g_menu_values == 1);
+    g_ul_ready = true;
+    assert(menu_k_sizes() && g_render_size == 1 && g_menu_values == 2);
+    g_ival[0] = UPS_HELIXSR_K;
+    menu_k_native_4k = true;
+    assert(!menu_k_sizes() && g_out_pick == OUT_4K);
+    puts("K launch, mask, reopen, rescan and Keep after restart PASS");
+}
+} // namespace menu
 
 using VkCommandBuffer = int;
 using VkDescriptorSet = int;
@@ -70,7 +169,7 @@ static void vkCmdDispatch(int, unsigned x, unsigned y, unsigned z)
 
 // The finish's switches, its fallback and its build steps, from the same source.
 namespace finish {
-enum { F4_NVAR = 7 };
+enum { F4_NVAR = 8 };
 static constexpr uint32_t HXK_LS1_BYTES = 44237056;
 namespace ls1 { enum { SHARPNESS = 5 }; }
 static std::set<std::string> flags;
@@ -78,7 +177,7 @@ static bool sw_on(const char *p) { assert(strlen(p) < 64); return flags.count(p)
 static struct { uint32_t scratch; } f4_var_tab[F4_NVAR];
 static struct { bool hybrid, ls1; int spatial_built, ls1_built; } hxk_live;
 static struct { int step; bool pipe[35]; } g_f4;
-static uint32_t hxk_hybrid_bytes;
+static uint32_t hxk_hybrid_bytes[2];
 static int logs, fail_at, easu, passes, spatials, fail_spatial = -1;
 #define F4L(...) (++logs, (void)snprintf(nullptr, 0, __VA_ARGS__))
 #define flog(p, ...) ((void)(p), (void)snprintf(nullptr, 0, __VA_ARGS__))
@@ -104,7 +203,8 @@ static bool stage(int k)
 static int build(bool with_ls1, int fail) // steps taken for stage 34, 0: the chain failed
 {
     hxk_ls1_ready = with_ls1;
-    hxk_hybrid_bytes = 1000 + (with_ls1 ? HXK_LS1_BYTES : 0);
+    hxk_hybrid_bytes[1] = 2000 + (with_ls1 ? HXK_LS1_BYTES : 0);
+    hxk_hybrid_bytes[0] = 1000 + (with_ls1 ? HXK_LS1_BYTES : 0);
     hxk_live = {true, with_ls1, 0, 0};
     g_f4 = {34, {}};
     logs = easu = passes = spatials = 0;
@@ -166,9 +266,15 @@ static void test()
     assert(build(true, -1) == 7 && passes == 3 && hxk_live.ls1 && hxk_live.ls1_built == 3);
     for (int i = 0; i < 3; ++i) { // any LS1 pipeline fails: EASU, its smaller size, one log line, no failed chain
         assert(build(true, i) == i + 5 && passes == i + 1 && logs == 1);
-        assert(!hxk_live.ls1 && !hxk_ls1_ready && hxk_hybrid_bytes == 1000 && f4_var_tab[6].scratch == 1000);
+        assert(!hxk_live.ls1 && !hxk_ls1_ready && hxk_hybrid_bytes[0] == 1000 && hxk_hybrid_bytes[1] == 2000 && f4_var_tab[7].scratch == 2000 && f4_var_tab[6].scratch == 1000);
     }
-    assert(!hxk_ls1_drop("again") && hxk_hybrid_bytes == 1000);
+    assert(!hxk_ls1_drop("again") && hxk_hybrid_bytes[0] == 1000 && hxk_hybrid_bytes[1] == 2000 && f4_var_tab[7].scratch == 2000);
+    for (int i : {0, 1}) {
+        assert(build(true, -1) == 7);
+        hxk_hybrid_bytes[i] = 0;
+        assert(hxk_ls1_drop("pool refusal") && !hxk_ls1_drop("again"));
+        assert(!f4_var_tab[6+i].scratch && f4_var_tab[7-i].scratch == (i ? 1000u : 2000u));
+    }
     assert(build(true, -2) == 0); // EASU itself failed, as before
 }
 } // namespace finish
@@ -242,13 +348,7 @@ int main()
 {
     finish::test();
     sets::test();
-    g_ival[0] = UPS_HELIXSR_K_HYBRID;
-    assert(menu_k_sizes() && g_render_size == 2 && g_out_pick == OUT_4K);
-    g_ival[0] = UPS_HELIXSR_K;
-    assert(menu_k_sizes() && g_out_pick == OUT_1440);
-    menu_k_native_4k = true;
-    g_out_pick = OUT_4K;
-    assert(!menu_k_sizes() && g_out_pick == OUT_4K);
+    menu::test();
     for (int i=0; i<35; ++i) g_f4.pipe[i] = g_f4.pl[i] = i;
     for (int i=0; i<4; ++i) hxk_live.set_out[i] = i;
     hxk_live.easu = 99;

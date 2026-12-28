@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Private HXPS5K01 BYOF pack from a local k_frame_prep recording."""
 import argparse
+from hashlib import sha256
 from pathlib import Path
 import re
 import struct
@@ -8,7 +9,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'helixsr'))
-from k_nt_replay import variant
+from k_nt_replay import SHAPES, variant
 import ro_weights
 
 AUX = ['expo_sum.spv', 'dump_reduce.spv', 'dump_expo.spv', 'dump_input.spv', 'dump_keep.spv']
@@ -32,6 +33,7 @@ def names(folder):
 # input by the verified recording, never by a filename or scaling ratio.
 PINS = {
     (1280, 720, 2560, 1440): (0x763cbbb2, 0xfcb5ecf4, 0xf1df3bde),
+    (1920, 1080, 2560, 1440): (0x763cbbb2, 0x4f34b80b, 0x297a050f),
     (1280, 720, 3840, 2160): (0x16f65d72, 0x09d50d0d, 0x92050c73),
 }
 
@@ -54,6 +56,9 @@ def build(folder, kernels, wave32, nt, validator, expected=None, ro=False):
     for i,name in enumerate(names(folder)):
         blob = ((folder if i < 5 else kernels)/name).read_bytes()
         if i == 32:
+            shape = 'L4' if h == 2160 else 'L1080_1440' if lh == 1080 else 'L1440'
+            if (name, sha256(blob).hexdigest()) != SHAPES[shape]:
+                raise ValueError('K output shader does not match the recorded pair')
             blob = variant(blob, nt)
         if ro and i-5 in ro_weights.STAGES:
             blob = ro_weights.rewrite(blob, i-5)

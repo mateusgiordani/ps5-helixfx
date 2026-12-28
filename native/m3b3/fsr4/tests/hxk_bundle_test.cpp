@@ -27,6 +27,24 @@ int main(int argc,char **argv){
         x=h; x.magic[5]++; reject(x);
         x=h; x.n_stages--; reject(x);
         x=h; x.lw++; reject(x);
+        if(h.oh==1440){
+            x=h; x.lw=h.lh==720?1920:1280; x.lh=h.lh==720?1080:720;
+            reject(x); // even with a recomputed header checksum
+            // All validated output flavours, including RO, which leaves part 34 unchanged.
+            const uint32_t pins[2][4]={{0x6b374172u,0xaf4051b6u,0xdd95a063u,0x38f07957u},
+                                       {0x18dec413u,0x6181f157u,0x757164e6u,0x145b73aau}};
+            for(unsigned flavour=0;flavour<4;++flavour) for(unsigned ro=0;ro<2;++ro){
+                x=h;
+                x.flags=HXK_MVLO|HXK_RG16F|(flavour&1)|((flavour&2)<<1)|(ro<<4);
+                x.part[34].hash=pins[h.lh==1080][flavour];
+                x.hash=hxk_hash(&x,offsetof(HxkHeader,hash));
+                assert(hxk_header_ok(&x,x.bytes));
+                x.part[34].hash=pins[h.lh==720][flavour]; reject(x);
+                x.part[34].hash=pins[h.lh==1080][flavour^2]; reject(x);
+                x.part[34].hash=pins[h.lh==1080][flavour^1]; reject(x);
+            }
+            for(unsigned i=0;i<2;i++){ x=h; x.part[i].hash^=1; reject(x); }
+        }
         x=h; x.ow++; reject(x);
         x=h; x.hash++; assert(!hxk_header_ok(&x,x.bytes));
         assert(hxk_expo_bytes(&h)==HXK_EXPO_SMALL && h.layout.expo*4<=HXK_EXPO_SMALL);

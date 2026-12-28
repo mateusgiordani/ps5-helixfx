@@ -3335,7 +3335,8 @@ int main(int argc, char **argv)
     md_state hybrid = f5d_state(true, false, false, 1, MODE_LOCK60_FG);
     hybrid.render_top = 0;
     hybrid.v[IT_UPSCALER] = UPS_HELIXSR_K_HYBRID;
-    hybrid.v[IT_RENDER] = 2;
+    hybrid.k_inputs = 1;
+    hybrid.v[IT_RENDER] = 0;
     hybrid.v[IT_OUTPUT] = OUT_4K;
     const int rows[] = {IT_UPSCALER, IT_RENDER, IT_F4TAA};
     md_page_set(4, rows, 3, hybrid);
@@ -3343,6 +3344,21 @@ int main(int argc, char **argv)
     CHECK(g_md_rows[4][1].greyed && !g_md_rows[4][2].greyed, "fixed input and live TAA control");
     check_help(MD_UPS_HELP[UPS_HELIXSR_K_HYBRID], "K Hybrid");
     test_hybrid_finish(hybrid);
+    for (int ups = UPS_HELIXSR_K; ups <= UPS_HELIXSR_K_HYBRID; ++ups)
+    for (int mask = 0; mask <= 3; ++mask)
+    for (int top = 0; top <= 1; ++top)
+    {
+        hybrid.render_top = top;
+        hybrid.v[IT_UPSCALER] = ups;
+        hybrid.k_inputs = mask;
+        md_page_set(4, rows, 3, hybrid);
+        const auto &r = g_md_rows[4][1];
+        CHECK(r.greyed == (mask != 3) && r.nvals == (mask == 3 ? 2 : 1), "K input count and gate");
+        CHECK(!strcmp(r.vals[0], !mask ? "UNAVAILABLE" : mask == 2 ? "1080P" : "720P"), "K first input");
+        CHECK(mask == 3 ? !strcmp(r.vals[1], "1080P") : !r.vals[1], "K second input");
+        check_help(r.help, "K render");
+        check_help(md_k_output_help(ups), "K output");
+    }
 #endif
     if (argc == 3 && strcmp(argv[1], "--dump") == 0)
         return dump_main(argv[2]);

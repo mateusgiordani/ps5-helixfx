@@ -185,6 +185,15 @@ static void page_samples(const int *v, bool hdr, int out_now, int render_top)
     s.save_help = "Saves these settings as a .txt file in /data/ps5-fg-\npresets/: it joins the Preset row. Share it with others.";
     s.out_now = out_now >= 0 ? out_now : v[IT_OUTPUT];
     s.render_top = render_top;
+#if G6_HELIXSR_K_BYOF
+    if (v[IT_UPSCALER] == UPS_HELIXSR_K || v[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID)
+    {
+        s.hxk_hybrid = true;
+        s.k_inputs = 3;
+        s.v[IT_RENDER] = v[IT_RENDER] == 1 ? 1 : 0;
+        s.out_now = s.v[IT_OUTPUT] = v[IT_UPSCALER] == UPS_HELIXSR_K ? OUT_1440 : OUT_4K;
+    }
+#endif
     s.pro = getenv("MD_PRO") != nullptr;         /* MD_PRO=1: a PS5 Pro (the Upscaling page's first row) */
     s.pro_taa = getenv("MD_PRO_TAA") != nullptr; /* MD_PRO_TAA=1: launched in the Pro's TAA mode */
     const bool live_ups = v[IT_UPSCALER] > UPS_OFF && v[IT_UPSCALER] < MD_UPS_PICK; /* menu.inc MENU_UPS_LIVE */
@@ -196,8 +205,12 @@ static void page_samples(const int *v, bool hdr, int out_now, int render_top)
         /* "Now:" follows the Render and Output rows' values */
         static const char *const RENDER[3] = {"2560x1440", "1920x1080", "1280x720"};
         static char ups[128], ren[128];
-        const char *r = RENDER[v[IT_RENDER] >= 0 && v[IT_RENDER] <= 2 ? v[IT_RENDER] : 1];
-        const char *o = v[IT_OUTPUT] == 1 ? "3840x2160" : "2560x1440";
+        int input = v[IT_RENDER];
+#if G6_HELIXSR_K_BYOF
+        if (s.k_inputs >= 0) input = md_k_input(s.k_inputs, s.v[IT_RENDER]);
+#endif
+        const char *r = RENDER[input >= 0 && input <= 2 ? input : 1];
+        const char *o = s.v[IT_OUTPUT] == 1 ? "3840x2160" : "2560x1440";
         snprintf(ups, sizeof(ups), "%s\nNow: %s → %s.", MD_UPS_TAA_L1, r, o);
         snprintf(ren, sizeof(ren), "Below the output: more fps, a softer picture.\nNow: %s → %s.", r, o);
         s.ups_help = ups;
@@ -213,6 +226,14 @@ static void page_samples(const int *v, bool hdr, int out_now, int render_top)
         s.ups_help = ups;
         s.render_help = ren;
     }
+#if G6_HELIXSR_K_BYOF
+    if (s.k_inputs >= 0)
+    {
+        s.out_off = true;
+        s.out_off_help = md_k_output_help(v[IT_UPSCALER]);
+        s.ups_help = MD_UPS_HELP[v[IT_UPSCALER]];
+    }
+#endif
     /* MD_UPS_HELP="line 1|line 2": a live help text (menu.inc menu_ups_helps) to check and look at */
     static char env_help[256];
     if (const char *e = getenv("MD_UPS_HELP"))

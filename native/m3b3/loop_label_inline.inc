@@ -3367,6 +3367,9 @@ static bool off_direct_ok(void)
 typedef uint64_t (*fn6)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
+#if G6_MVVIEW
+    __atomic_add_fetch(&g_ul_flips, 1u, __ATOMIC_RELEASE); /* v1.4.3e: ul_poll, a reset's first frames */
+#endif
     if (g_loop_ready && !g_stopped)
     {
         dcbp_at_flip(a, b, c); /* dcbprobe (armed only): the game's frame, before our label and chain go in */

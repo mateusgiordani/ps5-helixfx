@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../f4_load.h"
 #include <cassert>
+#include <initializer_list>
 #include <cstring>
 #define F4L(...) ((void)0)
-#define F4_NVAR 4
+#define F4_NVAR 5
 #define F4_RING 2u
 #define F4_MARK_BLOCKS 120u
 #define TSC_NS(a,b) ((b)-(a))
@@ -12,7 +13,8 @@ static struct Key {uint32_t lw,lh,ow,oh;} K{1280,720,3840,2160};
 struct Kernel {const void *spv;};
 struct Variant {uint32_t lw,lh,ow,oh; int family,scratch,nk; Kernel k[1];};
 static Variant f4_var_tab[]={{1280,720,3840,2160,2,1,1,{}},{1280,720,3840,2160,1,1,1,{}},
-                             {1920,1080,3840,2160,2,1,1,{}},{1280,720,3840,2160,4,236,35,{}}};
+                             {1920,1080,3840,2160,2,1,1,{}},{1280,720,3840,2160,4,236,35,{}},
+                             {1920,1080,3840,2160,4,236,35,{}}};
 static struct { int max_extent_2d,phase,mode_prev,var=-1,step,base=1,bytes;
     const char *failure[F4_NVAR]; bool failed[F4_NVAR],retried[F4_NVAR],left_out[F4_NVAR],dead,said_inflight; uint64_t last_want,drain_t0,drain_calls,drain_label_target; } g_f4;
 static struct {int state;} g_f4_slots[2];
@@ -40,13 +42,15 @@ static void f4_variant_destroy(){freed++;g_f4.var=-1;g_f4.phase=F4P_NONE;}
 static void ps5vk_flush_cpu_cache(const void*,int){}
 static void f4_fill(uint64_t,Key){filled++;}
 static uint64_t g_f4_last_skip, g_flip_seq;
+static bool g_ul_removing;
+static uint64_t g_f4_rdrain_t0;
 static uint32_t g_ul_resets_done, g_ul_applied, g_ul_mode, g_f4q_fg_hold;
 static bool g_ul_ready = true;
 static bool g_ul_req_open_mock = false;
 static bool ul_reset_open(void) { return g_ul_req_open_mock; }
 static int f4_picked_mode() { return g_f4_flag; }
 using f4_variant = Variant;
-static uint64_t f4_variant_pool_bytes(int v) { return v==3 ? 236 : v==1 ? 256 : 320; }
+static uint64_t f4_variant_pool_bytes(int v) { return v>=3 ? 236 : v==1 ? 256 : 320; }
 #include "policy.inc"
 #include "retire.inc"
 enum { ES_RING=2, ES_NONE, ES_READY };
@@ -62,9 +66,10 @@ static int hxk_finish;
 #include "format.inc"
 #define G6_HELIXSR_K_BYOF 1 /* the K lines of f4_tick are part of what is tested */
 static bool hxk_f4_dump_hold(void) { return false; }
-static int hxk_hybrid_bytes=236;
+static bool hxk_4k_held, g_f4n_fg_out[F4_NVAR];
+static int hxk_hybrid_bytes[2]={236,236};
 static struct { int vram_bytes; } g_hxk_pairs[1];
-static void hxk_f4_probe(int) { g_hxk_pairs[0].vram_bytes = hxk_rg16 ? 2 : 1; hxk_hybrid_bytes = hxk_ls1 ? 280 : 236; }
+static void hxk_f4_probe(int) { g_hxk_pairs[0].vram_bytes = hxk_rg16 ? 2 : 1; hxk_hybrid_bytes[0] = hxk_hybrid_bytes[1] = hxk_ls1 ? 280 : 236; }
 static void tick(){
 #include "select.inc"
 }
@@ -148,6 +153,24 @@ int main(){
     g_f4_last_skip=109;assert(f4_taa_warming());
     now+=999999999;assert(f4_taa_warming());++now;assert(!f4_taa_warming());
     assert(!f4_taa_warming()); // no restart with calls frozen
+    /* v1.4.3e: ROCKSTAR NATIVE on its way. The chain drains at once, calls or no calls, but not under the TAA's warm-up */
+    for(int k=0;k<2;k++){const bool calls=!k;
+        g_f4=decltype(g_f4)();g_f4.phase=F4P_READY;g_f4.var=1;have=calls;K={1280,720,3840,2160};g_f4_flag=0;
+        g_f4c.last_seq=20;marker=19;g_f4_inflight=0;freed=0;
+        tick();assert(g_f4.phase==F4P_READY && g_f4_live_var==-1); // the handoff alone keeps it
+        g_ul_removing=true;g_f4_rdrain_t0=7;
+        if(calls){ // before the handoff: the chain still shows, the TAA behind it warms up
+            g_f4_live_var=1;g_f4_flag=2;g_f4_last_skip=++g_f4c.calls;
+            tick();assert(g_f4.phase==F4P_READY && g_f4_live_var==1);
+            g_f4c.calls+=9;
+        }
+        tick();assert(g_f4.phase==F4P_DRAINING && g_f4_live_var==-1 && g_f4_rdrain_t0==7);
+        now+=300000000;tick();assert(!freed); // its last block still runs on the GPU
+        marker=20;tick();assert(freed==1 && g_f4.phase==F4P_NONE);
+        g_f4_flag=2;have=true;tick();tick();assert(g_f4.phase==F4P_NONE); // nothing is built on the way out
+        g_ul_removing=false;tick();assert(g_f4.phase==F4P_BUILDING && !g_f4_rdrain_t0);
+    }
+    have=true;
     constexpr uint64_t M=1ull<<20;
     f4_retry r{now,50*M,95*M,true};
     assert(!r.due());now+=2000000000ull;assert(r.due());
@@ -177,7 +200,7 @@ int main(){
     // Native K and Hybrid have the same game key, but different pipelines and reservations.
     g_f4_flag=5;
     assert(f4_selected_bytes(720,2160)==236 && !f4_selected_bytes(720,1440));
-    assert(!f4_selected_bytes(1080,2160));
+    assert(f4_selected_bytes(1080,2160)==236);
     tick();assert(g_f4.phase==F4P_NONE);
     tick();assert(g_f4.phase==F4P_BUILDING && g_f4.var==3);
     g_f4.phase=F4P_READY;tick();assert(g_f4_live_var==3);
@@ -192,10 +215,14 @@ int main(){
     assert(hxk_tiled && !hxk_format_changed(4) && !hxk_format_changed(5));
     assert(!g_f4.failed[3] && f4_var_tab[3].scratch==236 && f4_var_tab[2].scratch==1);
     // LS1 finish: only Hybrid drains for it, and it is applied once the old chain is gone. The sharpness counts too.
+    hxk_4k_held=true;
     hxk_requested_ls1=3;
     assert(hxk_format_changed(5) && !hxk_format_changed(4) && !hxk_format_changed(0));
     tick();assert(hxk_ls1==3 && !hxk_format_changed(5) && f4_var_tab[3].scratch==280);
+    assert(g_f4.left_out[3] && g_f4.left_out[4]);
+    hxk_4k_held=false;
     hxk_requested_ls1=5;assert(hxk_format_changed(5));tick();assert(hxk_ls1==5 && f4_var_tab[3].scratch==280);
+    assert(!g_f4.left_out[3] && !g_f4.left_out[4]);
     hxk_requested_ls1=0;tick();assert(!hxk_ls1 && f4_var_tab[3].scratch==236);
     // EASU, Lanczos2-AR, Catmull-Rom and Jinc2-AR: the READY chain stays live and nothing is freed or built.
     g_f4_flag=5;g_f4.phase=F4P_READY;g_f4.var=3;tick();assert(g_f4_live_var==3);
@@ -213,5 +240,23 @@ int main(){
     g_f4.phase=F4P_NONE;g_f4.var=-1;hxk_requested_ls1=hxk_ls1=0;g_f4_flag=5;K.lw=1280;K.lh=720;K.ow=3840;K.oh=2160;
     g_ul_req_open_mock=true;tick();assert(g_f4.phase==F4P_NONE);
     g_ul_req_open_mock=false;tick();assert(g_f4.phase==F4P_BUILDING);
+    auto switch_inputs=[] {
+        for (int target : {4,3}) {
+            g_f4.phase=F4P_READY;tick();
+            assert(g_f4_live_var==7-target);
+            K.lw=f4_var_tab[target].lw;K.lh=f4_var_tab[target].lh;
+            tick();assert(g_f4.phase==F4P_DRAINING && g_f4_live_var==-1);
+            marker=g_f4c.last_seq;now+=5000000000ull;g_f4c.calls+=100;
+            tick();assert(g_f4.phase==F4P_NONE);
+            tick();assert(g_f4.phase==F4P_BUILDING && g_f4.var==target);
+        }
+    };
+    switch_inputs();
+    // The same game-facing output also stays constant on direct K switches.
+    hold_4k=false;g_f4_flag=4;K.ow=2560;K.oh=1440;
+    for(int i : {3,4}) {
+        f4_var_tab[i].family=3;f4_var_tab[i].ow=2560;f4_var_tab[i].oh=1440;
+    }
+    switch_inputs();
     puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images, LS1 finish, live finishes, reset guard and 4K hold passed");
 }

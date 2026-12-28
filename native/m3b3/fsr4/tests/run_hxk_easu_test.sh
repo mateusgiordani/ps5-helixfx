@@ -5,7 +5,21 @@ cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 sed -n '/^static int hxk_f4_record_slot(/,/^}/p' ../helixsr_k_f4.inc > "$tmp/record.inc"
-sed -n '/^static bool menu_k_sizes()/,/^}/p' ../../menu.inc > "$tmp/sizes.inc"
+sed -n '/^static inline int md_k_input(/,/^}/p' ../../menu_draw.h > "$tmp/sizes.inc"
+# Exercise live menu read, selection, refresh and write, including restart defaults.
+tr -d '\r' < ../../menu.inc > "$tmp/menu.inc"
+{
+    sed -n '/^static int menu_render_launch_top(void)$/,/^}/p' "$tmp/menu.inc"
+    sed -n '/^static int menu_k_shown/,/^}/p; /^static int menu_k_inputs()/,/^}/p; /^static bool menu_k_allowed(/,/^}/p; /^static bool menu_k_sizes()/,/^}/p; /^static void menu_render_write(void)$/,/^}/p' "$tmp/menu.inc"
+    echo 'static void read_picks() {'
+    sed -n '/g_ival\[IT_UPSCALER\] = flag_on("upscaler-taa")/p; /if .*flag_on("upscaler-helixsr-k/,+1p; /g_out_pick = flag_on("output-4k")/p; /g_render_size = flag_on("render-720")/p' "$tmp/menu.inc"
+    echo '}'
+    echo 'static void write_picks() {'
+    sed -n '/flag_set("upscaler-taa"/p; /flag_set("upscaler-helixsr-k/p; /menu_render_write();/p' "$tmp/menu.inc"
+    echo '}'
+    # Reset the once-only guard for each simulated process.
+    tr -d '\r' < ../../upscale_live.inc | sed -n '/^#define UL_FLAG_/p; /^static void ul_start_native(void)$/,/^}/{s/static int done/int done/;p;}'
+} >> "$tmp/sizes.inc"
 src=$tmp/src.inc
 tr -d '\r' < ../helixsr_k_f4.inc > "$src"
 sed -n '/^enum HxkHybridFinish/,/^static constexpr int HXK_SPATIAL/p' $src > "$tmp/enum.inc"

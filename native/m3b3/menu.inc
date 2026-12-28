@@ -599,19 +599,54 @@ static int g_out_pick = OUT_1440;   /* the Output picked (OUT_1440 / OUT_4K) */
 #if G6_HELIXSR_K_BYOF
 #define MENU_UPS_LIVE(v) ((v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR || (v) == UPS_HELIXSR_K || (v) == UPS_HELIXSR_K_HYBRID)
 static bool hxk_f4_any_present(void);
-static bool hxk_hybrid_present(void);
+static unsigned hxk_input_mask(void);
+static int menu_k_shown = -1;
+static int menu_k_launch()
+{
+#if G6_MVVIEW
+    // PERF 720P has no live Render row, but direct K runs at the launch size.
+    if (__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE) && g_ul_boot_rh == 720u)
+        return 2;
+#endif
+    return menu_render_launch_top();
+}
+static int menu_k_inputs()
+{
+    const int launch = menu_k_launch();
+    return launch < 0 ? 0 : (int)hxk_input_mask() & (launch == 2 ? 1 : 3);
+}
 static int hxk_ls1_menu(void); /* 0 no ls1.pack, 1 it is there, 2 and LS1 was refused */
 static bool menu_k_native_4k;
+static bool menu_k_allowed(int ups)
+{
+    if (ups == UPS_HELIXSR_K)
+        return menu_k_native_4k ? hxk_f4_any_present() : menu_k_inputs() != 0;
+    if (ups == UPS_HELIXSR_K_HYBRID)
+        return menu_render_launch_top() >= 0 && menu_k_inputs() && menu_out_live();
+    return true;
+}
 static bool menu_k_sizes()
 {
-    if (g_ival[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID)
+    menu_k_shown = -1;
+    const bool hybrid = g_ival[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID;
+    if (!hybrid && (g_ival[IT_UPSCALER] != UPS_HELIXSR_K || menu_k_native_4k)) return false;
+    const int launch = menu_k_launch();
+    if (launch < 0 || (hybrid && launch == 2)) return false;
+    const int current = g_render_size ? g_render_size : launch;
+    const int output = hybrid ? OUT_4K : OUT_1440;
+    menu_k_shown = menu_k_inputs();
+    if (menu_k_shown)
+        g_render_size = current == 1 && (menu_k_shown & 2) ? 1 : md_k_input(menu_k_shown, 0);
+    // A rescan can invalidate a saved input without a pad press. Queue that change
+    // once, but never queue a write just for spelling "as launched" explicitly.
+    const bool changed = (menu_k_shown && g_render_size != current) ||
+                         (g_out_pick != output && menu_out_live());
+    g_out_pick = output;
+    if (changed)
     {
-        g_render_size = 2;
-        g_out_pick = OUT_4K;
-        return true;
+        if (ab_compare_on(g_ab)) g_ab_pick = true;
+        if (g_menu_values == g_menu_values_applied) g_menu_values++;
     }
-    if (g_ival[IT_UPSCALER] != UPS_HELIXSR_K || menu_k_native_4k) return false;
-    g_out_pick = OUT_1440;
     return true;
 }
 #else
@@ -1176,7 +1211,12 @@ static void menu_refresh(void)
     g_ival[IT_OUTPUT] = !out_off ? g_out_pick : out_now == OUT_4K ? OUT_4K : OUT_1440;
     const int top = menu_render_top();
     g_render_top_shown = top;
-    g_ival[IT_RENDER] = taa && top >= 0 && g_render_size > top ? g_render_size - top : 0; /* OFF: as launched */
+#if G6_HELIXSR_K_BYOF
+    if (fixed_k)
+        g_ival[IT_RENDER] = menu_k_shown == 3 && g_render_size == 1 ? 1 : 0;
+    else
+#endif
+        g_ival[IT_RENDER] = taa && top >= 0 && g_render_size > top ? g_render_size - top : 0; /* OFF: as launched */
     md_state s = {};
     for (int id = 0; id < IT_COUNT; id++)
         s.v[id] = g_ival[id];
@@ -1210,13 +1250,12 @@ static void menu_refresh(void)
     if (fixed_k && !out_off)
     {
         s.out_off = true;
-        s.out_off_help = g_ival[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID
-            ? "K HYBRID runs at 4K. Choose K for 1440P."
-            : "K runs at 1440P. Choose K HYBRID for 4K.";
+        s.out_off_help = md_k_output_help(g_ival[IT_UPSCALER]);
     }
 #endif
 #if G6_HELIXSR_K_BYOF
-    s.hxk_hybrid = hxk_hybrid_present();
+    s.k_inputs = menu_k_shown;
+    s.hxk_hybrid = hxk_input_mask() != 0;
     s.ls1_pack = hxk_ls1_menu() != 0;
     s.ls1_refused = hxk_ls1_menu() == 2;
 #endif
@@ -1511,9 +1550,15 @@ static int menu_render_top(void)
 static void menu_render_write(void)
 {
     const int launch_top = menu_render_launch_top();
-    if (launch_top >= 0)
+#if G6_HELIXSR_K_BYOF
+    const bool fixed_k = menu_k_shown >= 0;
+#else
+    const bool fixed_k = false;
+#endif
+    if (launch_top >= 0 || (fixed_k && g_render_size == 2))
     {
-        flag_set("render-1080", g_render_size == 1 && launch_top == 0); /* the launch render itself: no switch */
+        // K needs the explicit 1080P switch for startup pool sizing, even at a 1080P launch.
+        flag_set("render-1080", g_render_size == 1 && (launch_top == 0 || fixed_k));
         flag_set("render-720", g_render_size == 2);
     }
     if (menu_out_live())
@@ -2307,8 +2352,7 @@ static void menu_input(uint32_t b, uint64_t now)
                 (next != UPS_FSR4FULL || f4_ext_available(1)) &&
                 (next != UPS_HELIXSR || hx_byof_any_present())
 #if G6_HELIXSR_K_BYOF
-                && (next != UPS_HELIXSR_K || hxk_f4_any_present())
-                && (next != UPS_HELIXSR_K_HYBRID || (hxk_hybrid_present() && menu_out_live() && menu_render_launch_top() >= 0))
+                && menu_k_allowed(next)
 #endif
                )
                 break;
@@ -2401,7 +2445,14 @@ static void menu_input(uint32_t b, uint64_t now)
     if (id == IT_FOV || id == IT_WSTORY || id == IT_WEATHER || id == IT_OVERLAY)
         md_vp_builtin_set(g_vp, id, md_vp_bmask_of(g_ival[IT_WSTORY], g_ival[IT_FOV], g_ival[IT_OVERLAY]));
     if (id == IT_RENDER && g_render_top_shown >= 0) /* the size picked, from the row as it was shown */
-        g_render_size = g_render_top_shown + next < 3 ? g_render_top_shown + next : 2;
+    {
+#if G6_HELIXSR_K_BYOF
+        if (menu_k_shown >= 0)
+            g_render_size = md_k_input(menu_k_shown, next);
+        else
+#endif
+            g_render_size = g_render_top_shown + next < 3 ? g_render_top_shown + next : 2;
+    }
     else if (id == IT_OUTPUT)
     {
         g_out_pick = next == OUT_4K ? OUT_4K : OUT_1440;
@@ -3477,7 +3528,7 @@ static void menu_poll(void)
                          ^ ((uint32_t)(f4t_menu_gen() + 1) << 24) /* F4t: LSFG's state (the Generator row) */
                          ^ (f4_load_key() * 2654435761u) /* a chain's load: the Upscaler row's help */
 #if G6_HELIXSR_K_BYOF
-                         ^ ((uint32_t)(hxk_ls1_menu() + (hxk_hybrid_present() ? 4 : 0)) << 28) /* the Hybrid finish row */
+                         ^ ((uint32_t)(hxk_ls1_menu() + 4u * hxk_input_mask()) << 28) /* the Hybrid finish row */
 #endif
         ;
 #else

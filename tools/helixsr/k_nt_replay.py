@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 SHAPES = {
+    'L1080_1440': ('SPV_OUT_LO_CONSTRELAX.spv','df43238e3de86345e9013efc888b62e87efb46817e636ca26197b19356f28ce9'),
     'L1440': ('SPV_OUT_SHAPE_22.spv','0de7ee30e947ccc15a3cd8bdbcd1c461b5170a7d23054e6cfccf66e9f81c5b4f'),
     'L4': ('SPV_OUT_SHAPE_38.spv','fbd3b1f35084a08aa0ba79a1c874dfc13a660de9af07c36c03f9208752fabf86'),
 }
@@ -44,10 +45,16 @@ def variant(blob, profile):
     return struct.pack('<%dI'%len(w),*w)
 
 
+def reference(root, layout):
+    # Only the original 4K recording stores its CRCs above the layout directory.
+    folder = root if layout == 'L4' else root / layout
+    return (folder / 'reference.txt').read_text().splitlines()
+
+
 def run(root, layout, profile, count, wave, output):
     src=root/layout
     name,_=SHAPES[layout]
-    ref=(src/'reference.txt' if layout=='L1440' else root/'reference.txt').read_text().splitlines()
+    ref=reference(root, layout)
     if not 0<count<=len(ref):
         raise ValueError(count)
     work=Path(tempfile.mkdtemp(prefix=layout+'-'+profile+'-',dir=output))

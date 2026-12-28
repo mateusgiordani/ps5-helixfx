@@ -117,12 +117,24 @@ static bool md_is_lsfg(int g) { return g == GEN_LSFG; }
 static int f4t_menu_gen() { return g_lsfg_state; }
 static int f4s_menu_state() { return g_fsr3_state; }
 static void menu_compare_poll();
+enum
+{
+    F4P_NONE,
+    F4P_BUILDING,
+    F4P_READY,
+    F4P_DRAINING
+};
+static struct
+{
+    int phase;
+    void *pool;
+} g_f4;
+template <class... A> static void flog(const char *, const char *, A...) {}
 #include "mode.inc"
 
 /* the console's side of R1's way (E): the game's bytes, the menu's values, what ul_poll and f4q_poll call besides */
 #define UL_LOG ""
 template <class... A> static void F4L(const char *, A...) {}
-template <class... A> static void flog(const char *, const char *, A...) {}
 #define UL_FLAG_NOHAZEFIX "nohaze"
 #define F4R_RESET_FLAG "f4r-reset"
 #define UL_POST_4K 0x3f800000u
@@ -142,11 +154,6 @@ enum
     F4N_Y_WAITK,
     F4N_Y_DONE,
     F4N_Y_BOTH
-};
-enum
-{
-    F4P_NONE,
-    F4P_READY
 };
 enum
 {
@@ -202,11 +209,8 @@ static uint32_t g_ul_mode, g_ul_resets_done, g_ul_s10_last[3], g_ul_prev_s90, g_
     g_ul_same_resets, g_ul_resets_seen, g_f4q_kfree_mib;
 static uint64_t g_ul_s10_calls, g_ul_s10_reset_calls, g_ul_req_s10, g_ul_latches, g_ul_resets_req, g_ul_req_tsc,
     g_ul_next_try, g_ul_changes, g_ul_logged, g_ul_seq, g_ul_size_cuts, g_kernel;
-static struct
-{
-    int phase;
-    void *pool;
-} g_f4;
+[[maybe_unused]] static uint64_t g_ul_applies, g_ul_reset_applies, g_ul_flips, g_ul_reset_flips; /* v1.4.3e */
+static constexpr uint64_t UL_RESET_FLIPS = 60;
 static void sw_set(const char *n, bool on) { on ? (void)g_sw.insert(n) : (void)g_sw.erase(n); }
 static const char *ul_name(uint32_t) { return ""; }
 static bool mv_plausible(uint64_t p) { return p != 0; }
@@ -484,6 +488,11 @@ struct w_game
 {
     int resets = 0, inserted = 0;
     bool broken = false; /* its resets do not call slot 10 */
+    bool freezes = false; /* its next reset runs, and no frame comes after it (pid 450, reset #8) */
+    bool frozen = false;
+    bool no_upscaler = false; /* a screen that never calls it */
+    bool gpu_stuck = false; /* the chain's last block never ends */
+    int with_chain = 0;     /* resets that ran with a chain still loaded, the hook on its way out */
     uint64_t reset_at = 0;
     uint32_t s90 = 0x3f2aaaabu, s94 = 0x3f2aaaabu; /* the scales its images are made with */
 };
@@ -491,12 +500,16 @@ static w_game g_game;
 static struct
 {
     int polls = 0, writes = 0;
+    uint64_t drain_t0 = 0;
     uint64_t next_poll = 0, hook_out_at = 0;
 } g_worker;
 static std::set<std::string> g_pick_sw; /* what the menu's worker writes for the values picked */
 
 static void game_reset()
 {
+    if (g_ul_removing && g_f4.phase != F4P_NONE)
+        g_game.with_chain++;
+    g_game.frozen = g_game.freezes, g_game.freezes = false;
     uint32_t self[64] = {};
     self[0x90 / 4] = g_ul_boot_s90, self[0x94 / 4] = g_ul_boot_s94;
     g_in_reset = 1;
@@ -507,18 +520,58 @@ static void game_reset()
         g_game.s90 = self[0x90 / 4], g_game.s94 = self[0x94 / 4];
     g_game.resets++;
 }
+/* f4_tick, in short: the model's chain is there with the hook in, at its own sizes, and takes 200 ms to go back */
+static void f4_tick_short(bool have)
+{
+    const bool out4k = sw_on(HXK_HYBRID_FLAG);
+    bool want = !have || (g_ul_on && g_game.s90 == UL_RENDER_BITS[sw_on(UL_FLAG_1080) ? UL_1080 : UL_720] &&
+                          g_game.s94 == (out4k ? UL_POST_4K : UL_POST_1440));
+    if (!g_ul_removing)
+        g_f4_rdrain_t0 = 0;
+    else if (!f4_taa_warming())
+        want = false;
+    if (g_f4.phase == F4P_NONE)
+    {
+        if (want && have && g_f4_flag >= 4 && !ul_reset_open())
+            g_f4.phase = F4P_READY;
+    }
+    else if (g_f4.phase == F4P_READY && !want)
+        g_f4.phase = F4P_DRAINING, g_worker.drain_t0 = g_now;
+    else if (g_f4.phase == F4P_DRAINING && !g_game.gpu_stuck && g_now - g_worker.drain_t0 > 200 * MS)
+        g_f4.phase = F4P_NONE;
+    g_f4_live_var = g_f4.phase == F4P_READY && g_f4_flag >= 4 && g_ul_on ? 0 : -1;
+}
+static void worker_poll()
+{
+    g_worker.next_poll = g_now + 500 * MS, g_worker.polls++;
+    menu_compare_poll();
+    if (g_menu_values != g_menu_values_applied &&
+        !ab_press_waits(g_ups_press_t, g_now, AB_PRESS_NS)) /* menu_poll */
+    {
+        g_ups_press_t = 0, g_menu_values_applied = g_menu_values;
+        g_sw = g_pick_sw, g_worker.writes++;
+        menu_compare_picked();
+    }
+    ul_poll();
+    f4_handoff(f4_selected_mode());
+    f4q_poll();
+}
 /* one game frame, then the worker's work after it (loop_label_inline.inc frame_worker) */
 static void frame()
 {
     g_now += 16 * MS;
-    g_f4c.calls++;
-    const bool chain_fits = g_game.s90 == UL_RENDER_BITS[UL_720] && g_game.s94 == UL_POST_4K;
-    /* f4_tick, in short: the model's chain is there with the hook in, at its own sizes */
-    if (!g_ul_on || !chain_fits)
-        g_f4_live_var = -1, g_f4.phase = F4P_NONE;
-    else if (g_f4_flag == 5 && g_f4_live_var < 0)
-        g_f4_live_var = 0, g_f4.phase = F4P_READY;
-    if (g_f4_live_var >= 0 && g_f4_flag == 5)
+    if (g_game.frozen) /* no flip, no upscaler call: the worker's loop alone, a poll once nothing came for a second */
+    {
+        f4_tick_short(false);
+        if (g_now >= g_worker.next_poll + S)
+            worker_poll();
+        return;
+    }
+    g_ul_flips++;
+    if (!g_game.no_upscaler)
+        g_f4c.calls++, g_ul_applies++;
+    f4_tick_short(true);
+    if (g_f4_live_var >= 0)
     {
         g_game.inserted++;
         if (g_f4_skiptaa)
@@ -532,18 +585,7 @@ static void frame()
         g_worker.next_poll = g_now;
     if (g_now < g_worker.next_poll)
         return;
-    g_worker.next_poll = g_now + 500 * MS, g_worker.polls++;
-    menu_compare_poll();
-    if (g_menu_values != g_menu_values_applied &&
-        !ab_press_waits(g_ups_press_t, g_now, AB_PRESS_NS)) /* menu_poll */
-    {
-        g_ups_press_t = 0, g_menu_values_applied = g_menu_values;
-        g_sw = g_pick_sw, g_worker.writes++;
-        menu_compare_picked();
-    }
-    ul_poll();
-    f4_handoff(f4_selected_mode());
-    f4q_poll();
+    worker_poll();
 }
 static void run_for(uint64_t ns)
 {
@@ -748,6 +790,100 @@ static void test_native()
     }
 }
 
+/* ---- F. v1.4.3e: the crash of pid 450 (R1 from HELIXSR K 720p -> 1440p, reset #8) ---- */
+static const std::set<std::string> K1440 = {UL_FLAG_TAA, HXK_BYOF_FLAG, UL_FLAG_720};
+static bool at_k(uint32_t mode, int flag)
+{
+    return g_ul_on && g_ul_applied == mode && g_f4_live_var == 0 && g_f4_flag == flag && !ul_reset_open();
+}
+static void test_reset_order()
+{
+    const struct
+    {
+        std::set<std::string> sw;
+        uint32_t mode;
+        int flag;
+    } picks[] = {{K1440, UL_720, 4}, {K4, UL_720 | UL_OUT4K, 5},
+                 {{UL_FLAG_TAA, HXK_BYOF_FLAG, UL_FLAG_1080}, UL_1080, 4},
+                 {{UL_FLAG_TAA, HXK_HYBRID_FLAG, UL_FLAG_1080, UL_FLAG_OUT4K}, UL_1080 | UL_OUT4K, 5}};
+    for (const auto &p : picks)
+    {
+        const auto up = [&] { return at_k(p.mode, p.flag); };
+        /* the chain is gone before the game's reset, 20 times there and back */
+        world(p.sw, UPS_K_HYBRID);
+        CHECK(run_until(up, 10 * S));
+        for (int i = 0; i < 20; i++)
+        {
+            run_for((uint64_t)(100 + 37 * i) * MS);
+            g_game.resets = 0;
+            press(MB_R1);
+            CHECK(run_until(at_native, 5 * S) && g_game.resets == 1 && g_game.with_chain == 0);
+            CHECK(g_f4.phase == F4P_NONE);
+            press(MB_R1);
+            CHECK(run_until(up, 5 * S) && g_game.resets == 2);
+        }
+        // Changing the input while at native exits comparison straight to the other K pack.
+        run_for(S);
+        press(MB_R1);
+        CHECK(run_until(at_native, 5*S));
+        auto other = p.sw;
+        const bool was720 = other.erase(UL_FLAG_720) != 0;
+        other.erase(UL_FLAG_1080);
+        other.insert(was720 ? UL_FLAG_1080 : UL_FLAG_720);
+        const uint32_t mode = (p.mode & UL_OUT4K) | (was720 ? UL_1080 : UL_720);
+        g_game.resets = 0;
+        pick(IT_RENDER, other);
+        CHECK(run_until([&] { return at_k(mode, p.flag); }, 5*S));
+        CHECK(!ab_compare_on(g_ab) && g_game.resets == 1);
+        world(p.sw, UPS_K_HYBRID);
+        CHECK(run_until(up, 10*S));
+        /* the reset runs and no frame follows: the reset stays open and the hook in, for as long as that lasts */
+        const uint32_t done = g_ul_resets_done;
+        g_game.resets = 0, g_game.freezes = true;
+        press(MB_R1);
+        CHECK(run_until([] { return g_game.frozen; }, 5 * S));
+        run_for(10 * S);
+        CHECK(g_ul_applied == UL_KEEP && !g_pending && !g_in_reset); /* the game's side of it is over */
+        CHECK(ul_reset_open() && g_ul_on && g_ul_resets_done == done && g_game.resets == 1);
+        CHECK(menu_compare_blocked() == AB_NO_BUSY);
+        /* the first frame at last: over, the hook out, no second reset */
+        g_game.frozen = false;
+        CHECK(run_until(at_native, S) && g_ul_resets_done == done + 1 && g_game.resets == 1);
+        press(MB_R1);
+        CHECK(run_until(up, 5 * S));
+        /* a screen without the upscaler after the reset: its flips close it, about a second later */
+        press(MB_R1);
+        CHECK(run_until([] { return g_in_reset != 0 || g_pending != 0; }, 5 * S));
+        g_game.no_upscaler = true;
+        CHECK(run_until(at_native, 3 * S));
+        g_game.no_upscaler = false;
+        press(MB_R1);
+        CHECK(run_until(up, 5 * S));
+        /* R1 again while the chain drains: no reset at all, and the chain comes back */
+        run_for(S);
+        g_game.resets = 0;
+        press(MB_R1);
+        CHECK(run_until([] { return g_f4.phase == F4P_DRAINING; }, S));
+        press(MB_R1);
+        CHECK(run_until(up, 5 * S));
+        run_for(3 * S);
+        CHECK(up() && g_game.resets == 0);
+        /* a block that never ends holds R1 for 5 s, not for ever; the next way has its own 5 s */
+        for (int i = 0; i < 2; i++)
+        {
+            g_game.gpu_stuck = true, g_game.resets = 0;
+            press(MB_R1);
+            run_for(4500 * MS);
+            CHECK(g_game.resets == 0 && g_ul_on);
+            CHECK(run_until(at_native, 3 * S) && g_game.resets == 1);
+            g_game.gpu_stuck = false;
+            press(MB_R1);
+            CHECK(run_until(up, 5 * S));
+            run_for(S);
+        }
+    }
+}
+
 int main()
 {
     test_hold();
@@ -757,6 +893,7 @@ int main()
     test_press();
     test_one_reset();
     test_native();
+    test_reset_order();
     printf("ab_compare: %d checks passed\n", g_checks);
     return 0;
 }

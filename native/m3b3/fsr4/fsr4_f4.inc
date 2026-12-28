@@ -173,7 +173,7 @@ struct f4_variant
 };
 #define HX_BYOF_PAIRS 6
 #if G6_HELIXSR_K_BYOF
-#define HXK_BYOF_NVAR 7
+#define HXK_BYOF_NVAR 8
 #else
 #define HXK_BYOF_NVAR 0
 #endif
@@ -443,6 +443,23 @@ static bool f4_reset_warming()
 {
     if (!f4_taa_warming()) return false;
     __atomic_store_n(&g_f4_skiptaa, 0, __ATOMIC_RELEASE);
+    return true;
+}
+
+/* v1.4.3e, ul_poll on the way to ROCKSTAR NATIVE: the chain is gone (f4_tick drains it as soon as the game's TAA has
+ * warmed up). 5 s at the most: a chain whose GPU work never ends must not hold the player's pick for ever */
+static uint64_t g_f4_rdrain_t0 = 0; /* the worker's; f4_tick clears it when no such way is on */
+static bool g_f4_rdrain_said = false;
+static bool f4_reset_drained()
+{
+    if (g_f4.phase == F4P_NONE) return true;
+    if (!g_f4_rdrain_t0) g_f4_rdrain_t0 = tsc(), g_f4_rdrain_said = false;
+    if (TSC_NS(g_f4_rdrain_t0, tsc()) < 5000000000ull) return false;
+    if (!g_f4_rdrain_said)
+        flog("/data/ps5-framegen-logs/ps5-worker.txt",
+             "upscale: the model's chain did not go back within 5 s (phase %d) - the game's reset is asked for anyway\n",
+             g_f4.phase);
+    g_f4_rdrain_said = true;
     return true;
 }
 
@@ -1577,6 +1594,9 @@ static void f4_mem_report(const char *when, uint64_t want, bool worker)
 
 // Temporarily hidden while a generator layout prevents 4K.
 static bool g_f4n_fg_out[F4_NVAR] = {};
+#if G6_HELIXSR_K_BYOF
+static bool hxk_4k_held; /* preserve the FG gate across K pack rescans */
+#endif
 static bool g_f4n_has_4k = false;
 
 /* ================================================================ the frame worker: Vulkan */
@@ -1775,7 +1795,7 @@ static void hx_byof_init_variants(void)
         V.nk = (int)P.n_pipes;
     }
 #if G6_HELIXSR_K_BYOF
-    static_assert(HXK_BYOF_NVAR == HXK_BYOF_PAIRS + 1, "K variant count");
+    static_assert(HXK_BYOF_NVAR == HXK_BYOF_PAIRS + 2, "K variant count");
     hxk_requested_rg16 = hxk_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_requested_tiled = hxk_tiled = sw_on(HXK_TILED_FLAG);
     hxk_finish_poll();
@@ -1797,16 +1817,19 @@ static void hx_byof_init_variants(void)
         V.scratch = P.present ? P.vram_bytes : 0u;
         V.nk = (int)P.n_pipes;
     }
-    // A separate game-facing key. The six physical pack indices stay unchanged.
-    f4_variant &H = f4_var_tab[F4_NVAR - 1];
-    H = {};
-    H.name = "HXK_HYBRID";
-    H.what = "720p -> 1440p -> 4K";
-    H.family = 4;
-    H.lw = 1280; H.lh = 720;
-    H.ow = 3840; H.oh = 2160;
-    H.scratch = hxk_hybrid_bytes;
-    H.nk = 35;
+    // Hybrid follows the six physical rows in the same input order as 1440p.
+    for (int i = 0; i < 2; ++i)
+    {
+        f4_variant &H = f4_var_tab[F4_NVAR - 2 + i];
+        H = {};
+        H.name = i ? "HXK_HYBRID_1080" : "HXK_HYBRID";
+        H.what = i ? "1080p -> 1440p -> 4K" : "720p -> 1440p -> 4K";
+        H.family = 4;
+        H.lw = g_hxk_pairs[i].lw; H.lh = g_hxk_pairs[i].lh;
+        H.ow = 3840; H.oh = 2160;
+        H.scratch = hxk_hybrid_bytes[i];
+        H.nk = 35;
+    }
 #endif
 }
 #endif
@@ -2367,7 +2390,7 @@ static void f4_build_step(void)
         {
             F4L("chain %s (HELIXSR K BYOF, %s): loading external HXPS5K01 bundle ...\n", V.name, V.what);
             const uint64_t r0 = f4_ns();
-            const bool ok = hxk_f4_load_header(V.family == 4 ? 0 : g_f4.var - F4_FSR4_NVAR - HX_BYOF_PAIRS, V.family == 4);
+            const bool ok = hxk_f4_load_header(g_f4.var - (V.family == 4 ? F4_NVAR - 2 : F4_FSR4_NVAR + HX_BYOF_PAIRS), V.family == 4);
             g_f4_load.read_ns += f4_ns() - r0;
             if (!ok)
             {
@@ -3035,7 +3058,14 @@ static const char *f4_pairs_text(int family, uint32_t out_h)
     if (family == 2)
         return hx_byof_pairs_help(out_h);
 #if G6_HELIXSR_K_BYOF
-    if (family == 4) return hxk_hybrid_present() ? "K HYBRID: 720p to 1440p, then 4K." : "Needs K 720p to 1440p pack.";
+    if (family == 4)
+    {
+        static const char *const help[] = {
+            "Needs a K pack for 1440p.", "K HYBRID: 720p to 1440p, then 4K.",
+            "K HYBRID: 1080p to 1440p, then 4K.", "K HYBRID: 720/1080p to 1440p, then 4K."
+        };
+        return help[hxk_input_mask()];
+    }
     if (family == 3)
         return hxk_f4_pairs_help(out_h);
 #endif
@@ -3935,6 +3965,9 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
 /* the 4K pairs Frame gen held are back (both ways in: the store given, or Frame gen not built) */
 static void f4n_pairs_back(void)
 {
+#if G6_HELIXSR_K_BYOF
+    hxk_4k_held = false;
+#endif
     for (int v = 0; v < F4_NVAR; v++)
         if (g_f4n_fg_out[v])
             g_f4.left_out[v] = false;
@@ -5209,6 +5242,9 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 #endif
         }
         const bool fg_holds_4k = g_f4fg_asked && (!g_f4q_diet || g_f5_x3 || g_f4o_lsfg);
+#if G6_HELIXSR_K_BYOF
+        hxk_4k_held = fg_holds_4k;
+#endif
 #endif
         for (int v = 0; v < F4_NVAR; v++)
         {
@@ -5346,6 +5382,7 @@ static bool f4_handoff(int selected)
 static bool f4_compare_tick(void)
 {
     static bool on = false, busy = false;
+    static int phase = F4P_NONE;
     menu_compare_poll();
     const bool now = ab_compare_on(g_ab);
     bool wake = now != on;
@@ -5356,6 +5393,9 @@ static bool f4_compare_tick(void)
         busy = f4_handoff(f4_selected_mode());
         wake = wake || !busy;
     }
+    /* v1.4.3e: the chain has just gone back: ul_poll waits for that before it asks for the reset */
+    wake = wake || (now && phase != F4P_NONE && g_f4.phase == F4P_NONE);
+    phase = g_f4.phase;
     return wake;
 }
 #if G6_FSR4_FG
@@ -5726,10 +5766,13 @@ static void f4_tick(void)
         hxk_tiled = hxk_requested_tiled;
         hxk_ls1 = hxk_requested_ls1;
         hxk_f4_probe(g_f4.max_extent_2d);
-        for (int i = 0; i <= HXK_BYOF_PAIRS; ++i) /* the last one is Hybrid */
+        for (int i = 0; i < HXK_BYOF_PAIRS + 2; ++i) /* both Hybrid inputs */
         {
             const int v = F4_FSR4_NVAR + HX_BYOF_PAIRS + i;
-            f4_var_tab[v].scratch = i < HXK_BYOF_PAIRS ? g_hxk_pairs[i].vram_bytes : hxk_hybrid_bytes;
+            f4_var_tab[v].scratch = i < HXK_BYOF_PAIRS ? g_hxk_pairs[i].vram_bytes : hxk_hybrid_bytes[i - HXK_BYOF_PAIRS];
+            const bool missing = !f4_var_tab[v].scratch;
+            g_f4n_fg_out[v] = !missing && hxk_4k_held && f4_var_tab[v].oh == 2160u;
+            g_f4.left_out[v] = missing || g_f4n_fg_out[v];
             f4_wait[v].memory = g_f4.failed[v] = false;
             // The previous format's failed allocation can outlive the chain in both menu sources.
             __atomic_store_n(&g_f4.failure[v], (const char *)nullptr, __ATOMIC_RELEASE);
@@ -5826,6 +5869,11 @@ static void f4_tick(void)
 #if G6_HELIXSR_K_BYOF
     if (hxk_format_changed(mode) && !f4_taa_warming()) want = -1;
 #endif
+    /* v1.4.3e: ROCKSTAR NATIVE is on its way (R1 or the row): the chain goes back now, not after the game's reset */
+    if (!g_ul_removing)
+        g_f4_rdrain_t0 = 0;
+    else if (!f4_taa_warming())
+        want = -1;
     switch (g_f4.phase)
     {
     case F4P_NONE:
@@ -6008,7 +6056,8 @@ static void *f4_status_thread(void *)
         last_tsc = now;
         f4_key K = {};
         uint64_t call = 0, t = 0;
-        const bool have = f4_pub_read(&K, &call, &t);
+        /* v1.4.3e: older than a second is not what the game renders now (as f4_tick) */
+        const bool have = f4_pub_read(&K, &call, &t) && TSC_NS(t, tsc()) < 1000000000ull;
         const bool fsr4 = di != 0 && di * 2u >= dc;
         const int lv = __atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE);
         const bool helix_k = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family >= 3;

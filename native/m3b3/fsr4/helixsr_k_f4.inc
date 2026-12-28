@@ -14,7 +14,7 @@
 #define HXK_HYBRID_FLAG "/data/ps5-fg-upscaler-helixsr-k-hybrid"
 static constexpr int HXK_PIPE_EASU = 34;
 static bool hxk_native_4k;
-static uint32_t hxk_hybrid_bytes;
+static uint32_t hxk_hybrid_bytes[2]; // physical rows 0 and 1
 
 /* Hybrid's 1440p to 4K finish, the menu's Hybrid finish row (menu.inc writes one switch at the most, no switch: EASU).
  * The first four read the same 1440p image and need no memory of their own: a Hybrid chain has all four pipelines, and a
@@ -203,8 +203,12 @@ static bool hxk_ls1_drop(const char *why)
     if (!hxk_ls1_ready)
         return false;
     hxk_ls1_ready = hxk_live.ls1 = false;
-    hxk_hybrid_bytes -= HXK_LS1_BYTES;
-    f4_var_tab[F4_NVAR - 1].scratch = hxk_hybrid_bytes;
+    for (int i = 0; i < 2; ++i)
+    {
+        if (hxk_hybrid_bytes[i] >= HXK_LS1_BYTES)
+            hxk_hybrid_bytes[i] -= HXK_LS1_BYTES;
+        f4_var_tab[F4_NVAR - 2 + i].scratch = hxk_hybrid_bytes[i];
+    }
     F4L("K Hybrid finish: LS1 not used (%s) - EASU\n", why);
     return true;
 }
@@ -350,7 +354,7 @@ static bool hxk_f4_bundle_path(char *out, size_t n, uint32_t lw, uint32_t lh, ui
 
 static void hxk_f4_probe(uint32_t max_extent_2d)
 {
-    hxk_hybrid_bytes = 0;
+    hxk_hybrid_bytes[0] = hxk_hybrid_bytes[1] = 0;
     hxk_ls1_ready = false;
     unsigned mask = 0;
     for (int i = 0; i < HXK_BYOF_PAIRS; i++)
@@ -393,8 +397,8 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
             continue;
         }
         const uint64_t min_vram = hxk::f4_bytes(hdr, hxk_rg16, hxk_tiled);
-        if (i == 0)
-            hxk_hybrid_bytes = (uint32_t)hxk::f4_bytes(hdr, false, hxk_tiled) + HXK_MID_BYTES;
+        if (i < 2)
+            hxk_hybrid_bytes[i] = (uint32_t)hxk::f4_bytes(hdr, false, hxk_tiled) + HXK_MID_BYTES;
         P.present = true;
         P.wave32 = w32;
         P.vram_bytes = (uint32_t)min_vram;
@@ -404,7 +408,7 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
             (hdr.flags & HXK_FLAG_RO_WEIGHTS) ? "+RO weights" : "",
             (double)min_vram / 1048576.0, max_extent_2d, (double)st.st_size / 1048576.0);
     }
-    if (hxk_ls1 && hxk_hybrid_bytes)
+    if (hxk_ls1 && (mask & 3u))
     {
         ls1::Pack pack;
         const char *const why = pack.verify(HXK_LS1_PACK);
@@ -413,21 +417,22 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
             F4L("K Hybrid finish: LS1 asked, " HXK_LS1_PACK ": %s - EASU\n", why);
         else
         {
-            hxk_hybrid_bytes += HXK_LS1_BYTES;
+            for (auto &bytes : hxk_hybrid_bytes)
+                if (bytes) bytes += HXK_LS1_BYTES;
             F4L("K Hybrid finish: LS1 Performance, sharpness %d, +%.1f MiB VRAM\n", hxk_ls1 - 1,
                 (double)HXK_LS1_BYTES / 1048576.0);
         }
     }
-    else if (hxk_hybrid_bytes && sw_on(HXK_LS1_FLAG))
+    else if ((mask & 3u) && sw_on(HXK_LS1_FLAG))
         F4L("K Hybrid finish: LS1 picked, no " HXK_LS1_PACK " - EASU\n");
     __atomic_store_n(&hxk_present_mask, mask, __ATOMIC_RELEASE);
     if (!mask)
         F4L("HelixSR K BYOF: no model-k-*.hxbin ready in %s (maxImageDimension2D=%u)\n", HX_BYOF_DIR, max_extent_2d);
 }
 
-static bool hxk_hybrid_present(void)
+static unsigned hxk_input_mask(void)
 {
-    return (__atomic_load_n(&hxk_present_mask, __ATOMIC_ACQUIRE) & 1u) != 0;
+    return __atomic_load_n(&hxk_present_mask, __ATOMIC_ACQUIRE) & 3u;
 }
 
 static bool hxk_f4_any_present(void)
@@ -512,8 +517,21 @@ static bool hxk_f4_load_header(int pair_idx, bool hybrid)
     hxk_f4_free_file();
     hxk_live.model.ready = false;
     hxk_live.last_err[0] = 0;
-    if (pair_idx < 0 || pair_idx >= HXK_BYOF_PAIRS || !g_hxk_pairs[pair_idx].present) return false;
+    if (pair_idx < 0 || pair_idx >= HXK_BYOF_PAIRS || !g_hxk_pairs[pair_idx].present)
+    {
+        snprintf(hxk_live.last_err, sizeof(hxk_live.last_err), "Model K pack unavailable");
+        F4L("HelixSR K BYOF: row %d: %s\n", pair_idx, hxk_live.last_err);
+        return false;
+    }
     const HxkByofPair &P = g_hxk_pairs[pair_idx];
+    const f4_variant &active = f4_var_tab[g_f4.var];
+    if ((hybrid && pair_idx >= 2) || active.lw != P.lw || active.lh != P.lh ||
+        active.ow != (hybrid ? 3840u : P.ow) || active.oh != (hybrid ? 2160u : P.oh))
+    {
+        snprintf(hxk_live.last_err, sizeof(hxk_live.last_err), "pack/variant dimensions differ");
+        F4L("HelixSR K BYOF: row %d variant %d: %s\n", pair_idx, g_f4.var, hxk_live.last_err);
+        return false;
+    }
     char path[192];
     if (!hxk_f4_bundle_path(path, sizeof(path), P.lw, P.lh, P.ow, P.oh, P.wave32))
     {

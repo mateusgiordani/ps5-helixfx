@@ -133,7 +133,7 @@ static const struct {
     {ST_G_PICTURE, "fsr4-run-taa", "Run Game TAA alongside neural upscaling"},
     {ST_G_DIAG, "hxk-native-4k", "Enable experimental native Model K 4K at launch"},
     {ST_G_SIZE, "upscaler-helixsr-k", "HelixSR Model K"},
-    {ST_G_SIZE, "upscaler-helixsr-k-hybrid", "HelixSR Model K Hybrid (720p via 1440p to 4K)"},
+    {ST_G_SIZE, "upscaler-helixsr-k-hybrid", "HelixSR Model K Hybrid (720p/1080p via 1440p to 4K)"},
     {ST_G_PICTURE, "hxk-finish-lanczos", "Hybrid finish: Lanczos2-AR compact (1440p to 4K, live)"},
     {ST_G_PICTURE, "hxk-finish-catmull", "Hybrid finish: 5-tap Catmull-Rom + bilinear alpha (1440p to 4K, live)"},
     {ST_G_PICTURE, "hxk-finish-jinc", "Hybrid finish: Jinc2-AR compact (1440p to 4K, live)"},
