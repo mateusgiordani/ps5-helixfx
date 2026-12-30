@@ -14,7 +14,7 @@
 | **[Mihawk-99 · PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan)** | GPL-3.0 PS5 Vulkan compute/graphics driver (`driver/`, `ps5vk`). |
 | **[john-tornblom · ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)** & **[Swordpdf · PS5SX2](https://github.com/Swordpdf/PS5SX2)** | PS5 payload SDK, ELF loader ecosystem, and cross-compilation build tooling. |
 | **Mesa / RADV / ACO** ([mesa3d.org](https://mesa3d.org/)) | Open-source Vulkan shader compiler (NIR / ACO) and RDNA2 Wave32/Wave64 code generation infrastructure. |
-| **lsfg-vk & Eden Emulator Project** (`third_party/lsfg-vk/`) | Open-source GPL-3.0 Lossless Scaling Vulkan frame-generation backend (user supplies their own `Lossless.dll` at runtime). |
+| **lsfg-vk & Eden Emulator Project** (`third_party/lsfg-vk/`) | Open-source GPL-3.0 Lossless Scaling Vulkan frame-generation backend (users generate external `lsfg.pack` or `lsfg4.pack` offline from their own DLL and install the pack under `/data/ps5-lsfg/`). |
 | **AMD GPUOpen** ([gpuopen.com](https://gpuopen.com/)) | FidelityFX FSR 3.1 / FSR 4 reference architecture and open-source shaders. |
 | **NVIDIA** ([github.com/NVIDIA/DLSS](https://github.com/NVIDIA/DLSS)) | Public NGX headers and original DLSS Model E / Preset K networks (never distributed by this repository; users prepare packs locally from their own files). |
 | **[OptiScaler](https://github.com/optiscaler/OptiScaler) & BC-250 community** | PC/Linux RADV reference environment and validation benchmarks. |
@@ -46,4 +46,4 @@ The following contributors are credited in upstream **[windystrife/ps5-vicefx](h
 
 ## License
 
-**GPL-3.0-or-later** — see **[LICENSE](LICENSE)**. Because the PS5 module links the GPL-3.0 `ps5vk` driver in `driver/` (Copyright (C) 2026 Mihawk-99), the complete work is licensed under GPL-3.0.
+The combined HelixFX work is **GPL-3.0-only**. See [LICENSE](LICENSE). Keep individual copyright and SPDX notices intact, including upstream GPL-3.0-or-later grants. The combined license reflects GPL-3.0-only components such as `hxk_bundle.h` and `hx_finish.inc`. The `ps5vk` driver is Copyright (C) 2026 Mihawk-99.

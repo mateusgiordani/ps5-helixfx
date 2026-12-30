@@ -23,7 +23,7 @@ With frame generation off, Catmull-Rom E FAST to 4K averaged 2.60 ms at 720p (ME
 
 ## Overview
 
-**ps5-helixfx** is a community **GPL-3.0** fork of **[windystrife/ps5-vicefx](https://github.com/windystrife/ps5-vicefx)** (built on **[Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)**) **specialized for the Base PS5 (`CFI-1014A`, AMD Oberon GFX1013 — 36 CUs, 4 MiB L2, no Infinity Cache, 12,438 MiB direct memory)**, using both a real **Base PS5** and an **AMD BC-250** (the same Oberon GFX1013 silicon) as primary profiling, shader-microbenchmark, and hardware-acceptance targets. It runs user-provided **DLSS upscalers built with HelixSR** — **Model E** (DLSS 3.7 CNN, Preset E) and **Model K** (DLSS 4 transformer, Preset K), both built from NVIDIA's DLSS SDK 310.7.0 DLL — plus external **FSR4** neural upscalers on jailbroken PS5 consoles through a **strict Bring Your Own File (BYOF)** runtime — with **no ShadowMount+ dependency** and **zero game graphics settings lowered**.
+**ps5-helixfx** is a community **GPL-3.0-only** fork of **[windystrife/ps5-vicefx](https://github.com/windystrife/ps5-vicefx)** (built on **[Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)**) **specialized for the Base PS5 (`CFI-1014A`, AMD Oberon GFX1013 — 36 CUs, 4 MiB L2, no Infinity Cache, 12,438 MiB direct memory)**, using both a real **Base PS5** and an **AMD BC-250** (the same Oberon GFX1013 silicon) as primary profiling, shader-microbenchmark, and hardware-acceptance targets. It runs user-provided **DLSS upscalers built with HelixSR** — **Model E** (DLSS 3.7 CNN, Preset E) and **Model K** (DLSS 4 transformer, Preset K), both built from NVIDIA's DLSS SDK 310.7.0 DLL — plus external **FSR4** neural upscalers on jailbroken PS5 consoles through a **strict Bring Your Own File (BYOF)** runtime — with **no ShadowMount+ dependency** and **zero game graphics settings lowered**.
 
 One unified payload ELF (`helixfx-external.elf`, built with `NODLL=1`) provides **HELIXSR E**, **HELIXSR E FAST**, **HELIXSR K**, **HELIXSR K HYBRID (`EASU` / `Lanczos2-AR` / `Catmull-Rom` / `Jinc2-AR` / `LS1` BYOF)**, **FSR4-SOLIZ LITE**, **FSR 4.1.2 Full**, and **MOTION / MOTION-X / FSR3 / LSFG 3.1 / LSFG 4.0 (`.pack` BYOF)** frame generation side by side, with zero proprietary models, shaders, or DLLs embedded in Git or in the binary.
 
@@ -163,7 +163,7 @@ For manual installation, download the latest release assets from **[Releases](ht
 <details>
 <summary>Release maintainers</summary>
 
-The canonical build (`bash tools/helixsr/build_canonical.sh`) writes both ELFs and `SHA256SUMS.txt` under `artifacts/external-f8-heap/`. Run `sha256sum -c SHA256SUMS.txt` there. Attach only those three files to a new stable release. Keep the standalone filename unchanged so the catalog can select it and refresh the tag, URL, date and checksum. Never upload the entire build directory.
+For release packaging, follow [BUILD.md](BUILD.md) to copy the two local `vicefx-external*.elf` outputs to their `helixfx-external*.elf` release names and create `SHA256SUMS.txt`. Publish only those three release files. Keep the standalone filename unchanged for catalog discovery and refresh the tag, URL, date and checksum.
 
 </details>
 
@@ -192,10 +192,10 @@ Copy only the packs you want to your PS5 over FTP:
 
 ## Building from Source & Documentation
 
-See **[BUILD.md](BUILD.md)** for PS5 SDK / toolchain setup, then run from WSL/Linux:
+Start with a Git checkout on Linux or WSL2. The canonical build requires an external PSBC tree (`HX_PSBC`, default `$HOME/psbc`) with the matching opengnm-psbc RADV compiler source, Vulkan headers and make rules. Supply `artifacts/PS5SX2`, `artifacts/ps5-build/toolchain`, the legacy Model E test packs and the pinned F8 ELF as detailed in [BUILD.md](BUILD.md). The public checkout alone cannot reproduce the binaries. The BYOF build uses `NODLL=1` and requires no Lossless DLL.
 
 ```bash
-bash tools/helixsr/build_canonical.sh
+NODLL=1 bash tools/helixsr/build_canonical.sh
 ```
 
 - **[docs/BYOF-GUIDE.md](docs/BYOF-GUIDE.md)** — complete BYOF layout, filenames, local packing, verification, and shader cache guide
@@ -212,4 +212,4 @@ Built on the open-source foundations of **[windystrife/ps5-vicefx](https://githu
 
 See **[CREDITS.md](CREDITS.md)** for full project and contributor acknowledgments.
 
-Licensed under **GPL-3.0-or-later** — see **[LICENSE](LICENSE)**.
+The combined HelixFX work is **GPL-3.0-only**. See [LICENSE](LICENSE). Keep individual copyright and SPDX notices intact, including upstream GPL-3.0-or-later grants. The combined license reflects GPL-3.0-only components such as `hxk_bundle.h` and `hx_finish.inc`.

@@ -27,8 +27,8 @@ The payload automatically creates these directories on `/data` (mode `0777`) and
 | `/data/helixsr/model-e-w32-1920x1080-3840x2160.hxbin` | **HelixSR E** (`1080p → 4K`) | `HXPS5B01` (Wave32 + NT16) | Hardware-validated |
 | `/data/helixsr/model-e-w32-2560x1440-3840x2160.hxbin` | **HelixSR E** (`1440p → 4K`) | `HXPS5B01` (Wave32 + NT16) | Hardware-validated |
 | `/data/helixsr/model-k-w32-1280x720-2560x1440.hxbin` | **HelixSR K** (`720p → 1440p`) | `HXPS5K01` (Wave32) | Hardware-validated (`263.7 MiB` VRAM inside `320 MiB` pool; `~5.10–5.28 ms` FG OFF; **`~4.72–4.80 ms` + `MOTION x2` FG ON locking `30 → 60 fps`**) |
+| `/data/helixsr/model-k-w32-1920x1080-2560x1440.hxbin` | **HelixSR K / K Hybrid** (`1920x1080 → 2560x1440`) | `HXPS5K01` (Wave32) | Registered pair. For 1080p K Hybrid at 4K, use this 1440p intermediate and a spatial finish. |
 | `/data/helixsr/model-k-w32-1280x720-3840x2160.hxbin` | **HelixSR K** (`720p → 4K`) | `HXPS5K01` (Wave32) | Host-validated (`410 MiB` isolated pool since v1.4.1); experimental 4K launch (FG OFF + *Keep after restart* ON) |
-| `/data/helixsr/model-k-w32-<in>-<out>.hxbin` | **HelixSR K** (remaining 4 pairs) | `HXPS5K01` (Wave32) | Dynamically probed by runtime once verified traces & signatures are registered in `pack_hxkbin.py` and `hxk_bundle.h` |
 | `/data/helixsr/fsr4-f8-lite.f4bin` | **FSR4-SOLIZ LITE** (external F8) | `F4PS5B01` | Streamed on demand; size and FNV-64 matched against the compiled ELF |
 | `/data/helixsr/fsr4-f8-full.f4bin` | **FSR 4.1.2 Full** (external F8) | `F4PS5B01` | Streamed on demand (`~4.0–4.5 ms` GPU at `720p → 1440p`, `149.7 MiB` VRAM) |
 | `/data/ps5-lsfg/lsfg.pack` | **LSFG 3.1** frame generator (optional) | `HXLSFG01` ABI v1 (`pack_lsfg.py`) | Built offline from your own Steam LS 3.1/3.2 Lossless Scaling DLL (`1.68–1.74 ms` GPU on Base PS5, `40 MiB` pool, `76/76` disk-cached) |
@@ -47,50 +47,52 @@ The payload automatically creates these directories on `/data` (mode `0777`) and
 Model E packs are built on Windows from your own locally compiled **HelixSR 3.4.1 `--vulkan`** `helixsr.dll` (built from your own NVIDIA DLSS 310.7.0 DLL following the upstream [HelixSR](https://github.com/lonewolf0622/HelixSR) setup instructions).
 
 ### Prerequisites (Windows + WSL)
-- **Windows:** Python 3.10+, MinGW-w64 `g++` (64-bit, e.g. MSYS2 `ucrt64`), Vulkan runtime/headers (`vulkan/vulkan.h`), public NVIDIA NGX SDK headers (`nvsdk_ngx_vk.h`), and your local `helixsr.dll`.
-- **WSL (for SPIR-V validation):** `spirv-val` (installed with the PS5 toolchain in `artifacts/ps5-build/toolchain/` or system `vulkan-tools`/`spirv-tools`).
 
-### Step 1 — Compile the local Vulkan capture helper (`capture.exe`)
-Keep your DLL and output directories outside tracked Git folders (e.g. inside `artifacts/` or a folder under `$HOME`):
+Run the Model E steps from the root of the standalone **ps5-helixfx-packer** checkout. Use the version whose `include/hx_bundle.h` accepts both legacy Wave64 (flags 3) and Wave32/NT16 (flags 6). The verifier compiles against this bundled header without a staged runtime build. Keep all generated files private.
+
+- Windows requires Python 3.10+, 64-bit MinGW-w64 `g++` and its runtime DLLs on PATH, Vulkan headers and runtime, public NGX headers and your own Vulkan-enabled HelixSR DLL.
+- WSL/Linux requires Python 3.10+, C++17 `g++` and `spirv-val` from SPIR-V Tools on PATH.
+
+### Step 1 — Compile the capture helper
+
+Adjust the three input paths in PowerShell.
 
 ```powershell
 $vk  = 'C:\SDK\Vulkan\Include'
 $ngx = 'C:\SDK\NGX\include'
-$out = 'artifacts\byof-six'
-New-Item -ItemType Directory -Force $out | Out-Null
-
-g++ -std=c++17 -O2 -I $vk -I $ngx tools/helixsr-byof/reference.cpp "$env:SystemRoot\System32\vulkan-1.dll" -o "$out\capture.exe"
+$dll = 'C:\SDK\HelixSR\helixsr.dll'
+New-Item -ItemType Directory -Force out | Out-Null
+g++ -std=c++17 -O2 -I include -I $vk -I $ngx model_e/reference.cpp "$env:SystemRoot\System32\vulkan-1.dll" -o out/capture.exe
 ```
 
-### Step 2 — Generate Wave32 + NT16 packs for all 6 resolution pairs
-Place your trusted local `helixsr.dll` at `artifacts\e33-control\helixsr.dll` (or generate baseline packs directly with `from_dll.py` first):
+### Step 2 — Generate six controls and both Wave32 variants
 
 ```powershell
-# 1) Generate all 6 Wave32 default packs -> artifacts/model-e-default/model-e-w32-*.hxbin
-python -B tools/helixsr/pack_wave32.py --profile all
-
-# 2) Derive Nontemporal (NT16, SPIR-V 1.6) output variants -> artifacts/model-e-nt16/model-e-w32-*.hxbin
-#    (preserves the original Wave32 packs intact for A/B comparison)
-python -B tools/helixsr/pack_wave32.py --profile all --nt16
+python -B model_e/from_dll.py $dll --capture-exe out/capture.exe --profile all -o out/byof-six
+python -B model_e/pack_wave32.py --dll $dll --capture-exe out/capture.exe --profile all -o out/model-e-default
+python -B model_e/pack_wave32.py --nt16 --profile all --src-dir out/model-e-default --nt16-dir out/model-e-nt16
 ```
-
-*(If you want to run the lower-level packer directly on a custom DLL path without `artifacts/e33-control/`, run `python tools/helixsr-byof/from_dll.py <path-to-helixsr.dll> --capture-exe <path-to-capture.exe> --profile all -o <out-dir>`.)*
 
 ### Step 3 — Verify every generated Model E pack
-Run the Python unit checks on Windows and the C++ parser + `spirv-val` validator in WSL:
+
+The Python verifier checks the profile and every pipeline's generator word. Only Wave32 and NT16 use `0x4832`.
 
 ```powershell
-python -B tools/helixsr/test_nt16.py
-python -B tools/helixsr/test_nt16_all.py
-python -B tools/helixsr-byof/pack_hxbin.py --verify artifacts/model-e-nt16/model-e-w32-1280x720-2560x1440.hxbin
+$env:HELIXFX_W32_DIR = "out/model-e-default"
+python -B model_e/test_nt16_all.py
+Get-ChildItem out/byof-six,out/model-e-default,out/model-e-nt16 -Filter *.hxbin | ForEach-Object {
+    python -B model_e/pack_hxbin.py --verify $_.FullName
+    if ($LASTEXITCODE) { throw "Verification failed for $_" }
+}
 ```
+
+Run the C++ parser and SPIR-V validation from the same checkout in WSL.
 
 ```bash
-export LD_LIBRARY_PATH="$PWD/artifacts/ps5-build/toolchain/local/usr/lib/x86_64-linux-gnu"
-python3 -B tools/helixsr/verify_wave_default.py --nt16 artifacts/ps5-build/toolchain/local/usr/bin/spirv-val
+python3 -B model_e/verify_wave_default.py --legacy-dir out/byof-six --w32-dir out/model-e-default --nt16-dir out/model-e-nt16 --validator spirv-val
 ```
 
-A passing run prints `Validated SPIR-V modules: ... (NT16 bundles: 6/6)` with exit code `0`.
+For the full reference set, expect exit code zero and `Validated SPIR-V modules: 208 (NT16 bundles: 6/6)`. The C++ parser checks all three profiles. The module count covers the Wave32 and NT16 sets. For a runtime build, copy the three output directories into the runtime checkout's `artifacts/` directory.
 
 ---
 
@@ -103,7 +105,11 @@ Model K packs (`HXPS5K01`) bundle the 33-stage Preset K Vulkan network, exposure
 - Extracted Preset K network SPIR-V shaders (`SPV_*.spv`) in `<kernels-dir>`.
 - `spirv-val` for Vulkan 1.3 validation.
 
+For 1080p K Hybrid, supply `frame-1080-1440/` even when the final display resolution is 4K.
+
 ### Pack and validate Model K (WSL / Linux)
+
+Return to the HelixFX runtime checkout for these commands.
 
 ```bash
 export LD_LIBRARY_PATH="$PWD/artifacts/ps5-build/toolchain/local/usr/lib/x86_64-linux-gnu"
@@ -181,4 +187,3 @@ python -B tools/helixsr/ps5ctl.py put out/lsfg/ls1.pack /data/ps5-lsfg/ls1.pack
 - [Workspace & build commands](helixsr/workspace.md)
 - [Sandbox `nullfs` self-mount details](helixsr/shadowmount.md)
 - [Model K runtime & reflection notes](helixsr/k-runtime.md)
-- [Windows Control Center & daily scripts](helixsr/CENTRO-DE-CONTROLE.md)
