@@ -4,7 +4,7 @@
 #include <initializer_list>
 #include <cstring>
 #define F4L(...) ((void)0)
-#define F4_NVAR 5
+#define F4_NVAR 11
 #define F4_RING 2u
 #define F4_MARK_BLOCKS 120u
 #define TSC_NS(a,b) ((b)-(a))
@@ -14,7 +14,9 @@ struct Kernel {const void *spv;};
 struct Variant {uint32_t lw,lh,ow,oh; int family,scratch,nk; Kernel k[1];};
 static Variant f4_var_tab[]={{1280,720,3840,2160,2,1,1,{}},{1280,720,3840,2160,1,1,1,{}},
                              {1920,1080,3840,2160,2,1,1,{}},{1280,720,3840,2160,4,236,35,{}},
-                             {1920,1080,3840,2160,4,236,35,{}}};
+                             {1920,1080,3840,2160,4,236,35,{}},
+                             {1280,720,2560,1440,5,174,16,{}},{1920,1080,2560,1440,5,194,20,{}},{2560,1440,2560,1440,5,194,20,{}},
+                             {1280,720,3840,2160,5,188,17,{}},{1920,1080,3840,2160,5,222,21,{}},{2560,1440,3840,2160,5,222,21,{}}};
 static struct { int max_extent_2d,phase,mode_prev,var=-1,step,base=1,bytes;
     const char *failure[F4_NVAR]; bool failed[F4_NVAR],retried[F4_NVAR],left_out[F4_NVAR],dead,said_inflight; uint64_t last_want,drain_t0,drain_calls,drain_label_target; } g_f4;
 static struct {int state;} g_f4_slots[2];
@@ -69,6 +71,12 @@ static int hxk_requested_ls1, hxk_ls1;
 #include "finish.inc"
 static int hxk_finish;
 #include "format.inc"
+#define G6_HX_FAST 1
+enum { F4_FAST_AT=5, HX_FAST_NVAR=6 };
+static int hx_fast_requested_ls1, hx_fast_ls1, fast_probes;
+#include "families.inc"
+static void hx_fast_rows(){ ++fast_probes; hx_fast_ls1=hx_fast_requested_ls1;
+    for(int i=3;i<6;++i) f4_var_tab[F4_FAST_AT+i].scratch=(i==3?188:222)+(hx_fast_ls1?42:0); }
 #define G6_HELIXSR_K_BYOF 1 /* the K lines of f4_tick are part of what is tested */
 static bool hxk_f4_dump_hold(void) { return false; }
 static bool hxk_4k_held, g_f4n_fg_out[F4_NVAR];
@@ -253,12 +261,12 @@ int main(){
     g_f4_flag=5;g_f4.phase=F4P_READY;g_f4.var=3;tick();assert(g_f4_live_var==3);
     {
         const int freed0=freed,steps0=steps;
-        for(int f=HXK_FIN_EASU;f<HXK_FIN_LS1;++f){
+        for(int f=HX_FIN_EASU;f<HX_FIN_LS1;++f){
             hxk_finish=f;
             assert(!hxk_format_changed(5));
             tick();assert(g_f4_live_var==3 && g_f4.phase==F4P_READY && freed==freed0 && steps==steps0);
         }
-        hxk_finish=HXK_FIN_LS1;hxk_requested_ls1=3;now+=2000000000ull;g_f4c.calls+=100;
+        hxk_finish=HX_FIN_LS1;hxk_requested_ls1=3;now+=2000000000ull;g_f4c.calls+=100;
         tick();assert(g_f4_live_var==-1 && g_f4.phase==F4P_DRAINING);
     }
     // Reset-in-progress guard: F4P_NONE defers starting a new build while ul_reset_open() is true.
@@ -287,5 +295,52 @@ int main(){
         f4_var_tab[i].family=3;f4_var_tab[i].ow=2560;f4_var_tab[i].oh=1440;
     }
     switch_inputs();
+    // HELIXSR E, E FAST and K Hybrid at the same sizes: the game's key is the same, the rows and the memory are not.
+    static const Variant e4k={1280,720,3840,2160,2,1,1,{}};
+    g_f4=decltype(g_f4)();g_f4_reset_pending=false;hold_4k=false;have=true;hxk_4k_held=false;
+    f4_var_tab[0]=e4k;f4_var_tab[3]={1280,720,3840,2160,4,236,35,{}};
+    K={1280,720,3840,2160};
+    const auto drain=[&]{ // the old chain's last block has run on the GPU
+        assert(g_f4.phase==F4P_DRAINING && g_f4_live_var==-1);
+        marker=g_f4c.last_seq;now+=5000000000ull;g_f4c.calls+=100;
+        const int before=freed;tick();assert(freed==before+1 && g_f4.phase==F4P_NONE);
+    };
+    int from=-1;
+    f4_var_tab[2]={1280,720,3840,2160,3,2,1,{}};
+    for(int step : {3,6,3,6,5,6,2,6,4,6}) { // modes: E, E FAST, Hybrid, FSR4 FULL, K
+        g_f4_flag=step;
+        if(from>=0){now+=2000000000ull;g_f4c.calls+=100;tick();drain();}
+        tick();
+        const int want=step==3?0:step==6?8:step==5?3:step==2?1:2;
+        assert(g_f4.phase==F4P_BUILDING && g_f4.var==want && f4_var_tab[want].family==step-1);
+        g_f4.phase=F4P_READY;tick();assert(g_f4_live_var==want);
+        from=want;
+    }
+    // Cancelled while it loads: E FAST picked, then HELIXSR E before a block ran, and the other way round.
+    g_f4.phase=F4P_BUILDING;g_f4_flag=3;tick();assert(g_f4.phase==F4P_NONE);tick();assert(g_f4.var==0);
+    g_f4_flag=6;tick();assert(g_f4.phase==F4P_NONE);tick();assert(g_f4.var==8 && g_f4.phase==F4P_BUILDING);
+    // Output 1440p and the three renders: always the row of that size, never another family's.
+    g_f4.phase=F4P_NONE;g_f4.var=-1;
+    for(int i=0;i<6;++i){const Variant &v=f4_var_tab[F4_FAST_AT+i];K={v.lw,v.lh,v.ow,v.oh};
+        tick();assert(g_f4.phase==F4P_BUILDING && g_f4.var==F4_FAST_AT+i);
+        assert(f4_selected_bytes(v.lh,v.oh)!=0);
+        g_f4.phase=F4P_NONE;g_f4.var=-1;}
+    // E FAST's LS1 drains E FAST alone and resizes its 4K rows; K's switches leave it alone, and its own leave K alone.
+    K={1920,1080,3840,2160};tick();g_f4.phase=F4P_READY;tick();assert(g_f4_live_var==9);
+    hxk_requested_tiled=!hxk_tiled;hxk_requested_rg16=!hxk_rg16;hxk_requested_ls1=hxk_ls1+1;
+    assert(!hxk_format_changed(6) && !hx_fast_changed(6));
+    now+=2000000000ull;g_f4c.calls+=100;tick();assert(g_f4_live_var==9 && g_f4.phase==F4P_READY);
+    hxk_requested_tiled=hxk_tiled;hxk_requested_rg16=hxk_rg16;hxk_requested_ls1=hxk_ls1;
+    hx_fast_requested_ls1=3;
+    for(int m=0;m<6;++m) assert(!hx_fast_changed(m) && !hxk_format_changed(m));
+    assert(hx_fast_changed(6));
+    now+=2000000000ull;g_f4c.calls+=100;tick();drain();
+    g_f4.failed[9]=f4_wait[9].memory=true;hxk_4k_held=true;fast_probes=0;
+    tick();assert(fast_probes==1 && hx_fast_ls1==3 && f4_var_tab[9].scratch==264 && f4_var_tab[6].scratch==194);
+    assert(!g_f4.failed[9] && g_f4.left_out[8] && g_f4.left_out[10] && !g_f4.left_out[6]); // Frame gen holds 4K
+    assert(g_f4.phase==F4P_NONE);
+    hxk_4k_held=false;hx_fast_requested_ls1=0;tick();
+    assert(fast_probes==2 && f4_var_tab[9].scratch==222 && !g_f4.left_out[9] && g_f4.phase==F4P_BUILDING && g_f4.var==9);
+    puts("model_switch_test: E, E FAST and K Hybrid switches, cancelled loads, sizes, separate LS1 passed");
     puts("model_switch_test: cancellation, stale key, pause, drain, retry, K format, tiled images, LS1 finish, live finishes, reset guard and 4K hold passed");
 }

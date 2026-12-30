@@ -62,8 +62,8 @@ extern const unsigned char _binary_lossless_bin_end[];
 #define VA_SF_GOT 0xa3eb6c0u
 #define VA_CAVE 0x8f6b000u
 #define VA_CAVE_END 0x8f6c000u
-#define VA_DATA 0xe7c5800u /* alloc_shared (v1.2: clear of VI-Patch ctx at 0xe7c7200) */
-#define VA_REG_DATA 0xe7c6000u /* the reghook's reg_shared (m2r), for the pre-allocated module region */
+#define VA_DATA HX_ALLOC_VA /* alloc_shared (v1.2: clear of VI-Patch ctx at 0xe7c7200) */
+#define VA_REG_DATA HX_REG_VA /* the reghook's reg_shared (m2r), for the pre-allocated module region */
 #define VA_EBOOT_END 0xe7c8000u
 #define THREAD_ENTRY_OFF 0x400u
 #define MARKER_PATH "/data/ps5-framegen-logs/ps5-lsfg-ok.txt"

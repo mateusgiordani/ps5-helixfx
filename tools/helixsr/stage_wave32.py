@@ -50,7 +50,7 @@ def stage(tree,src,out):
     anchor=next(l for l in p.read_text().splitlines() if 'to our fence, with our values' in l)
     edit(p,('#include "fsr4_f4_pm4.h"','#include "fsr4_f4_pm4.h"\n'+(here/'wave_guard.h').read_text()),
         (anchor,r'''#if G6_HELIXSR_BYOF
-    if (V.family == 2) {
+    if (f4_fam_e(V.family)) {
         static uint32_t noted = 0;
         if (ndisp <= 0 || !hx_w32_guard(body, n, (uint32_t)ndisp)) {
             if (!(noted & 8u)) F4L("HX W32 refused inline block build %u, expected %d direct wave32 dispatches\n", g_f4.build_id, ndisp);

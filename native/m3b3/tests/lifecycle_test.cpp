@@ -90,6 +90,11 @@ static void menu_input(uint32_t,uint64_t) { abort(); }
 static uint64_t tsc() { return 0; }
 static uint32_t menu_pad_merge(int,uint32_t,uint64_t) { abort(); }
 static void tr_spawn_caller(void);
+static uint32_t early_views[3][8];
+static bool mv_snapshot(uint32_t words[3][8], uint64_t *) {
+    memcpy(words,early_views,sizeof(early_views));
+    return true;
+}
 #include "hooks.inc"
 
 static void *cache_owner(void*) {
@@ -167,7 +172,13 @@ static void abandoned_size() {
     uint32_t words[6]={};
     es_span span{words,6};
     es_write_hook(0,(uintptr_t)&span,0,0,0,0);
-    assert(rest==2 && words[0]==99 && g_es_last_hit==2);
+    assert(rest==2 && words[0]==99 && g_es_last_hit==2 && g_es_inserted[2]==2);
+    size(3);
+    early_views[1][0] = 1; // changed after reservation, before insertion
+    span.words=6;
+    es_write_hook(0,(uintptr_t)&span,0,0,0,0);
+    assert(words[0]==0xc0021000u && g_es_last_hit==2 && g_es_inserted[0]!=3);
+    early_views[1][0] = 0;
     size(3);
     g_es_on=false;
     uint32_t n=0;

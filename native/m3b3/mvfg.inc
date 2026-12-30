@@ -306,6 +306,11 @@ static uint64_t g_fg_last_seq = ~0ull; /* the last block that recorded a snapsho
 /* the live render size: the last one seen, and the size and frame each ring slot was snapshotted with. Generation
  * waits until slots j and j-1 hold the same size (the blocks right after a change show real frames). */
 static uint32_t g_fg_rw = 0, g_fg_rh = 0, g_fg_slot_w[3] = {}, g_fg_slot_h[3] = {};
+static uint32_t g_fg_src_w[3] = {}, g_fg_src_h[3] = {};
+static uint32_t g_fg_early_views[3][2][8] = {};
+static bool g_fg_early_ready[3] = {};
+// Published by the two insertion hooks, independently of predictive worker metadata.
+static volatile uint64_t g_es_inserted[3] = {~0ull, ~0ull, ~0ull};
 static uint64_t g_fg_slot_seq[3] = {~0ull, ~0ull, ~0ull}, g_fg_size_changes = 0, g_fg_size_holds = 0;
 /* the tags buffer, mapped: tags 9 / 10 count the NaN / Inf motion vectors MOTION's snapshot / FSR3's motion prep
  * replaced, tag 11 the finite ones longer than the render is wide (left as they are), for whichever generator runs;
@@ -1308,7 +1313,12 @@ static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
     g_fg_last_seq = ~0ull;
     g_fg_rw = g_fg_rh = 0;
     for (int i = 0; i < 3; i++)
-        g_fg_slot_w[i] = g_fg_slot_h[i] = 0, g_fg_slot_seq[i] = ~0ull;
+    {
+        g_fg_slot_w[i] = g_fg_slot_h[i] = g_fg_src_w[i] = g_fg_src_h[i] = 0;
+        g_fg_slot_seq[i] = ~0ull;
+        g_fg_early_ready[i] = false;
+        __atomic_store_n(&g_es_inserted[i], ~0ull, __ATOMIC_RELEASE);
+    }
     /* v1.2 (Bug B): reset post-processing and UI-mask tracking state so live FG ON->OFF->ON cycles start clean */
     g_fg_post_sets = false;
     g_fg_post_pre = false;
@@ -2259,45 +2269,98 @@ static void fg_dispatch(VkCommandBuffer cmd, int pass, VkDescriptorSet set, cons
     vkCmdDispatch(cmd, (w + 7u) / 8u, (h + 7u) / 8u, 1);
 }
 
-/* the render size of the game's motion (the descriptor mv_snapshot took: 2560x1440, or lower with a lower render);
- * false outside 256x144 .. FG_RW x FG_RH (then nothing is snapshotted or generated: real frames). With PSSR kept
- * (mvview hooked PSSR's apply) it is 2560x1440 as before, whatever the descriptor says; a different one is logged. */
-static bool fg_render_size(const uint32_t words[3][8], uint32_t *w, uint32_t *h)
+/* the early snapshot rides on the game's own upscaler (es_install: the Pro's TAA mode, earlysnap-taa / the TAA
+ * preset): set once at start, read by fg_snap_only below */
+static bool g_es_fb = false; // insertion hook installed
+static bool g_es_taa_required = false; // selected mode, even when early capture is unavailable
+static void es_select_mode(void)
 {
+    g_es_taa_required = sw_on("/data/ps5-fg-earlysnap-taa") || sw_on("/data/ps5-fg-patch-ps5-preset-taa");
+}
+/* v1.4.6: why the live motion + depth may not be read at the flip (0: they can): 1 PSSR, 2 the Pro's TAA mode with
+ * the early snapshot - both reuse the images after the upscaler (es_fallback_insert's 11-34x stray pixels), so FSR3
+ * reads MOTION's early snapshot there, never the live views, and at most MOTION's ring */
+static inline int fg_snap_only(void)
+{
+    return g_mv_pssr ? 1 : g_es_taa_required ? 2 : 0;
+}
+
+/* v1.4.6 S2: PSSR / TAA mode with no early snapshot for this frame - real frames. FG_SNAP_MISS_RUN blocks in a row
+ * raise the menu's NO EARLY SNAPSHOT (menu.inc menu_f4fg_mult 9) and log it once a session; the next block that
+ * reads a snapshot (or the live images) clears the menu state */
+#define FG_SNAP_MISS_RUN 30u
+static void fg_snap_note(bool missing, uint32_t *run, volatile bool *flag, bool *said, const char *who)
+{
+    if (!missing)
+    {
+        *run = 0;
+        if (__atomic_load_n(flag, __ATOMIC_RELAXED))
+            __atomic_store_n(flag, false, __ATOMIC_RELEASE);
+        return;
+    }
+    if (*run < FG_SNAP_MISS_RUN && ++*run == FG_SNAP_MISS_RUN)
+    {
+        __atomic_store_n(flag, true, __ATOMIC_RELEASE);
+        if (!*said)
+        {
+            *said = true;
+            flog("/data/ps5-framegen-logs/ps5-worker.txt", "%s: %s without an early snapshot - real frames\n", who,
+                 fg_snap_only() == 2 ? "TAA mode" : "PSSR");
+        }
+    }
+}
+static uint32_t g_fg_snap_miss_run = 0;
+static bool g_fg_snap_miss_said = false;
+
+/* A scalar downstream scale requires 16:9 motion. Only fitting sources retain the known
+ * top-left depth layouts. The reduction requires equal active extents, as does live FSR3.
+ * Snapshot-only modes never reduce, even with a larger standalone ring. */
+static bool fg_render_size_cap(const uint32_t words[3][8], uint32_t *w, uint32_t *h,
+                               uint32_t cw, uint32_t ch, volatile bool *blocked, const char *who, bool *same = nullptr)
+{
+    uint32_t dw, dh;
     mv_desc_size(words[0][1], words[0][2], w, h);
-    /* PSSR at a reduced scale (bsk, #164: 35 % = 1344x756) has its motion and depth at the render size, in render
-     * pixels: used as they are. Only a motion image larger than the ring keeps #157's 2560x1440 under PSSR. */
-    if (g_mv_pssr && (*w > FG_RW || *h > FG_RH))
+    mv_desc_size(words[1][1], words[1][2], &dw, &dh);
+    if (fg_snap_only() != 0)
     {
-        static uint32_t seen_w = 0, seen_h = 0;
-        if ((*w != seen_w || *h != seen_h) && (*w != FG_RW || *h != FG_RH))
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvfg: PSSR's motion texture is %ux%u; frame generation keeps %ux%u (PSSR)\n",
-                 *w, *h, FG_RW, FG_RH);
-        seen_w = *w;
-        seen_h = *h;
-        *w = FG_RW;
-        *h = FG_RH;
+        if (cw > 1920u) cw = 1920u;
+        if (ch > 1080u) ch = 1080u;
     }
-    const bool ok = *w >= 256u && *w <= FG_RW && *h >= 144u && *h <= FG_RH;
-    const bool too_big = !ok && (*w > FG_RW || *h > FG_RH);
-    g_fg_size_blocked = too_big; /* the menu's Frame gen row: ON: NEEDS 1080P (menu.inc menu_f4fg_mult) */
-    if (*w != g_fg_rw || *h != g_fg_rh)
+    const bool too_big = *w > cw || *h > ch;
+    const bool equal = dw == *w && dh == *h;
+    const bool fitting = *w <= 1920u && *h <= 1080u;
+    const bool known_depth = equal || (fitting && ((dw == 1920u && dh == 1080u) || (dw == 2560u && dh == 1440u)));
+    const bool motion_ok = *w * 9u == *h * 16u && known_depth;
+    const bool ok = !too_big && *w >= 256u && *h >= 144u && dw >= *w && dh >= *h &&
+                    (words[0][0] || (words[0][1] & 0xffu)) && (words[1][0] || (words[1][1] & 0xffu)) &&
+                    (same || motion_ok);
+    *blocked = too_big || (!same && !ok);
+    if (same)
+        *same = equal;
+
+    struct Extents { uint32_t w, h, dw, dh; bool pssr; };
+    static Extents motion = {}, fsr3 = {};
+    Extents &last = same ? fsr3 : motion;
+    if (last.w != *w || last.h != *h || last.dw != dw || last.dh != dh || last.pssr != g_mv_pssr)
     {
+        last = {*w, *h, dw, dh, g_mv_pssr};
         g_fg_size_changes++;
-        if (ok)
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvfg: render size %ux%u (motion x %.3f to 4K)\n", *w, *h, (double)FG_OW / *w);
-        else if (too_big)
-            flog("/data/ps5-framegen-logs/ps5-worker.txt",
-                 "mvfg: render size %ux%u is above the %ux%u frame generation runs at in this build: real frames only "
-                 "(Upscaling > Render resolution 1080P / 720P)\n",
-                 *w, *h, FG_RW, FG_RH);
-        else
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvfg: render size %ux%u is outside 256x144..%ux%u: real frames only\n", *w, *h,
-                 FG_RW, FG_RH);
-        g_fg_rw = *w;
-        g_fg_rh = *h;
+        flog("/data/ps5-framegen-logs/ps5-worker.txt",
+             "%s: %smotion %ux%u depth %ux%u (limit %ux%u)%s\n", who, g_mv_pssr ? "PSSR " : "",
+             *w, *h, dw, dh, cw, ch,
+             !ok ? " refused" : equal ? "" : same ? " - depth differs: no live prep" : " - depth differs, read as before");
     }
+    g_fg_rw = *w;
+    g_fg_rh = *h;
     return ok;
+}
+
+static bool fg_render_size(const uint32_t words[3][8], uint32_t *w, uint32_t *h, bool guard = false)
+{
+    // Guard is optional. A refusal must not change MOTION's menu state or block LSFG.
+    volatile bool ignored = false;
+    return fg_render_size_cap(words, w, h, guard ? FG_RW : 2560u, guard ? FG_RH : 1440u,
+                              guard ? &ignored : &g_fg_size_blocked, "mvfg");
 }
 
 static void fg_set_size(fg_push &pc, uint32_t w, uint32_t h)
@@ -2307,15 +2370,19 @@ static void fg_set_size(fg_push &pc, uint32_t w, uint32_t h)
     pc.s = (float)FG_OW / (float)w;
 }
 
-/* the game's motion vectors that pass 0 (MOTION) / FSR3's motion prep (which 0 / 1) flagged: NaN / Inf replaced by
- * the game's own no-motion value (tag 9 / 10), finite but longer than the render is wide - the sky's -10000 marker
- * among them - left as the game wrote them, only counted (tag 11 / 12). Logged per 300 frames when there were any (and
- * once when there were none). */
-static void fg_bad_count(int which, const char *who)
+/* Accumulate actual tap counts across size changes. Tag 11 is shared, so long
+ * vectors are diagnostic only when changing generators during a sample window. */
+static void fg_bad_count(int which, const char *who, uint32_t taps)
 {
-    if (!g_fg_tags_cpu || ++g_fg_bad_frames[which] < 300u)
+    static uint64_t reads[2] = {};
+    if (!g_fg_tags_cpu)
+        return;
+    reads[which] += taps;
+    if (++g_fg_bad_frames[which] < 300u)
         return;
     g_fg_bad_frames[which] = 0;
+    const double read = (double)reads[which];
+    reads[which] = 0;
     ps5vk_flush_cpu_cache((const void *)&g_fg_tags_cpu[9], 12); /* the counters 9..11 only */
     const uint32_t now = g_fg_tags_cpu[9 + which], n = now - g_fg_bad_seen[which];
     const uint32_t lnow = g_fg_tags_cpu[11], ln = lnow - g_fg_long_seen;
@@ -2324,32 +2391,57 @@ static void fg_bad_count(int which, const char *who)
     if (n == 0 && ln == 0 && g_fg_bad_said[which])
         return;
     g_fg_bad_said[which] = true;
-    const double read = 300.0 * (which == 0 ? (double)g_fg_rw * g_fg_rh : 1280.0 * 720.0 * 4.0);
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
-         "%s: motion vectors in the last 300 frames: NaN/Inf replaced by the game's no-motion value %u (%.4f %%); too "
-         "long (left as the game wrote them) %u (%.4f %%) - render %ux%u\n",
+         "%s: motion vectors in the last 300 frames: NaN/Inf %u (%.4f %%); too "
+         "long %u (%.4f %%) - render %ux%u\n",
          who, n, read > 0.0 ? 100.0 * n / read : 0.0, ln, read > 0.0 ? 100.0 * ln / read : 0.0, g_fg_rw, g_fg_rh);
 }
 
-/* pass 0 (the snapshot of frame seq+1) at the live render size, remembered for its slot; false: no usable size */
-static bool fg_snap(VkCommandBuffer cmd, const uint32_t words[3][8], uint64_t seq, fg_push &pc)
+/* PASS 0 alone receives source coordinates. A source change is a cut even if both
+ * snapshots fill the ring. The worker publishes early readiness only after inline build. */
+static void fg_snapshot_pass(VkCommandBuffer cmd, uint64_t frame, fg_push &pc, uint32_t w, uint32_t h)
+{
+    const unsigned sl = frame % 3u, prev = (frame + 2u) % 3u;
+    const uint32_t ew = w < FG_RW ? w : FG_RW, eh = h < FG_RH ? h : FG_RH;
+    if (g_fg_slot_seq[prev] == frame - 1u && (g_fg_src_w[prev] != w || g_fg_src_h[prev] != h))
+        pc.stale |= 2u;
+    g_fg_early_ready[sl] = false;
+    g_fg_slot_seq[sl] = frame;
+    g_fg_src_w[sl] = w;
+    g_fg_src_h[sl] = h;
+    g_fg_slot_w[sl] = ew;
+    g_fg_slot_h[sl] = eh;
+    fg_push live = pc;
+    fg_set_size(live, w, h);
+    fg_push clear = live;
+    clear.stale = 8192u;
+    fg_dispatch(cmd, 0, g_fg_set_snap, clear, 8u, 8u);
+    fg_dispatch(cmd, 0, g_fg_set_snap, live, ew, eh);
+    fg_set_size(pc, ew, eh);
+}
+
+static bool fg_early_matches(const uint32_t words[3][8], uint64_t seq, uint32_t w, uint32_t h)
+{
+    const unsigned sl = (seq + 1u) % 3u;
+    return g_fg_early_ready[sl] && g_fg_slot_seq[sl] == seq + 1u &&
+           g_fg_src_w[sl] == w && g_fg_src_h[sl] == h && g_fg_slot_w[sl] == w && g_fg_slot_h[sl] == h &&
+           !memcmp(g_fg_early_views[sl], words, sizeof(g_fg_early_views[sl]));
+}
+
+static bool fg_snap(VkCommandBuffer cmd, const uint32_t words[3][8], uint64_t seq, fg_push &pc, bool motion_runs = false)
 {
     uint32_t w = 0, h = 0;
-    if (!fg_render_size(words, &w, &h))
+    if (!fg_render_size(words, &w, &h, !motion_runs))
         return false;
-    const uint32_t sl = (uint32_t)((seq + 1u) % 3u);
-    g_fg_slot_w[sl] = w;
-    g_fg_slot_h[sl] = h;
-    g_fg_slot_seq[sl] = seq + 1u;
-    fg_set_size(pc, w, h);
-    /* v1.3.1: ordered pre-clear of this slot's MVC_TAG before PASS 0 accumulates (bit 13 = 8192u) */
-    {
-        fg_push pc0 = pc;
-        pc0.stale = 8192u;
-        fg_dispatch(cmd, 0, g_fg_set_snap, pc0, 8u, 8u);
-    }
-    fg_dispatch(cmd, 0, g_fg_set_snap, pc, w, h);
-    fg_bad_count(0, "mvfg");
+    /* v1.4.6: with PSSR or TAA mode only es_record may copy (before PSSR reuses the images); a frame without its early snapshot
+     * goes out real, and a run of them raises the menu's NO EARLY SNAPSHOT (S2) */
+    const bool need_snap = fg_snap_only() != 0;
+    if (motion_runs) /* MOTION's own block (not LSFG's guard): the menu state is MOTION's */
+        fg_snap_note(need_snap, &g_fg_snap_miss_run, &g_fg_snap_missing, &g_fg_snap_miss_said, "mvfg");
+    if (need_snap)
+        return false;
+    fg_snapshot_pass(cmd, seq + 1u, pc, w, h);
+    fg_bad_count(0, "mvfg", w * h);
     return true;
 }
 
@@ -2358,8 +2450,16 @@ static bool fg_snap(VkCommandBuffer cmd, const uint32_t words[3][8], uint64_t se
 static bool fg_gen_size(uint64_t seq, fg_push &pc)
 {
     const uint32_t j = (uint32_t)(seq % 3u), p = (uint32_t)((seq + 2u) % 3u);
-    if (g_fg_slot_seq[j] != seq ||
-        (g_fg_slot_seq[p] == seq - 1u && (g_fg_slot_w[p] != g_fg_slot_w[j] || g_fg_slot_h[p] != g_fg_slot_h[j])))
+    // seq+1 is predictive at record time. For the two older frames we can require actual
+    // insertion before recording any reads. Passes 6 and 10 still validate the GPU tags.
+    const bool early = fg_snap_only() != 0;
+    if (g_fg_slot_seq[j] != seq || g_fg_slot_seq[p] != seq - 1u ||
+        g_fg_early_ready[j] != early || g_fg_early_ready[p] != early ||
+        (early && (__atomic_load_n(&g_es_inserted[j], __ATOMIC_ACQUIRE) != seq ||
+                   __atomic_load_n(&g_es_inserted[p], __ATOMIC_ACQUIRE) != seq - 1u)) ||
+        g_fg_src_w[p] != g_fg_src_w[j] || g_fg_src_h[p] != g_fg_src_h[j] ||
+        g_fg_slot_w[p] != g_fg_slot_w[j] || g_fg_slot_h[p] != g_fg_slot_h[j] ||
+        !g_fg_slot_w[j] || !g_fg_slot_h[j] || g_fg_slot_w[j] > FG_RW || g_fg_slot_h[j] > FG_RH)
     {
         g_fg_size_holds++;
         return false;
@@ -2484,7 +2584,7 @@ static void mvfg_uimask_check(VkCommandBuffer cmd, uint64_t seq, VkDescriptorSet
  * The write hook is installed before the size hook, so a size is never raised without the words being written. A
  * block not ready in time: no snapshot, that frame's tag does not match and it is shown without generated frames.
  * While early snapshots arrive the chain's own pass 0 only sets the tag's flags (pc.stale bit 2); when they stop
- * (a menu, the other upscaler) it copies again as before. /data/ps5-fg-noearlysnap (live) turns it off. */
+ * in PSSR or TAA mode, only real frames are safe. /data/ps5-fg-noearlysnap (live) turns it off. */
 #define ES_GOT_SIZE (GAME_BASE + 0xa3eb360ull)
 #define ES_GOT_WRITE (GAME_BASE + 0xa3eb368ull)
 #define ES_RING 8
@@ -2502,6 +2602,7 @@ struct es_slot
     uint64_t frame;
     uint32_t words;
     uint32_t buf[ES_MAX_WORDS];
+    uint32_t views[2][8]; // immutable while reserved, even if the three-slot ring advances
 };
 struct es_span
 {
@@ -2513,6 +2614,12 @@ static es_slot g_es_slots[ES_RING];
 static VkCommandBuffer g_es_cmds[ES_RING] = {};
 static bool g_es_cmds_ok = false, g_es_hooked = false;
 static volatile uint64_t g_es_next_frame = 0; /* the frame the game is recording (the flip hook: its last frame + 1) */
+static bool es_views_match(const es_slot &s)
+{
+    uint32_t words[3][8];
+    uint64_t in[22];
+    return s.frame == g_es_next_frame && mv_snapshot(words, in) && !memcmp(s.views, words, sizeof(s.views));
+}
 static volatile uint64_t g_es_last_hit = 0;   /* the last frame whose snapshot went into the game's stream */
 static volatile uint64_t g_es_hits = 0, g_es_misses = 0;
 static uint64_t g_es_built = 0, g_es_build_fails = 0, g_es_early_blocks = 0;
@@ -2583,6 +2690,8 @@ static bool es_live_gpu_done(void)
 }
 static void es_live_resume(void)
 {
+    for (auto &frame : g_es_inserted)
+        __atomic_store_n(&frame, ~0ull, __ATOMIC_RELEASE);
     __atomic_store_n(&g_es_last_hit, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_es_live_block, false, __ATOMIC_SEQ_CST);
 }
@@ -2642,7 +2751,7 @@ static uint64_t es_write_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
     const uint32_t n = span->words < reserved ? span->words : reserved;
     es_span rest = {span->ptr + n, span->words - n};
     const uint64_t rc = ((es_fn6)g_es_orig_write)(a, (uint64_t)(uintptr_t)&rest, c, d, e, f);
-    if (!s || guard.blocked() || span->words <= reserved)
+    if (!s || guard.blocked() || span->words <= reserved || !es_views_match(*s))
     {
         if (n)
         {
@@ -2654,6 +2763,7 @@ static uint64_t es_write_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
     {
         memcpy(ours, s->buf, (size_t)reserved * sizeof(uint32_t));
         g_es_hits++;
+        __atomic_store_n(&g_es_inserted[s->frame % 3u], s->frame, __ATOMIC_RELEASE);
         __atomic_store_n(&g_es_last_hit, s->frame, __ATOMIC_RELEASE);
     }
     return rc;
@@ -2672,7 +2782,7 @@ static uint64_t es_write_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
  * which the game sets itself around PSSR's commands. No room, or anything not readable: no snapshot that frame. */
 /* (where: after the apply. Before it was tried and closed the game at the first frame; the junk seen at 720p came
  * from a second live size change in one session, not from the place - one change from the launch size is clean) */
-static bool g_es_fb = false;
+/* (g_es_fb: declared with fg_render_size_cap, which reads it) */
 static volatile uint64_t g_es_fb_noroom = 0, g_es_fb_unread = 0;
 static void es_fallback_insert(void)
 {
@@ -2691,6 +2801,11 @@ static void es_fallback_insert(void)
     int ready = ES_READY;
     if (fr == 0 || s.frame != fr ||
         !__atomic_compare_exchange_n(&s.state, &ready, ES_TAKEN, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    {
+        __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    if (!es_views_match(s))
     {
         __atomic_add_fetch(&g_es_misses, 1, __ATOMIC_RELAXED);
         return;
@@ -2738,6 +2853,7 @@ static void es_fallback_insert(void)
     *up = *up + need * 4u;
     *(volatile uint8_t *)(uintptr_t)(ctx + 0x12124ull) = 1;
     g_es_hits++;
+    __atomic_store_n(&g_es_inserted[s.frame % 3u], s.frame, __ATOMIC_RELEASE);
     __atomic_store_n(&g_es_last_hit, s.frame, __ATOMIC_RELEASE);
 }
 /* the worker thread, once: both GOT slots must already point into a system library (PSSR has run) */
@@ -2748,10 +2864,9 @@ static void es_install(void)
         const uint64_t act = *(volatile uint64_t *)(uintptr_t)MV_ACTIVE_ADDR;
         const bool fb = mv_plausible(act) && *(volatile uint64_t *)(uintptr_t)act == MV_VT_FALLBACK;
         const bool es_taa = sw_on("/data/ps5-fg-earlysnap-taa");
-        const bool es_preset = sw_on("/data/ps5-fg-patch-ps5-preset-taa");
         /* Keep Base/F4 fallback early-snapshot opt-in (earlysnap-taa / TAA preset) until full epoch CB validation;
          * PASS 0 MVC_TAG corruption detection handles late post-TAA overwrites safely by default. */
-        if (fb && !sw_on("/data/ps5-fg-earlysnap-late") && (es_taa || es_preset))
+        if (fb && !sw_on("/data/ps5-fg-earlysnap-late") && g_es_taa_required)
         {
             g_es_fb = true;
             g_es_hooked = true;
@@ -2792,6 +2907,13 @@ static bool es_early(uint64_t seq)
     const uint64_t hit = __atomic_load_n(&g_es_last_hit, __ATOMIC_ACQUIRE);
     return g_es_on && g_es_hooked && hit != 0 && hit + 4 >= seq + 1;
 }
+static bool fg_use_early(const uint32_t words[3][8], uint64_t seq, bool guard)
+{
+    uint32_t w, h;
+    return fg_snap_only() && es_early(seq) && fg_render_size(words, &w, &h, guard) &&
+           fg_early_matches(words, seq, w, h);
+}
+
 /* pass 0 for `frame` alone, for the early block */
 static bool es_record(VkCommandBuffer cmd, uint64_t frame)
 {
@@ -2799,26 +2921,15 @@ static bool es_record(VkCommandBuffer cmd, uint64_t frame)
     uint64_t in[22];
     if (!g_fg_ready || !mv_snapshot(words, in))
         return false;
-    /* the live render size (#157's reader: any size up to FG_RW x FG_RH), kept for the slot this snapshot fills - the
-     * block of frame - 1 then reads it there (fg_gen_size), as after fg_snap */
-    uint32_t w = 0, h = 0;
-    if (!fg_render_size(words, &w, &h))
+    uint32_t w, h;
+    if (!fg_snap_only() || !fg_render_size(words, &w, &h))
         return false;
     ps5vk_ps5_set_raw_view(g_mv_views[0], words[0]);
     ps5vk_ps5_set_raw_view(g_mv_views[1], words[1]);
     fg_push pc = {};
     pc.seq = (uint32_t)(frame - 1u);
-    const uint32_t sl = (uint32_t)(frame % 3u);
-    g_fg_slot_w[sl] = w;
-    g_fg_slot_h[sl] = h;
-    g_fg_slot_seq[sl] = frame;
-    fg_set_size(pc, w, h);
-    {
-        fg_push pc0 = pc;
-        pc0.stale = 8192u;
-        fg_dispatch(cmd, 0, g_fg_set_snap, pc0, 8u, 8u);
-    }
-    fg_dispatch(cmd, 0, g_fg_set_snap, pc, w, h);
+    fg_snapshot_pass(cmd, frame, pc, w, h);
+    memcpy(g_fg_early_views[frame % 3u], words, sizeof(g_fg_early_views[0]));
     return true;
 }
 
@@ -2919,15 +3030,16 @@ static bool mvfg_record_body(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, u
         pc.hud_mask |= 1024u; /* bit 10: the debug tint */
     if (uim && g_fg_uim_fallback)
         pc.hud_mask |= 0x80000000u; /* bit 31 (F4y Y2): a frame without its own mask borrows the newest (mask_newest) */
-    if (es_early(seq))
+    if (fg_use_early(words, seq, false))
     {
         pc.stale |= 4u; /* the early snapshot copied frame seq+1's motion + depth (es_record set its slot's size): only
                          * its tag's flags here (bsk, #164) */
         g_es_early_blocks++;
+        fg_snap_note(false, &g_fg_snap_miss_run, &g_fg_snap_missing, &g_fg_snap_miss_said, "mvfg");
         fg_dispatch(cmd, 0, g_fg_set_snap, pc, 8, 8);
         pc.stale &= ~4u;
     }
-    else if (!fg_snap(cmd, words, seq, pc)) /* frame seq+1's motion + depth into its slot, at its live size (#157) */
+    else if (!fg_snap(cmd, words, seq, pc, true)) /* frame seq+1's motion + depth into its slot, at its live size (#157) */
     {
         g_fg_last_seq = ~0ull;
         return false;
@@ -3121,7 +3233,7 @@ static void lsfg_guard_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, 
     }
     pc.stale = (stale ? 1u : 0u) | (cut ? 2u : 0u) | (g_fg_uim_relocate ? 8u : 0u) | ((uim_max_age & 3u) << 9) |
                (g_fg_pan_fix ? 2048u : 0u) | (g_fg_xrules ? 4096u : 0u);
-    if (es_early(seq))
+    if (fg_use_early(words, seq, true))
     {
         pc.stale |= 4u;
         fg_dispatch(cmd, 0, g_fg_set_snap, pc, 8, 8);

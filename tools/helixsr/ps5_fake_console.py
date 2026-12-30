@@ -34,13 +34,16 @@ SHOT_LAST = "/data/ps5-framegen-logs/ps5-shot-last.txt"
 COMPARE_DIR = "/data/ps5-fg-compare"
 RAW_BYTES = 3840 * 2176 * 4
 RAW_ZERO = bytes(RAW_BYTES)  # one shared object: shots do not cost memory
-UPS_ROW = ["off", "taa", "fsr4", "fsr4full", "helixsr", "helixsr_k", "helixsr_k_hybrid"]
+UPS_ROW = ["off", "taa", "fsr4", "fsr4full", "helixsr", "helixsr_fast", "helixsr_k", "helixsr_k_hybrid"]
 UPS_SW = {"taa": None, "fsr4": "upscaler-fsr4", "fsr4full": "upscaler-fsr4full", "helixsr": "upscaler-helixsr",
+          "helixsr_fast": "upscaler-helixsr-fast",
           "helixsr_k": "upscaler-helixsr-k", "helixsr_k_hybrid": "upscaler-helixsr-k-hybrid"}
 GEN_ROW = {0: "motion", 1: "fsr3", 2: "lsfg", 3: "lsfg4"}
 VEH = {"burrito": "BURRITO", "banshee": "BANSHEE"}
 FIN_SW = [("hxk-ls1", "LS1"), ("hxk-finish-lanczos", "Lanczos2-AR"), ("hxk-finish-catmull", "Catmull-Rom"),
-          ("hxk-finish-jinc", "Jinc2-AR")]
+          ("hxk-finish-jinc", "Jinc2-AR"), ("hxk-finish-easu", "EASU")]
+FAST_FIN_SW = [("hx-fast-ls1", "LS1"), ("hx-fast-finish-lanczos", "Lanczos2-AR"), ("hx-fast-finish-jinc", "Jinc2-AR"),
+               ("hx-fast-finish-easu", "EASU")]
 
 
 class ChildKilled(BaseException):
@@ -283,7 +286,7 @@ class FakeConsole:
         ups = "off"
         if d("upscaler-taa"):
             ups = "taa"
-            for k in ("fsr4", "fsr4full", "helixsr", "helixsr_k", "helixsr_k_hybrid"):
+            for k in ("fsr4", "fsr4full", "helixsr", "helixsr_fast", "helixsr_k", "helixsr_k_hybrid"):
                 if d(UPS_SW[k]):
                     ups = k
         gen = 1 if d("fsr3") else 3 if d("lsfg4") else 2 if d("lsfg") else 0
@@ -399,7 +402,7 @@ class FakeConsole:
         if self.r1 or not d("upscaler-taa"):
             return ("off", "2560x1440", "2560x1440")
         u = "taa"
-        for k in ("fsr4", "fsr4full", "helixsr", "helixsr_k"):
+        for k in ("fsr4", "fsr4full", "helixsr", "helixsr_fast", "helixsr_k"):
             if d(UPS_SW[k]):
                 u = k
         if d(UPS_SW["helixsr_k_hybrid"]):
@@ -415,13 +418,22 @@ class FakeConsole:
             return "HXK_1080_1440" if rin == "1920x1080" else "HXK_1440p" if rin == "1280x720" else None
         if u == "helixsr_k_hybrid":
             return "HXK_HYBRID_1080" if rin == "1920x1080" else "HXK_HYBRID"
+        if u == "helixsr_fast":
+            four_k = rout == "3840x2160"
+            return {"1280x720": "HXF_4k720" if four_k else "HXF_1440p", "1920x1080": "HXF_4k1080" if four_k else "HXF_1440q",
+                    "2560x1440": "HXF_4k1440" if four_k else "HXF_1440aa"}[rin]
         return {"fsr4": "S3_stu33", "fsr4full": "P5h_33", "helixsr": "HX_1440p"}.get(u)
 
     def finish(self):
+        if (self.chain_now or "").startswith("HXF_"):  # E FAST: its own switches, Catmull-Rom without one
+            for n, name in FAST_FIN_SW:
+                if self.exists(n):
+                    return name
+            return "Catmull-Rom"
         for n, name in FIN_SW:
             if self.exists(n):
                 return name
-        return "EASU"
+        return "Lanczos2-AR"
 
     def _ready(self, w, boot=False):
         c = self.chain(w)
@@ -429,12 +441,13 @@ class FakeConsole:
         if c:
             self.f4(f"chain {c} (HELIXSR K, BYOF): READY, build 1 - 208.0 MiB of its own\n"
                     f"memory (after a chain became READY): kernel: largest free block (2 MiB aligned) 336.0 MiB at 0x2\n")
-            if c.startswith("HXK_HYBRID"):
-                fin = self.finish()
+            if c.startswith("HXK_HYBRID") or c.startswith("HXF_4k"):
+                fast, fin = c.startswith("HXF_"), self.finish()
+                head, base = ("E FAST finish: ", "Catmull-Rom") if fast else ("K Hybrid finish: ", "EASU")
                 if fin == "LS1" and "/data/ps5-lsfg/ls1.pack" not in self.fs:
-                    self.f4("K Hybrid finish: LS1 picked, no /data/ps5-lsfg/ls1.pack - EASU\n")
-                    fin = "EASU"
-                self.f4("K Hybrid finish: " + ("LS1 Performance (3 dispatches)" if fin == "LS1" else fin) + "\n")
+                    self.f4(f"{head}LS1 picked, no /data/ps5-lsfg/ls1.pack - {base}\n")
+                    fin = base
+                self.f4(head + ("LS1 Performance (3 dispatches)" if fin == "LS1" else fin) + "\n")
         elif w[0] == "helixsr_k" and w[2] == "3840x2160":
             self.f4("HelixSR K BYOF: no model-k-*.hxbin ready in /data/helixsr (720p -> 2160p not probed at launch)\n")
 
@@ -684,12 +697,13 @@ class FakeConsole:
                 self.applied, self.pending_since = w, None
                 self._ready(w)
                 self.cur_finish = self.finish()
-        elif self.chain_now and self.chain_now.startswith("HXK_HYBRID") and self.finish() != self.cur_finish:
+        elif self.chain_now and self.chain_now.startswith(("HXK_HYBRID", "HXF_4k")) and self.finish() != self.cur_finish:
             old, self.cur_finish = self.cur_finish, self.finish()
             if "LS1" in (old, self.cur_finish):
                 self._ready(w)  # LS1 in or out: drained and rebuilt
             else:
-                self.f4(f"K Hybrid finish: {self.cur_finish} picked\n")
+                head = "E FAST" if self.chain_now.startswith("HXF_") else "K Hybrid"
+                self.f4(f"{head} finish: {self.cur_finish} picked\n")
         if self.chain_now and self.t - self.last15 >= 15.0:
             self.last15 = self.t
             a = self.applied

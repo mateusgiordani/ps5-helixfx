@@ -3,6 +3,9 @@
 // Loads user-supplied HXPS5B01 bundles from /data/helixsr/model-e-<lw>x<lh>-<ow>x<oh>.hxbin.
 // Zero model weights or SPIR-V shaders are embedded in this source or the compiled ELF.
 #include "hx_bundle.h"
+#if G6_HX_FAST
+#include "hx_finish.inc"
+#endif
 
 #define HX_BYOF_DIR "/data/helixsr"
 #define HX_BYOF_FLAG "/data/ps5-fg-upscaler-helixsr"
@@ -65,8 +68,23 @@ static struct
     VkImageView filter_view;
     VkDescriptorSet filter_sets[F4_RING];
 #endif
+#if G6_HX_DF
+    /* hx_df.inc: 0 HelixSR's colour input, 1 and 2 the history (by the block's parity); one set per ring slot */
+    VkImage df_image[3];
+    VmaAllocation df_alloc[3];
+    VkImageView df_view[3];
+    VkDescriptorSet df_sets[F4_RING];
+    uint32_t df_gx, df_gy; /* dispatch grid (lw/lh cached: hx_byof_close_file zeroes hx_live.view) */
+    float df_scale;        /* output width / render width, cached with it: 3 for 720p to 4K, 2, 1.33 */
+    bool df_fits; /* the load: the pool holds the chain's sets and the pass's */
+    bool df_on;   /* the pass runs in this chain's blocks */
+#endif
+#if G6_HX_FAST
+    hx_finish fin; /* HELIXSR E FAST at Output 4K (hx_fast.inc); never on for HELIXSR E */
+#endif
 } hx_live;
 alignas(16) static uint8_t hx_tables[HX_MAX_TABLE_BYTES]; /* hx_live.view points into it */
+#include "hx_df.inc"
 #if G6_HX_STABILITY
 #include "hx_filter_spv.h"
 static bool hx_filter_ready;
@@ -107,6 +125,7 @@ static bool hx_filter_descriptors(uint32_t i)
 }
 #endif
 
+#include "hx_fast.inc"
 /* Probe /data/helixsr/ for valid HXPS5B01 headers at module startup (reads 88 B per file). */
 static void hx_byof_probe(void)
 {
@@ -195,6 +214,12 @@ static void hx_byof_free_file(void)
 
 static void hx_byof_release(void)
 {
+#if G6_HX_FAST
+    hx_finish_free(hx_live.fin);
+#endif
+#if G6_HX_DF
+    hx_df_release(); /* before the memset below: it destroys what the memset forgets */
+#endif
     hx_byof_free_file();
     for (uint32_t i = 0; i < hx_live.n_buffers; i++)
     {
@@ -270,6 +295,25 @@ static bool hx_byof_load_file(uint32_t lw, uint32_t lh, uint32_t ow, uint32_t oh
 #endif
     if (!hx_bundle_fits_pool(v, F4_RING, filter))
         return refuse("descriptor pool capacity exceeded");
+#if G6_HX_FAST
+    if (hx_live.fin.on)
+    {
+        if (hx_live.fin.ls1 && !hx_bundle_fits_pool_finish(v, F4_RING, filter, false, HX_SPATIAL, true))
+            hx_fast_ls1_drop("no room for its descriptor sets");
+        if (!hx_bundle_fits_pool_finish(v, F4_RING, filter, false, HX_SPATIAL, false))
+            return refuse("descriptor pool capacity exceeded");
+    }
+#endif
+#if G6_HX_DF
+    /* the dark-spot fix only where the chain's own sets leave room for its 8: never a reason to refuse the chain */
+    hx_live.df_fits = hx_df_ready && hx_df_pair(v.hdr.lw, v.hdr.lh, v.hdr.ow, v.hdr.oh) &&
+                      hx_bundle_fits_pool_passes(v, F4_RING, filter, true);
+#if G6_HX_FAST
+    if (hx_live.fin.on)
+        hx_live.df_fits = hx_live.df_fits &&
+                          hx_bundle_fits_pool_finish(v, F4_RING, filter, true, HX_SPATIAL, hx_live.fin.ls1);
+#endif
+#endif
     hx_live.blob_at = tables;
     hx_live.view = v;
     hx_live.loaded = true;
@@ -338,7 +382,16 @@ static bool hx_byof_resources(void)
         ps5vk_flush_cpu_cache(ptr, req.size);
         vmaUnmapMemory(g_f4.va, hx_live.ia[im.id]);
     }
+#if G6_HX_FAST
+    if (hx_live.fin.on && !hx_finish_mid(hx_live.fin, "HXF 1440p"))
+        return false; /* no chain: GAME TAA shows */
+#endif
 
+#if G6_HX_DF
+    /* the ring's UBOs (Model E's own) first, then the dark-spot fix's images (optional): the pass never takes their room */
+    if (!hx_df_ubos_then_images(v))
+        return false;
+#else
     uint32_t bytes = HX_UBO_BYTES;
 #if G6_HX_STABILITY
     if (hx_filter_ready && hx_filter_pair(v.hdr.lw, v.hdr.lh, v.hdr.ow, v.hdr.oh))
@@ -357,9 +410,15 @@ static bool hx_byof_resources(void)
 #if G6_HX_STABILITY
         if (hx_live.filter_view && !hx_filter_descriptors(i)) return false;
 #endif
-        memset(g_f4.ubo_map[i], 0, HX_UBO_BYTES);
-        ps5vk_flush_cpu_cache(g_f4.ubo_map[i], HX_UBO_BYTES);
+        memset(g_f4.ubo_map[i], 0, bytes); /* the whole buffer, the stability filter's 256 bytes too */
+        ps5vk_flush_cpu_cache(g_f4.ubo_map[i], bytes);
     }
+#endif
+
+#if G6_HX_FAST
+    if (hx_live.fin.ls1 && !hx_finish_ls1_memory(hx_live.fin))
+        hx_fast_ls1_drop("no memory for its images");
+#endif
 
     /* The tables the chain runs from: hx_tables is the next load's once this one is READY */
     hx_live.n_dispatches = v.hdr.n_dispatches;
@@ -378,6 +437,9 @@ static bool hx_byof_resources(void)
     }
 
     hx_live.origin = __atomic_load_n(&g_f4_use, __ATOMIC_ACQUIRE);
+#if G6_HX_DF
+    hx_df_setup(v); /* the sets need the UBOs and the origin; without them the images go and Model E reads the game */
+#endif
     return true;
 }
 
@@ -429,6 +491,14 @@ static bool hx_byof_descriptors(uint32_t slot, uint32_t phase, VkDescriptorSet *
                     if (hx_live.filter_view && d.type == 2u && d.resource == HX_MAX_RES_ID + 2u)
                         ii.imageView = hx_live.filter_view;
 #endif
+#if G6_HX_DF
+                    if (hx_live.df_on && d.type == 2u && d.resource == HX_MAX_RES_ID + 2u)
+                        ii.imageView = hx_live.df_view[0]; /* the game's colour, through the dark-spot fix */
+#endif
+#if G6_HX_FAST
+                    if (hx_live.fin.on && d.resource == HX_MAX_RES_ID + 3u)
+                        ii.imageView = hx_live.fin.mid_view; /* the network's output: the finish reads it */
+#endif
                     if (!ii.imageView)
                         return false;
                 }
@@ -472,6 +542,10 @@ static int hx_byof_record_slot(VkCommandBuffer cmd, uint64_t seq, f4_slot &s)
     s.hx_phase = n == 0 ? 0u : (n & 1u) ? 1u : 2u;
     const HxBinPlan &p = hx_live.plans[s.hx_phase];
     const VkDescriptorSet *sets = n ? hx_live.sets[i] : hx_live.initial;
+    int extra = 0; /* the passes before HelixSR's: ps5vk puts a barrier after each, f4_build_slot counts them */
+#if G6_HX_DF
+    extra += hx_df_record(cmd, i, s);
+#endif
 #if G6_HX_STABILITY
     s.hx_filter = hx_live.filter_view != VK_NULL_HANDLE;
     if (s.hx_filter)
@@ -491,7 +565,11 @@ static int hx_byof_record_slot(VkCommandBuffer cmd, uint64_t seq, f4_slot &s)
         vkCmdDispatch(cmd, job.x, job.y, job.z);
     }
 #if G6_HX_STABILITY
-    if (s.hx_filter) return (int)p.count + 1;
+    if (s.hx_filter) extra++;
 #endif
-    return (int)p.count;
+#if G6_HX_FAST
+    if (hx_live.fin.on) /* the pick is read once a block */
+        extra += hx_finish_record(cmd, hx_live.fin, __atomic_load_n(&hx_fast_finish, __ATOMIC_ACQUIRE));
+#endif
+    return (int)p.count + extra;
 }

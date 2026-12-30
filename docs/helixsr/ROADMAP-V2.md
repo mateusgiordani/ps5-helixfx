@@ -1,13 +1,30 @@
 # HelixFX / PS5-HelixSR Roadmap: `v1.2` → `v2.0`
 
+## v1.4.8 qualification
+
+**HelixFX v1.4.8 is the final full release with Trainer, World and Extras.** Keep this version if you use those features. The plan for v1.4.9 Slim and v1.5 focuses on upscaling and frame generation.
+
+On Base PS5 (CFI-1014A, 12,438 MiB, FW 11.40), three GTA VI RC1 sessions with stock game graphics recorded zero crashes and zero block build failures. At 1080p to 4K with frame generation off and the dark-spot fix on MED, **HELIXSR E FAST** with Catmull-Rom averaged **3.14 ms** and **40.62 real FPS**. Unchanged direct HELIXSR E averaged **4.53 ms** and **38.32 real FPS**. These are sampled upscaler times and real frame rates in the tested scene.
+
+With frame generation off, Catmull-Rom E FAST to 4K averaged 2.60 ms at 720p (MED), 3.14 ms at 1080p (MED) and 3.04 ms at 1440p (filter bypass). With MOTION at 1080p to 4K, Catmull-Rom, Lanczos2-AR and LS1 averaged 3.21, 3.75 and 3.85 ms respectively. K Hybrid averaged 5.71 ms with default Lanczos2-AR and 5.98 ms with LS1.
+
+- **Dark-spot fix (hx_df v2.1)** switched live through OFF, LOW, MED and HIGH at 720p. At 1080p with FG off, MED minus OFF was +0.02 ms on FAST and +0.11 ms on direct E. These differences include sampling variation.
+- **1440p native AA with E** averaged 2.69 ms and 30.63 real FPS with MOTION (0 MiB added to the 178 MiB pool). FSR3 on its own boot averaged 2.71 ms and 32.51 real FPS. Live pass 11 reported 0.0000% NaN/Inf motion vectors over 300 frames.
+- **v15a banded menu overlay** uses 17.25 MiB of scratch memory, down 6.75 MiB. The host compared 424 SDR/HDR pictures with zero differences.
+- **v146-zero-vip-overlap** uses `HXREG-LAYOUT/2`. The host compared 7 ranges against all 75 VI-Patch 1.9.5 reservations, including three Custom radio BSS ranges, and found 0 B of overlap. This checks addresses only.
+
+[All 30 live samples](README.md#base-ps5-rc1-measurements).
+
+## Release plan
+
 This document tracks the incremental release plan from **`v1.2`** to **`v2.0`** for running user-provided BYOF upscalers (**DLSS Model E**, **DLSS Model K**, **FSR4 Lite/Full**) and **MOTION / FSR3 / LSFG** frame generation on the PS5 via the ViceFX runtime.
 
 > **Project constraints (unchanged across all releases):**
 > - **Base PS5 Specialization (`CFI-1014A`, AMD Oberon GFX1013):** Engineered and tuned specifically for Base PS5 (`36 CUs`, `4 MiB` L2, no Infinity Cache, `12,438 MiB` direct memory) using both a real Base PS5 and an **AMD BC-250** (shared Oberon GFX1013 silicon) as primary profiling and hardware-acceptance targets — with **zero game graphics settings lowered**.
 > - **Strict BYOF:** Zero proprietary weights, shaders, or DLLs are committed or redistributed. All packs (`.hxbin`, `.f4bin`, `.pack`) are generated locally by the user from files they own (`NODLL=1`).
 > - **GPL-3.0 & upstream cleanliness:** Preserve GPL-3.0 headers and keep upstream ViceFX files cleanly separated where possible.
-> - **32 MiB early module region budget:** Maintain `> 6 MiB` free headroom in `check_hx_region.py` (currently **`6,992 KiB` free**) so the module loads cleanly inside `reghook`'s pre-allocated region on Base PS5.
-> - **Zero `.bss` overlap with VI-Patch 1.9.5:** Never write into VI-Patch fixed eboot `.bss` slots (`0xE7C5500..0xE7C56D0`, `0xE7C6B00..0xE7C6C10`, `0xE7C7200..0xE7C7C18`, `0xE7C7F00`, `0xE7C7F80`).
+> - **32 MiB early module region budget:** Maintain `> 6 MiB` free headroom in `check_hx_region.py` (currently **`7,008 KiB` free**) so the module loads cleanly inside `reghook`'s pre-allocated region on Base PS5.
+> - **Zero `.bss` overlap with VI-Patch 1.9.5:** Never write into VI-Patch fixed eboot `.bss` slots (`0xE7C5500..0xE7C56D0`, `0xE7C6B00..0xE7C6C10`, `0xE7C7200..0xE7C7C18`, `0xE7C7F00`, `0xE7C7F80`) and Custom radio (`0xE7C6000..0xE7C6B00`, `0xE7C6CC0..0xE7C6F60`, `0xE7C7180..0xE7C71C0`); the full list is VI-Patch's `caves.map`, checked by `user_patches_test.c`.
 > - **`v1.4.8` → `v1.4.9` Scope Cut (Hard Requirement):** **`v1.4.8`** is the **last release line** carrying non-core ViceFX extras (Trainer, World/Look, Weather, Look/Script ticks, etc.). Starting at **`v1.4.9`**, HelixFX becomes a **pure Upscalers + Frame Generation** payload only (all Trainer/World/extra hooks and tabs removed) ahead of the **`v1.5`** Native In-Game Settings Menu (`-24 MiB` VRAM).
 
 ---
@@ -25,7 +42,7 @@ This document tracks the incremental release plan from **`v1.2`** to **`v2.0`** 
 | **`v1.4.2`** *(shipped & verified)* | **`LSFG 3.1` (`1.71 ms`, `+95 MiB` VRAM), Separate `LSFG 4.0` Entry & `LS1` Hybrid Finish (`+0.22 ms`)** | Fixed warm-cache LSFG heap/pool (`40 MiB` bounded `VmaPool`, `1.68–1.74 ms` GPU, `422.6 MiB` free), separate `LSFG 3.1` & `LSFG 4.0` (`8.1 MiB` aliased) Generator menu entries, and opt-in `LS1` Performance BYOF Hybrid finish (`+3.45 dB` PSNR-Y, `+0.22 ms` on Base PS5). |
 | **`v1.4.3`** *(shipped & verified)* | **`LSFG 4.0` `301 → 72` Barrier Compaction (`-43%` GPU!) & Live `Hybrid finish` Row** | Cut `LSFG 4.0` barriers `301 → 72` (`-4,351` PM4 words; `4K 25%`: `6.39 → 3.61 ms`, `4K 33%`: `4.20 ms` on Base PS5); live `Hybrid finish` menu row (`Catmull-Rom` `5.12 ms`, `Lanczos2-AR` `5.63 ms`, `EASU` `5.65 ms`, `Jinc2-AR` `5.90 ms`, `LS1` `5.98 ms`, `0.0 MiB` leak across switches). |
 | **`v1.4.3b`** *(in progress)* | **Rockstar Native Clarity, Fast A/B Switching, Crash/OOM & `LS1` Halo Fixes** | Rename `UPS_OFF` → `ROCKSTAR NATIVE` (`NATIVE` in stats bar, light-cyan ON, `1440p TAA + Catmull-Rom` help), honest `NEEDS LSFG` FG hint on 1440p native (live-verified `LSFG 3.1` `33.1→59.3 fps`, `1.67 ms`), gate `Hybrid finish` to `HELIXSR K HYBRID` (`HYBRID K OFF`), fast A/B (`60 s` warm hold, `R1` live compare, 1-reset return, `0.6 s` Upscaler debounce), plus fixes from the `v1.4.3` crash/OOM & `LS1` halo forensic audit. |
-| **`v1.4.4` – `v1.4.8`** *(planned)* | **Final Upscaler & FG Polish (Last Line with Trainer / World / Extras)** | Remaining upscaler/FG refinements (e.g., `FSR3` `1440p` `3×3` `fi_mv_prep`, `LS1` anti-ringing/sharpness tuning, split-screen A/B). **`v1.4.8` is the final release line carrying Trainer, World/Look, and non-core ViceFX features.** |
+| **`v1.4.4` – `v1.4.8`** *(RC1 qualified on Base PS5)* | **Final Upscaler & FG Polish (Last Line with Trainer / World / Extras)** | E FAST, K Hybrid finishes, dark-spot fix and live 1440p FG. **`v1.4.8` is the final release line carrying Trainer, World/Look, and non-core ViceFX features.** |
 | **`v1.4.9`** *(hard milestone)* | **Pure Upscalers + Frame Generation Only (Strip Trainer, World & Extras)** | Remove Trainer, World/Look, Weather, Script/Look ticks, and all non-core ViceFX hooks/tabs. Keep **ONLY Frame Generation + Upscalers** — leaner ELF, lower RAM/heap usage, zero extra eboot hooks, and a clean base for `v1.5`. |
 | **`v1.5`** *(re-prioritized, after `v1.4.9`)* | **Native GTA VI `HelixFX` Settings Tab (Upscaling + FG) & Overlay Removal (`+24 MiB` VRAM)** | Built directly on top of the `v1.4.9` Upscalers+FG-only runtime: inject a clean native `HelixFX` Settings tab (Upscaling + Frame Gen rows only) into GTA VI's Settings menu with chained `GX_SITE` text lookup (100% coexistence with VI-Patch 1.9.5, `0 B` `.bss` overlap) and retire the `24 MiB` overlay canvas (`MENU_MEM_BYTES`), returning `+22–24 MiB` direct memory directly to Base PS5. |
 | **`v1.6` – `v2.0`** | **Native Menu Polish, VRR Pacer & Major Release** | Full coexistence matrix (`VI-Patch × XML × HelixFX`), pause-menu live F4e transitions, VRR Pacer, and reproducible `v2.0` release. |
@@ -43,6 +60,8 @@ This document tracks the incremental release plan from **`v1.2`** to **`v2.0`** 
 - **Strict MOTION / FSR3 gating:** MOTION is strictly `×2`-only and exclusively selectable in **`LOCK 60 FG`**; leaving `LOCK 60 FG` or picking `×3`/`×4` automatically switches Generator to **FSR3**.
 
 ### 2. Bug C — Zero `.bss` Overlap with VI-Patch 1.9.5
+
+Historical layout only. The original audit omitted Custom radio and understated the stage size. See the README for the current layout.
 
 In `v1.1.0`, three HelixFX/ViceFX data structures in the eboot `.bss` tail (`0xE7C54E8 .. 0xE7C8000`) overlapped VI-Patch 1.9.5's fixed memory slots:
 
@@ -135,7 +154,7 @@ In `v1.1.0`, three HelixFX/ViceFX data structures in the eboot `.bss` tail (`0xE
 - **Unified `HXLSFG01` `.pack` (`/data/ps5-lsfg/lossless.pack`, ~400 KiB):**
   - Our canonical build *already* links `third_party/lsfg-vk/` without `vkd3d-shader`, so replacing PE/RCDATA parsing with `HXLSFG01` SPIR-V loading adds **~0 KiB net** (saves ~10–30 KiB `.text`) to the early region.
   - Binary container mirrors `hx_bundle.h` / `hxk_bundle.h`: 48-byte `HxLsfgPackHeader` (`magic="HXLSFG01"`, `container_ver=1`, `lsfg_api_ver=31` for Steam LS `3.1 / 3.2 / 3.3` [23 compute shaders, IDs `280..302`], `lsfg_api_ver=40` reserved for Phase 2 **LSFG 4.0**, flags, `payload_fnv64`, `source_dll_fnv`) + 16-byte `HxLsfgShaderEntry[]` + 4-byte-aligned validated SPIR-V blobs (`RenumberBindingsInOrder` + `OpEntryPoint GLCompute`).
-  - **Offline BYOF packer (`tools/helixsr/pack_lsfg.py` + Control Center button / optional browser WASM):** Runs locally on the user's owned `Lossless.dll` (extracting native SPIR-V on LS `3.1/3.2.x` or running offline DXBC→SPIR-V on LS `3.3`). Keeps an optional fallback to native-SPIR-V `Lossless.dll` if present.
+  - **Offline BYOF packer (`tools/helixsr/pack_lsfg.py` + Control Center button / optional browser WASM):** Runs locally on the user's owned the Lossless Scaling DLL (extracting native SPIR-V on LS `3.1/3.2.x` or running offline DXBC→SPIR-V on LS `3.3`). The v1.4.8 payload reads the generated packs only.
 
 ### 2. Live Cross-Generator Switch (`F4FG_LIVE_SWITCHING`) & Base PS5 VRAM Budget
 
@@ -195,8 +214,8 @@ In `v1.1.0`, three HelixFX/ViceFX data structures in the eboot `.bss` tail (`0xE
 ## `v1.6` – `v1.9` — Native GTA VI Settings Menu (Beta)
 
 - **Hard `.bss` & Hook Safety Contract (non-negotiable):**
-  - **0 bytes** written inside VI-Patch 1.9.5 fixed slots (`0xE7C5500..0xE7C56D0`, `0xE7C6B00..0xE7C6C10`, `0xE7C7200..0xE7C7C18`, `0xE7C7F00`, `0xE7C7F80`).
-  - Keep new native-menu state inside our module heap/data (preferred) or, for small `< 512 B` loader-to-module handoffs, inside our free eboot `.bss` pocket **`0xE7C5A58..0xE7C5FFF`** (`1,448 B` free), guarded by compile-time `_Static_assert` + `user_patches_test.c`.
+  - **0 bytes** written inside VI-Patch 1.9.5 fixed slots (`0xE7C5500..0xE7C56D0`, `0xE7C6B00..0xE7C6C10`, `0xE7C7200..0xE7C7C18`, `0xE7C7F00`, `0xE7C7F80`) and Custom radio (`0xE7C6000..0xE7C6B00`, `0xE7C6CC0..0xE7C6F60`, `0xE7C7180..0xE7C71C0`); the full list is VI-Patch's `caves.map`, checked by `user_patches_test.c`.
+  - Keep new menu state in module memory. The former 1,448-byte gap after the loader now holds registration and stage data. See the current README.
   - **Chained `GX_SITE` text-lookup hook:** Save the existing `GX_SITE` target (original game or VI-Patch's stub) and chain-jump on any non-HelixFX string hash so HelixFX and VI-Patch `"Unlock hidden settings"` both show clean labels simultaneously.
   - **Graceful fallback:** If any eboot byte/cave check fails (`vp_room.h`), native tab injection skips cleanly with zero crash while Overlay (`L1+R1+Touchpad`) and Web UI (`:8111`) remain 100% available.
 - **Staged Beta Progression:**

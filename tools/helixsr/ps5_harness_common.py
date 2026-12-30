@@ -50,6 +50,9 @@ FILE_PACKS = {
     "lsfg4": "/data/ps5-lsfg/lsfg4.pack",
     "ls1": "/data/ps5-lsfg/ls1.pack",
     "e720": "/data/helixsr/model-e-1280x720-2560x1440.hxbin",
+    "e1080": "/data/helixsr/model-e-1920x1080-2560x1440.hxbin",
+    "e4k1080": "/data/helixsr/model-e-1920x1080-3840x2160.hxbin",
+    "e4k720": "/data/helixsr/model-e-1280x720-3840x2160.hxbin",
     "fsr4_lite": "/data/helixsr/fsr4-f8-lite.f4bin",
     "fsr4_full": "/data/helixsr/fsr4-f8-full.f4bin",
 }
@@ -71,13 +74,14 @@ MENU_SW = SHORTCUTS | set("""
 antilag color-cinema color-subtle color-vivid f4-fg f4-x3 f4-x4 f5-nodyn f5-pin3 f5-pin4 flow100 flow50
 flow75 fsr3 fsr4-exp-f7c fsr4-exp-hold fsr4-exp-step fsr4-jit-game fsr4-jit-x fsr4-jit-y fsr4-run-taa
 fsr4-skip-taa gens0 gens1 gfx-up-armed.txt gfx-up-tripped.txt hudalways huddetect hxk-finish-catmull
-hxk-finish-jinc hxk-finish-lanczos hxk-ls1 hybrid launch-upscale lock60-fg lodbias-auto lsfg lsfg-hdr
+hxk-finish-easu hxk-finish-jinc hxk-finish-lanczos hxk-ls1 hx-fast-finish-easu
+hx-fast-finish-jinc hx-fast-finish-lanczos hx-fast-ls1 hybrid launch-upscale lock60-fg lodbias-auto lsfg lsfg-hdr
 lsfg4 mvfg noauto nocut noguard nohudmask nostale nouimask output-4k patch-120hz patch-fps-40
 patch-fps-full patch-fps-unlock patch-fpscounter patch-gamegfx patch-gfxtab patch-noblur
 patch-noblur-off patch-ps5-preset-taa patch-seriess patch-seriess-low patch-seriesx patch-skipintro
 patch-weather patch-weather-story profile-1080 profile-720 profile-balanced profile-fast profile-perf
 rcas-high rcas-low rcas-med render-1080 render-720 statbar-auto statbar-bottom statbar-old statbar-top
-stats uimaskdebug upscale-keep upscaler-fsr4 upscaler-fsr4full upscaler-helixsr upscaler-helixsr-k
+stats uimaskdebug upscale-keep upscaler-fsr4 upscaler-fsr4full upscaler-helixsr upscaler-helixsr-fast upscaler-helixsr-k
 upscaler-helixsr-k-hybrid upscaler-taa xrs
 """.split())
 

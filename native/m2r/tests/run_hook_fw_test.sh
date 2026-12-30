@@ -35,8 +35,12 @@ open(sys.argv[2], "w").write(s)' "$1" "$2"
 git -C "$REPO" show "$REF:native/m2r/reghook.c" > "$B/reghook_orig.c"
 seam "$B/reghook_orig.c" "$B/old.c"
 seam "$M2R/reghook.c" "$B/new.c"
+# The original hook indexes 64 entries. Give only its translation unit
+# the historical array capacity, retaining the current fixed field offsets.
+mkdir "$B/orig"
+sed -e 's/h2\[REG_H2_MAX\]/h2[64]/' -e 's/sizeof(struct reg_shared) == REG_H2_END/sizeof(struct reg_shared) >= REG_H2_END/' "$M2R/reg_shared.h" > "$B/orig/reg_shared.h"
 F="-O2 -fPIC -ffreestanding -fno-builtin -fno-stack-protector $X86_FLAGS -Wall -Wextra -Werror"
-$CC $F -I"$M2R" -Dreg_entry=old_reg_entry -Dhook2=old_hook2 -c "$B/old.c" -o "$B/old.o"
+$CC $F -I"$B/orig" -I"$M2R" -Dreg_entry=old_reg_entry -Dhook2=old_hook2 -c "$B/old.c" -o "$B/old.o"
 $CC $F -I"$M2R" -Dreg_entry=new_reg_entry -Dhook2=new_hook2 -c "$B/new.c" -o "$B/new.o"
 $CC -O1 -Wall -Wextra -Werror -I"$M2R" -o "$B/t" "$HERE/hook_fw_test.c" "$B/old.o" "$B/new.o"
 echo "original reghook.c: $REF"

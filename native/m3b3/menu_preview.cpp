@@ -341,8 +341,12 @@ int main(int argc, char **argv)
     check("compare, going", 0, MD_COMPARE_GOING_HELP);
     check("compare refused, native", 0, MD_COMPARE_NATIVE_HELP);
     check("compare refused, busy", 0, MD_COMPARE_BUSY_HELP);
+    for (int i = 0; i < 12; i++)
+        check("frame gen size", i, MD_F4FG_SIZE_HELP[i / 4][i % 4]);
+    for (int i = 0; i < 6; i++)
+        check("frame gen size, FSR3", i, MD_F4FG_FSR3_SIZE_HELP[i]);
     for (int i = 0; i < 4; i++)
-        check("frame gen size", i, MD_F4FG_SIZE_HELP[i]);
+        check("frame gen, no early snapshot", i, MD_F4FG_NOSNAP_HELP[i]);
     check("render off", 0, MD_RENDER_OFF_HELP);
     check("output off", 0, MD_OUT_OFF_HELP);
     check("output no live", 0, MD_OUT_NOLIVE_HELP);

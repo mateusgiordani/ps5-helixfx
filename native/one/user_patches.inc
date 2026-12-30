@@ -1,3 +1,4 @@
+#include "../m2r/reg_shared.h"
 /* user_patches.inc (included by patches.inc) - the players' own patches, in the PS Patch System's XML format
  * (xml_patches.h), applied by this payload at launch together with the built-in ones, so the PS Patch System is not
  * needed for them either.
@@ -215,14 +216,11 @@ static const struct {
     {0x2afbfc0u, 0x100u, "the upscaler the motion vectors come from"},
     {0x62e8200u, 0xe00u, "the upscaler the motion vectors come from"},
     {0x62eae60u, 0x800u, "the upscaler the motion vectors come from"},
-    /* v1.2: protect only our exact .bss sub-ranges so VI-Patch's fixed slots (0xe7c5500..0xe7c56d0,
-     * 0xe7c6b00..0xe7c6c10, 0xe7c7200..0xe7c7c18, 0xe7c7f00, 0xe7c7f80) stay open for coexistence.
-     * Custom radio uses 0xe7c6000..0xe7c6b00, exactly our reg_shared range.
-     * Its song data starts at 0xe7c6cc0, inside the optional stage structure. */
+    /* Protect exactly the loader, registration and stage records. */
     {0xe7c5700u, 216u, "frame generation's upscaler inputs"},
-    {0xe7c5800u, 0x258u, "frame generation's loader shared data"},
-    {0xe7c6000u, 0xb00u, "frame generation's launch hook data"},
-    {0xe7c6c40u, 256u, "frame generation's first stage data"},
+    {HX_ALLOC_VA, HX_ALLOC_BYTES, "frame generation's loader shared data"},
+    {HX_REG_VA, REG_H2_END, "frame generation's launch hook data"},
+    {HX_STAGE_VA, HX_STAGE_BYTES, "frame generation's first stage data"},
     {0xe7c7f10u, 16u, "frame generation's settings probe words"},
     {VA_EBOOT_END - 8u, 8u, "frame generation's world-wait counter"},
 };
@@ -334,15 +332,15 @@ static inline int up_words_hit(uint32_t va, const uint8_t *b, uint32_t len, cons
  * numbers against the structs. */
 #define UP_OUR_PUB 0xe7c5700u     /* inputs_report.inc VA_PUB: the upscaler inputs the module publishes ... */
 #define UP_OUR_PUB_LEN 216u       /* ... sizeof(struct pub_view) */
-#define UP_OUR_REG 0xe7c6000u     /* VA_REG_DATA: the launch hook's reg_shared, up to its allocation log's end */
-#define UP_OUR_REG_LEN 0xb00u     /* (m2r/reg_shared.h REG_H2_END): VI-Patch's Gyro aim keeps its state at 0xe7c6b00 */
-#define UP_OUR_ALLOC 0xe7c5800u   /* VA_ALLOC_DATA: the module loader's alloc_shared (v1.2: clear of VI-Patch ctx) */
-#define UP_OUR_ALLOC_LEN 0x258u   /* ... sizeof(struct alloc_shared) */
+#define UP_OUR_REG HX_REG_VA     /* VA_REG_DATA: the launch hook's reg_shared, up to its allocation log's end */
+#define UP_OUR_REG_LEN REG_H2_END
+#define UP_OUR_ALLOC HX_ALLOC_VA   /* VA_ALLOC_DATA: the module loader's alloc_shared (v1.2: clear of VI-Patch ctx) */
+#define UP_OUR_ALLOC_LEN HX_ALLOC_BYTES   /* ... sizeof(struct alloc_shared) */
 #define UP_OUR_PROBE 0xe7c7f10u   /* gfxprobe_build.h GPB_SLOT_PTR, GPB_SLOT_CNT: the settings probe's two words */
-/* VI-Patch step 2's first stage: its struct stage_shared, behind Gyro aim's state in the launch hook's data page
+/* VI-Patch step 2's first stage: its struct stage_shared, after the log in the launch hook's data page
  * (THIET-KE-VIPATCH-STEP2.md 2.2; native/m2r/stage_shared.h has the struct) */
-#define UP_OUR_STAGE 0xe7c6c40u
-#define UP_OUR_STAGE_LEN 256u
+#define UP_OUR_STAGE HX_STAGE_VA
+#define UP_OUR_STAGE_LEN HX_STAGE_BYTES
 static const struct {
     uint32_t va, len;
     const char *what;

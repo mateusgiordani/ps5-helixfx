@@ -19,8 +19,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #endif
 
 /* the vector field (F4s): 1280x720 by default (half a 1440p render); FSR3_MW=960 FSR3_MH=540 for fsr3_spv_f4s.h
- * (gen_fsr3_spv_h.sh: MOTION's pyramid level 1 at its 1920x1080 ring in an FSR4 build, 1080p / 720p renders - a
- * render above 1920 wide would skip texels in the 2x2 taps below). Plain integers: the preprocessor tests them.
+ * (gen_fsr3_spv_h.sh: MOTION's pyramid level 1 at its 1920x1080 ring in an FSR4 build, live renders up to
+ * 2560x1440, snapshots limited to the ring). Plain integers: the preprocessor tests them.
  * The same block is in fi_mv_scatter_keys / fi_mv_scatter_write / fi_resolve: keep the four equal. */
 #ifndef FSR3_MW
 #define FSR3_MW 1280
@@ -123,20 +123,29 @@ void main()
 
 void prep(uvec2 o)
 {
-    /* each field texel covers rw / MW render texels a side (1280x720: 2 at 1440p, 1.5 at 1080p, 1 at 720p; 960x540:
-     * 2 at 1080p, 1.33 at 720p): 2x2 taps inside */
-    const float k = float(pc.rw) / float(MW);
+    // Partition source texel centres independently on each axis. Below 2:1
+    // preserve legacy quarter taps (including duplicates and their counters).
+    const uvec2 src = uvec2(pc.rw, pc.rh), grid = uvec2(MW, MH);
+    const bvec2 wide = greaterThanEqual(src, 2u * grid);
+    const float sx = float(pc.rw) / float(MW);
+    const vec2 k = vec2(sx, pc.rw * MH == pc.rh * MW ? sx : float(pc.rh) / float(MH));
+    const uvec2 lo = (2u * o * src + grid - 1u) / (2u * grid);
+    const uvec2 end = (2u * (o + 1u) * src + grid - 1u) / (2u * grid);
+    const uvec2 count = mix(uvec2(2u), end - lo, wide);
     const ivec2 hi = ivec2(pc.rw, pc.rh) - 1;
     float bestNear = -1.0;
     float worstNear = 1e9;
     vec2 bestMv = vec2(0.0);
     bool cellBad = false;
 
-    for (int dy = 0; dy < 2; ++dy)
+    for (int dy = 0; dy < 3; ++dy)
     {
-        for (int dx = 0; dx < 2; ++dx)
+        for (int dx = 0; dx < 3; ++dx)
         {
-            ivec2 q = min(ivec2((vec2(o) + vec2(dx, dy) * 0.5 + 0.25) * k), hi);
+            uvec2 tap = uvec2(dx, dy);
+            if (any(greaterThanEqual(tap, count))) continue;
+            uvec2 legacy = uvec2((vec2(o) + vec2(tap) * 0.5 + 0.25) * k);
+            ivec2 q = min(ivec2(mix(legacy, lo + tap, wide)), hi);
             float d = READ_DEPTH(q);
             if (bad_float(d) || d < 0.0 || d > 1.0)
             {
@@ -226,6 +235,15 @@ void prep(uvec2 o)
         uint mark = 0u;
         if ((pc.flags & 8u) != 0u)
             mark = ((pc.flags & 1024u) != 0u) ? CUT : STALE;
+#ifdef FROM_SNAP
+        /* v1.4.6: the host picks this pass before the game has reached PSSR in frame seq+1 (fsr3.inc
+         * fsr3_snapshot_matches, es_early). MOTION's slot tag (tags 0..2, mvfg.comp pass 0) says whether the early
+         * block really ran in the game's stream: written only there, frame | its flags. Not frame seq+1: the
+         * snapshot slot still holds an older frame - this frame is marked STALE, so fi_resolve shows the real one
+         * rather than reading it. */
+        if ((tags.tag[nextSlot] & ~(STALE | CUT)) != nextSeq)
+            mark = STALE;
+#endif
         tags.tag[12u + nextSlot] = nextSeq | mark;
         tags.tag[MVC_TAG + clearSlot] = 0u;
     }

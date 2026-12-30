@@ -127,6 +127,9 @@ static const char *f4k_ups_key(int u)
     if (u == UPS_HELIXSR_K_HYBRID) return "helixsr_k_hybrid";
     if (u == UPS_HELIXSR_K) return "helixsr_k";
 #endif
+#if G6_HX_FAST
+    if (u == UPS_HELIXSR_FAST) return "helixsr_fast";
+#endif
     return u == UPS_TAA ? "taa" : u == UPS_FSR4 ? "fsr4" : u == UPS_FSR4FULL ? "fsr4full" : u == UPS_HELIXSR ? "helixsr" : "off";
 }
 static const char *f4k_ups_label(int u)
@@ -134,6 +137,9 @@ static const char *f4k_ups_label(int u)
 #if G6_HELIXSR_K_BYOF
     if (u == UPS_HELIXSR_K_HYBRID) return "K HYBRID";
     if (u == UPS_HELIXSR_K) return "HELIXSR K";
+#endif
+#if G6_HX_FAST
+    if (u == UPS_HELIXSR_FAST) return "E FAST";
 #endif
     return u == UPS_TAA ? "GAME TAA" : u == UPS_FSR4 ? "FSR4-SOLIZ" : u == UPS_FSR4FULL ? "FSR4" : u == UPS_HELIXSR ? "HELIXSR E" : "ROCKSTAR NATIVE";
 }
@@ -251,16 +257,15 @@ static bool f4k_live(int pick, uint64_t dcalls, uint64_t dins)
     case UPS_FSR4:
     case UPS_FSR4FULL:
     case UPS_HELIXSR:
+#if G6_HX_FAST
+    case UPS_HELIXSR_FAST:
+#endif
 #if G6_HELIXSR_K_BYOF
     case UPS_HELIXSR_K_HYBRID:
     case UPS_HELIXSR_K:
 #endif
     {
-        const int fam =
-#if G6_HELIXSR_K_BYOF
-            pick == UPS_HELIXSR_K_HYBRID ? 4 : pick == UPS_HELIXSR_K ? 3 :
-#endif
-            pick == UPS_HELIXSR ? 2 : pick == UPS_FSR4FULL ? 1 : 0;
+        const int fam = md_ups_family(pick);
         /* F4q: and the game's upscaler in its plain shape (in its Focus no block goes in: GAME TAA shows) */
         return st == 0 && lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family == fam && dcalls >= 10u &&
                dins * 10u >= dcalls * 9u && !f4q_shape_odd_now();
@@ -299,11 +304,7 @@ static bool f4k_render_ok(int pick)
     if (!menu_ups_sizes(sz) || sz[0] != g_f4k.want_w || sz[1] != g_f4k.want_h || sz[2] != g_f4k.out_w ||
         sz[3] != g_f4k.out_h)
         return false;
-    if (pick != UPS_FSR4 && pick != UPS_FSR4FULL && pick != UPS_HELIXSR
-#if G6_HELIXSR_K_BYOF
-        && pick != UPS_HELIXSR_K && pick != UPS_HELIXSR_K_HYBRID
-#endif
-    )
+    if (md_ups_family(pick) < 0)
         return true;
     const int lv = __atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE);
     return lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].lw == g_f4k.want_w && f4_var_tab[lv].lh == g_f4k.want_h;
@@ -629,11 +630,7 @@ static void f4k_next_step(void)
         }
         /* a chain for the pair running now (known only while a live pick runs: OFF at a post = render launch is
          * below the post chain FSR4 needs - the GAME TAA step before raises it); s8.83: for the step's render */
-        if (pick == UPS_FSR4 || pick == UPS_FSR4FULL || pick == UPS_HELIXSR
-#if G6_HELIXSR_K_BYOF
-            || pick == UPS_HELIXSR_K || pick == UPS_HELIXSR_K_HYBRID
-#endif
-        )
+        if (md_ups_family(pick) >= 0)
         {
             uint32_t sz[4];
             bool known = false;
@@ -646,11 +643,7 @@ static void f4k_next_step(void)
             }
             else if (MENU_UPS_LIVE(g_ival[IT_UPSCALER]))
                 known = menu_ups_sizes(sz);
-            if (known && !f4_has_pair(
-#if G6_HELIXSR_K_BYOF
-                pick == UPS_HELIXSR_K_HYBRID ? 4 : pick == UPS_HELIXSR_K ? 3 :
-#endif
-                pick == UPS_HELIXSR ? 2 : pick == UPS_FSR4FULL ? 1 : 0, sz[0], sz[1], sz[2], sz[3]))
+            if (known && !f4_has_pair(md_ups_family(pick), sz[0], sz[1], sz[2], sz[3]))
             {
                 F4L("F4k: step %d/%d %s: no chain for %ux%u -> %ux%u - skipped\n", g_f4k.step + 1, g_f4k.npicks,
                     f4k_ups_key(pick), sz[0], sz[1], sz[2], sz[3]);
@@ -829,12 +822,18 @@ static void f4k_arm(bool rswitch)
         g_f4k.multi = false;
         snprintf(renders, sizeof(renders), "%u", sz[1]);
         f4k_add(saved, -1, 0);
-        const int order[] = {UPS_TAA, UPS_FSR4, UPS_FSR4FULL, UPS_HELIXSR};
+        const int order[] = {UPS_TAA, UPS_FSR4, UPS_FSR4FULL, UPS_HELIXSR,
+#if G6_HX_FAST
+                             UPS_HELIXSR_FAST,
+#endif
+        };
         for (int u : order)
         {
             if (u == saved)
                 continue;
-            const int family = u == UPS_HELIXSR ? 2 : u == UPS_FSR4FULL ? 1 : 0;
+            const int family = md_ups_family(u);
+            if (family == 5 && sz[3] != 2160u) /* E FAST at Output 1440P writes HELIXSR E's own picture */
+                continue;
             if (u != UPS_TAA && !f4_has_pair(family, sz[0], sz[1], sz[2], sz[3]))
             {
                 f4_cat(nochain, sizeof(nochain), &cl, "%s%s-%u", cl ? "," : "", f4k_ups_key(u), sz[1]);
@@ -1220,11 +1219,7 @@ static void f4k_tick(void)
         const double secs = (double)TSC_NS(g_f4k.set_tsc, now) / 1e9;
         const double fps = secs > 0.0 ? (double)(calls - g_f4k.set_calls) / secs : 0.0;
         double cms = -1.0, tms = -1.0, rms = -1.0;
-        if (pick == UPS_FSR4 || pick == UPS_FSR4FULL || pick == UPS_HELIXSR
-#if G6_HELIXSR_K_BYOF
-            || pick == UPS_HELIXSR_K || pick == UPS_HELIXSR_K_HYBRID
-#endif
-        )
+        if (md_ups_family(pick) >= 0)
             f4k_gpu_ms(&cms, &tms, &rms);
         f4_key K = {};
         uint64_t kc = 0, kt = 0;
@@ -1298,11 +1293,7 @@ static void f4k_tick(void)
                  "img=%02d file=%02d-%s%s%s.raw kind=real ups=%s chain=%s rin=%ux%u rout=%ux%u mode=%d fg=%d gens=%u "
                  "fps=%.2f chain_ms=%.2f taa_ms=%.2f skip=%d shape=%u hdr=%d live_s=%.1f out=%u%s%s",
                  img, img, f4k_ups_key(pick), rht, sfx, f4k_ups_key(pick),
-                 (pick == UPS_FSR4 || pick == UPS_FSR4FULL || pick == UPS_HELIXSR
-#if G6_HELIXSR_K_BYOF
-                  || pick == UPS_HELIXSR_K || pick == UPS_HELIXSR_K_HYBRID
-#endif
-                 ) && lv >= 0 && lv < F4_NVAR ? f4_var_tab[lv].name : "-",
+                 md_ups_family(pick) >= 0 && lv >= 0 && lv < F4_NVAR ? f4_var_tab[lv].name : "-",
                  have ? K.lw : 0u, have ? K.lh : 0u, have ? K.ow : 0u, have ? K.oh : 0u, mode,
                  __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE) ? 1 : 0, (unsigned)g_gens, fps, cms, tms,
                  __atomic_load_n(&g_f4_skiptaa, __ATOMIC_ACQUIRE), __atomic_load_n(&g_f4q_shape_nd, __ATOMIC_ACQUIRE),

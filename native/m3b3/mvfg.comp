@@ -190,6 +190,44 @@ void main()
     }
     barrier();
     const uint slot = slot_of(pc.seq + 1u);
+
+    // PASS 0 alone receives source dimensions. Dispatch min(source,ring).
+    const uvec2 src = uvec2(pc.rw, pc.rh);
+    const uvec2 dst = min(src, uvec2(RW,RH));
+    if (RW == 1920u && any(greaterThan(src,dst)))
+    {
+        if (all(lessThan(o,dst)))
+        {
+            uvec2 lo = (2u*o*src + dst-1u)/(2u*dst);
+            uvec2 hi = (2u*(o+1u)*src + dst-1u)/(2u*dst);
+            vec2 best = NO_MOTION;
+            float z = -1.0;
+            bool cellBad = false;
+            for (uint y=lo.y; y<hi.y; ++y)
+            for (uint x=lo.x; x<hi.x; ++x)
+            {
+                vec2 v = texelFetch(motion_tex,ivec2(x,y),0).xy;
+                float d = texelFetch(depth_tex,ivec2(x,y),0).x;
+                bool sky = all(lessThan(abs(v+10000.0),vec2(1.0)));
+                bool bad = bad_float(v.x) || bad_float(v.y);
+                bool corrupt = !bad && !sky && dot(v,v)>16000000.0;
+                bool invalid = bad_float(d) || d<0.0 || d>1.0;
+                if (bad) atomicAdd(s_bad,1u);
+                else if (corrupt || dot(v,v)>float(pc.rw)*float(pc.rw)) atomicAdd(s_long,1u);
+                cellBad = cellBad || invalid || corrupt;
+                if (!invalid && !bad && !corrupt && d>z)
+                {
+                    z = d;
+                    best = sky ? NO_MOTION : v*(all(equal(src,uvec2(2560,1440))) ? vec2(0.75) : vec2(dst)/vec2(src));
+                }
+            }
+            if (cellBad && ((o.x|o.y)&3u)==0u) atomicAdd(s_mvc,1u);
+            snap.px[slot*RN+o.y*RW+o.x] = uvec2(packHalf2x16(best),floatBitsToUint(max(z,0.0)));
+            if (o.x == 0u && o.y == 0u)
+                tags.tag[slot] = (pc.seq + 1u) | ((pc.stale & 1u) != 0u ? STALE : ((pc.stale & 2u) != 0u ? CUT : 0u));
+        }
+    }
+    else
     if (o.x < pc.rw && o.y < pc.rh)
     {
         vec2 mv = texelFetch(motion_tex, ivec2(o), 0).xy;

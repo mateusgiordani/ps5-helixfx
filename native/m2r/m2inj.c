@@ -37,7 +37,7 @@
 #define VA_REG_GOT 0xa3eaa28u
 #define VA_CAVE 0x8f6a000u
 #define VA_CAVE_END 0x8f6c000u
-#define VA_DATA 0xe7c6000u
+#define VA_DATA HX_REG_VA
 #define VA_EBOOT_END 0xe7c8000u
 #define BUF_BYTES 33423360ULL
 /* NBUF = how many of OUR buffers we append to the game's 2 (total registered = 2 + NBUF). 4 is the
@@ -290,8 +290,7 @@ int M2INJ_PATCH(int pid);
 uintptr_t M2INJ_STAGE(int pid, uintptr_t base, const struct m2inj_stage_in *in);
 int M2INJ_STAGE_POLL(int pid, uintptr_t base);
 static int g_hook_is_stage; /* the first stage is on the GOT slot (the handshake is polled, the watch is its bytes) */
-/* v1.2: try_install writes only REG_H2_END (0xb00) bytes of reg_shared, stopping strictly before VI-Patch Gyro Aim
- * (0xe7c6b00..0xe7c6c10), stage_shared (0xe7c6c40..0xe7c6d40), and VI-Patch ctx/rowtab (0xe7c7200..0xe7c7c18). */
+/* Write only the bounded registration record. */
 _Static_assert(STAGE_VA_SHARED - VA_DATA >= __builtin_offsetof(struct reg_shared, h2) +
                                                REG_H2_MAX * sizeof(((struct reg_shared *)0)->h2[0]),
                "stage_shared overlaps the launch hook's allocation log");
@@ -474,8 +473,7 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
                 out("ABORT: first-stage placeholder x%d (need >=1)\n", sph);
                 return 0;
             }
-            /* v1.2: write only REG_H2_END (0xb00) bytes so Gyro Aim (0xe7c6b00), stage_shared (0xe7c6c40), and
-             * VI-Patch ctx/rowtab (0xe7c7200..0xe7c7c18) are never touched. */
+            /* Write only the bounded registration record. */
             if (wr(pid, data, &s, REG_H2_END) != 0 ||
                 wr(pid, stage_at, sblob, stage_blob_len) != 0) {
                 g_why = "writing the first stage into the game failed";
@@ -505,7 +503,7 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
         }
     }
 #endif
-    /* v1.2: cap write to REG_H2_END (0xb00) so Gyro Aim (0xe7c6b00) and VI-Patch ctx/rowtab (0xe7c7200+) are untouched */
+    /* Write only the bounded registration record. */
     if (wr(pid, data, &s, REG_H2_END) != 0 || wr(pid, cave, blob, reghook_blob_len) != 0) {
         g_why = "writing the hook into the game failed";
         return 0;

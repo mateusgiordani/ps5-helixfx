@@ -408,7 +408,7 @@ static void vp_load(void)
 /* ---- presets ---- */
 #define MP_BUILTIN 4
 #define MP_USER_MAX 10
-#define MP_MAXNAMES 7
+#define MP_MAXNAMES 8
 #define MP_AUTO_VAL -2 /* a player's "key=auto": what AUTO picks on this console */
 #define MP_DIR "/data/ps5-fg-presets"
 #define MP_LIST "/data/ps5-framegen-logs/ps5-fg-preset-list.txt"
@@ -436,8 +436,18 @@ struct mp_key
 };
 static const mp_key MP_KEYS[] = {
 #if G6_HELIXSR_K_BYOF
-    {"upscaler", IT_UPSCALER, {"off", "taa", "fsr4", "fsr4full", "helixsr", "helixsr-k", "helixsr-k-hybrid"}},
+    {"upscaler", IT_UPSCALER, {"off", "taa", "fsr4", "fsr4full", "helixsr",
+#if G6_HX_FAST
+                               "helixsr-fast",
+#endif
+                               "helixsr-k", "helixsr-k-hybrid"}},
     {"hybrid-finish", IT_HXK_FINISH, {"easu", "lanczos2-ar", "catmull-rom", "jinc2-ar", "ls1"}},
+#endif
+#if G6_HX_FAST
+    {"fast-finish", IT_HXE_FINISH, {"catmull-rom", "lanczos2-ar", "jinc2-ar", "easu", "ls1"}},
+#endif
+#if G6_HX_DF
+    {"dark-spot-fix", IT_HX_DF, {"off", "low", "med", "high", nullptr, nullptr}},
 #endif
     {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off", "lock60-fg"}},
     {"generator", IT_GEN, {"motion", "lsfg", "fsr3", "motion-x", "lsfg4", nullptr}},
@@ -597,8 +607,15 @@ static int g_out_pick = OUT_1440;   /* the Output picked (OUT_1440 / OUT_4K) */
 /* the Upscaler row: ROCKSTAR NATIVE (UPS_OFF) / GAME TAA from /data/ps5-fg-upscaler-taa (upscale_live.inc puts its slot-10 hook in or
  * out); PSSR, when the game runs it (mvview.inc hooked its apply), is shown only */
 /* GAME TAA's machinery runs (the live render / output rows apply): GAME TAA itself, or FSR4 on top of it (F4) */
+#if G6_HX_FAST
+#define MENU_UPS_FAST(v) ((v) == UPS_HELIXSR_FAST)
+static int hx_fast_ls1_menu(void); /* fsr4/hx_fast.inc: 0 no ls1.pack, 1 it is there, 2 and LS1 was refused */
+static unsigned hx_fast_input_mask(void);
+#else
+#define MENU_UPS_FAST(v) false
+#endif
 #if G6_HELIXSR_K_BYOF
-#define MENU_UPS_LIVE(v) ((v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR || (v) == UPS_HELIXSR_K || (v) == UPS_HELIXSR_K_HYBRID)
+#define MENU_UPS_LIVE(v) (MENU_UPS_FAST(v) || (v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR || (v) == UPS_HELIXSR_K || (v) == UPS_HELIXSR_K_HYBRID)
 static bool hxk_f4_any_present(void);
 static unsigned hxk_input_mask(void);
 static int menu_k_shown = -1;
@@ -653,6 +670,16 @@ static bool menu_k_sizes()
 #else
 #define MENU_UPS_LIVE(v) ((v) == UPS_TAA || (v) == UPS_FSR4 || (v) == UPS_FSR4FULL || (v) == UPS_HELIXSR)
 #endif
+/* E FAST runs from HELIXSR E's packs for 1440P only */
+static inline bool menu_fast_allowed(int ups)
+{
+#if G6_HX_FAST
+    return ups != UPS_HELIXSR_FAST || hx_fast_input_mask() != 0;
+#else
+    (void)ups;
+    return true;
+#endif
+}
 #if G6_FSR4_F4
 /* fsr4/fsr4_f4.inc (below in this file's unit): the chains there are, from its table */
 #if G6_HELIXSR_BYOF_ONLY
@@ -872,7 +899,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
     {
 #if G6_FSR4_F4
         /* F4m: FSR4-SOLIZ / FSR4 at render = output run as native AA when the table has the pair */
-        const int family = ups - UPS_FSR4;
+        const int family = md_ups_family(ups);
         const bool naa = family >= 0 && ups < MD_UPS_PICK && f4_has_pair(family, sz[0], sz[1], sz[2], sz[3]);
 #else
         const bool naa = false;
@@ -903,19 +930,11 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
                              : "Not available yet: the game’s upscaler is not hooked.";
     else if (st == 2)
         l1 = MENU_UPS_LIVE(ups) ? MD_UPS_WAIT_L1 : MD_UPS_NATIVE_WAIT_L1;
-    else if (ups == UPS_FSR4 || ups == UPS_FSR4FULL || ups == UPS_HELIXSR
-#if G6_HELIXSR_K_BYOF
-             || ups == UPS_HELIXSR_K || ups == UPS_HELIXSR_K_HYBRID
-#endif
-    )
+    else if (md_ups_family(ups) >= 0)
     {
         /* fsr4/fsr4_f4.inc's chains, from its table; any other pair shows GAME TAA's picture */
 #if G6_FSR4_F4
-        const int fam =
-#if G6_HELIXSR_K_BYOF
-            ups == UPS_HELIXSR_K_HYBRID ? 4 : ups == UPS_HELIXSR_K ? 3 :
-#endif
-            ups == UPS_HELIXSR ? 2 : ups == UPS_FSR4FULL ? 1 : 0;
+        const int fam = md_ups_family(ups);
         const bool pair = known && f4_has_pair(fam, sz[0], sz[1], sz[2], sz[3]);
         /* a pair without a chain: say so, and the pairs there are in place of the "Now:" line */
         if (pair && f4_load_note(fam, sz, lock1, sizeof(lock1), &l2_over))
@@ -1160,10 +1179,19 @@ static void mgg_write_pending(void)
 #if G6_FSR4_F4
 /* F6g: what the Frame gen row shows while ON - the status line's gens (fsr4_f4.inc) + 1; 0 with none generated now.
  * It changes on its own (DYNAMIC, the Mode's hold): the worker's menu poll redraws the rows when it does.
- * 5: MOTION / FSR3 refuse this render (above FG_RW x FG_RH, mvfg.inc fg_render_size): SET RENDER 1080P. LSFG is not
- * held by the render size, so never while LSFG is the generator that RUNS (the row's pick may not be: LSFG refused, or
- * on its way). 8, NEEDS LSFG: the same at a 1440p render while LSFG can be picked - not while it is the pick already,
- * which it then could not take */
+ * 5: the running generator refused the render (live MOTION / FSR3 above 1440P or either above the
+ * ring where it reads early snapshots only); 8, NEEDS LSFG: that FSR3 case while LSFG, with no ring limit, is offered;
+ * 9, NO EARLY SNAPSHOT (v1.4.6 S2): PSSR / TAA mode without an early snapshot for a run of blocks - real frames
+ * (mvfg.inc fg_snap_note). The help picks the ways out this build has (menu_draw.h md_f4fg_size_help). */
+/* why the live images cannot be read (mvfg.inc fg_snap_only: 1 PSSR, 2 TAA mode); 0 without MOTION */
+static int menu_fg_snap_only(void)
+{
+#if G6_MVFG
+    return fg_snap_only();
+#else
+    return 0;
+#endif
+}
 #if G6_FSR4_LSFG
 static volatile int g_f4fg_switch_note = 0; // worker publishes, menu owns the banner
 #endif
@@ -1177,11 +1205,12 @@ static int menu_f4fg_mult(void)
             __atomic_load_n(&g_f4fg_retrying, __ATOMIC_ACQUIRE) ? 6 : 0;
     const uint32_t c = f5_gens_cap(), cap = c > 1u ? c : 1u, g = __atomic_load_n(&g_gens, __ATOMIC_RELAXED);
     const uint32_t gn = g > cap ? cap : g;
-    if (gn >= 1u && g_fg_size_blocked && !md_is_lsfg(f4o_menu_run()))
-    {
-        uint32_t sz[4];
-        return menu_ups_sizes(sz) && sz[1] == 1440u && !md_is_lsfg(g_ival[IT_GEN]) && f4t_offered() ? 8 : 5;
-    }
+    const int run = f4o_menu_run();
+    if (gn >= 1u && !md_is_lsfg(run) && (run == GEN_FSR3 ? g_fsr3_size_blocked : g_fg_size_blocked))
+        // FSR3 reads snapshots only with PSSR / TAA mode: live FSR3 is no way out there, LSFG is when offered
+        return run == GEN_FSR3 && menu_fg_snap_only() != 0 && f4t_offered() ? 8 : 5;
+    if (gn >= 1u && !md_is_lsfg(run) && (run == GEN_FSR3 ? g_fsr3_snap_missing : g_fg_snap_missing))
+        return 9;
     return gn >= 1u ? (int)gn + 1 : 0;
 }
 #endif
@@ -1261,12 +1290,18 @@ static void menu_refresh(void)
     s.ls1_pack = hxk_ls1_menu() != 0;
     s.ls1_refused = hxk_ls1_menu() == 2;
 #endif
+#if G6_HX_FAST
+    s.fast_ls1_refused = hx_fast_ls1_menu() == 2;
+#endif
     s.f4fg_now = __atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE); /* F4i */
     s.f5_x3 = s.f4fg_now && g_f5_x3;                            /* F5: on the x3 layout */
     s.f5_x4 = s.f4fg_now && g_f5_x4;                            /* F5d: on the x4 layout */
     s.f5_x4_short = g_f5_x4_asked && !g_f5_x4; /* F5d: ON X4 at this launch, the x4 layout did not fit */
 #if G6_FSR4_F4
     s.f4fg_mult = menu_f4fg_mult(); /* F6g */
+    s.f4fg_gen = f4o_menu_run();         /* v1.4.6: the generator f4fg_mult judged, for its help */
+    s.f4fg_snap_only = menu_fg_snap_only();
+    s.f4fg_lsfg = f4t_offered();
 #endif
     {
         const int y = __atomic_load_n(&g_f4n_yield, __ATOMIC_ACQUIRE); /* F4n */
@@ -1712,11 +1747,17 @@ static void menu_read_values(void)
                             : flag_on("hxk-finish-lanczos") ? 1
                             : flag_on("hxk-finish-catmull") ? 2
                             : flag_on("hxk-finish-jinc")    ? 3
-                                                            : 0;
+                            : flag_on("hxk-finish-easu")    ? 0
+                                                            : 1;
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k-hybrid"))
         g_ival[IT_UPSCALER] = UPS_HELIXSR_K_HYBRID;
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k"))
         g_ival[IT_UPSCALER] = UPS_HELIXSR_K;
+    else
+#endif
+#if G6_HX_FAST
+    if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-fast"))
+        g_ival[IT_UPSCALER] = UPS_HELIXSR_FAST;
     else
 #endif
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr"))
@@ -1734,6 +1775,18 @@ static void menu_read_values(void)
     g_ival[IT_HX_FILTER] = __atomic_load_n(&hx_filter_mode, __ATOMIC_ACQUIRE);
 #endif
     g_ival[IT_F4JIT] = flag_on("fsr4-jit-game") ? 1 : flag_on("fsr4-jit-x") ? 2 : flag_on("fsr4-jit-y") ? 3 : 0;
+#if G6_HX_FAST
+    /* the order hx_fast_finish_pick reads them in; none: CATMULL-ROM. LS1 stays picked while its pack is away */
+    g_ival[IT_HXE_FINISH] = flag_on("hx-fast-ls1")              ? 4
+                            : flag_on("hx-fast-finish-lanczos") ? 1
+                            : flag_on("hx-fast-finish-jinc")    ? 2
+                            : flag_on("hx-fast-finish-easu")    ? 3
+                                                                : 0;
+#endif
+#if G6_HX_DF
+    /* the order hx_df_level reads them in: the highest wins (fsr4/hx_df.inc) */
+    g_ival[IT_HX_DF] = flag_on("hx-df-high") ? 3 : flag_on("hx-df-med") ? 2 : flag_on("hx-df-low") ? 1 : 0;
+#endif
     /* F4e: smooth unless a switch is there; i6: the first of step / f7c / hold, as f4_poll reads them */
     g_ival[IT_F4EXP] = flag_on("fsr4-exp-step") ? 1 : flag_on("fsr4-exp-f7c") ? 2 : flag_on("fsr4-exp-hold") ? 3 : 0;
     g_ival[IT_F4TAA] = flag_on("fsr4-run-taa") ? 0 : 1;
@@ -2015,6 +2068,9 @@ static void menu_write_switches(const menu_selection &pick)
         flag_set("upscaler-helixsr-k-hybrid", g_ival[IT_UPSCALER] == UPS_HELIXSR_K_HYBRID);
         flag_set("upscaler-helixsr-k", g_ival[IT_UPSCALER] == UPS_HELIXSR_K);
 #endif
+#if G6_HX_FAST
+        flag_set("upscaler-helixsr-fast", g_ival[IT_UPSCALER] == UPS_HELIXSR_FAST);
+#endif
         flag_set("upscaler-helixsr", g_ival[IT_UPSCALER] == UPS_HELIXSR);
         flag_set("upscaler-fsr4", g_ival[IT_UPSCALER] == UPS_FSR4); /* fsr4/fsr4_f4.inc: live, no reset */
         flag_set("upscaler-fsr4full", g_ival[IT_UPSCALER] == UPS_FSR4FULL);
@@ -2033,10 +2089,22 @@ static void menu_write_switches(const menu_selection &pick)
     }
     menu_render_write(pick.render, pick.output, pick.fixed_k, pick.output_live); /* live: upscale_live.inc asks for the game's reset */
 #if G6_HELIXSR_K_BYOF
+    flag_set("hxk-finish-easu", g_ival[IT_HXK_FINISH] == 0);
     flag_set("hxk-finish-lanczos", g_ival[IT_HXK_FINISH] == 1); /* live: hxk_finish_poll (fsr4/helixsr_k_f4.inc) */
     flag_set("hxk-finish-catmull", g_ival[IT_HXK_FINISH] == 2);
     flag_set("hxk-finish-jinc", g_ival[IT_HXK_FINISH] == 3);
     flag_set("hxk-ls1", g_ival[IT_HXK_FINISH] == 4);
+#endif
+#if G6_HX_FAST
+    flag_set("hx-fast-finish-lanczos", g_ival[IT_HXE_FINISH] == 1); /* live: hx_fast_poll (fsr4/hx_fast.inc) */
+    flag_set("hx-fast-finish-jinc", g_ival[IT_HXE_FINISH] == 2);
+    flag_set("hx-fast-finish-easu", g_ival[IT_HXE_FINISH] == 3);
+    flag_set("hx-fast-ls1", g_ival[IT_HXE_FINISH] == 4);
+#endif
+#if G6_HX_DF
+    flag_set("hx-df-low", g_ival[IT_HX_DF] == 1); /* live: hx_df_poll (fsr4/hx_df.inc), exclusive */
+    flag_set("hx-df-med", g_ival[IT_HX_DF] == 2);
+    flag_set("hx-df-high", g_ival[IT_HX_DF] == 3);
 #endif
     flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1); /* live: lod_bias.inc */
     if (g_ival[IT_OVLPOS] != OVLPOS_CORNER) /* live (menu_bar_kind, 5 s); the corner set by hand is left alone */
@@ -2392,7 +2460,7 @@ static void menu_input(uint32_t b, uint64_t now)
         const bool hx = hx_byof_any_present();
         for (int tries = 0; tries < n; ++tries)
         {
-            if (next != UPS_FSR4 && next != UPS_FSR4FULL && (next != UPS_HELIXSR || hx))
+            if (next != UPS_FSR4 && next != UPS_FSR4FULL && (next != UPS_HELIXSR || hx) && menu_fast_allowed(next))
                 break;
             next = (next + n + d) % n;
         }
@@ -2406,7 +2474,7 @@ static void menu_input(uint32_t b, uint64_t now)
         {
             if ((next != UPS_FSR4 || f4_ext_available(0)) &&
                 (next != UPS_FSR4FULL || f4_ext_available(1)) &&
-                (next != UPS_HELIXSR || hx_byof_any_present())
+                (next != UPS_HELIXSR || hx_byof_any_present()) && menu_fast_allowed(next)
 #if G6_HELIXSR_K_BYOF
                 && menu_k_allowed(next)
 #endif
@@ -2441,7 +2509,11 @@ static void menu_input(uint32_t b, uint64_t now)
     }
 #endif
 #if G6_HELIXSR_K_BYOF
-    if (id == IT_HXK_FINISH)
+    if (id == IT_HXK_FINISH
+#if G6_HX_FAST
+        || id == IT_HXE_FINISH
+#endif
+    )
         next = md_fin_next(cur, d, n);
 #endif
 #if G6_FSR4_F4
@@ -2642,41 +2714,57 @@ static void pic_hide(menu_pic &p)
         __atomic_store_n(&p.front, -1, __ATOMIC_SEQ_CST); /* the next showing starts from a fresh picture */
 }
 
-#define MENU_CV_BYTES ((size_t)MD_W * MD_H * 8u)
+// One tile row of the widest layer. Back pictures remain private until all rows are tiled.
+static constexpr int MENU_BAND = 128;
+template <class Draw>
+static void pic_draw(menu_pic &p, bool hdr, int kind, int w, int h, Draw draw)
+{
+    const int back = pic_back(p);
+    for (int y = 0; y < h; y += MENU_BAND)
+    {
+        draw(p.cv, y);
+        const size_t offset = (size_t)y * w;
+        md_convert(p.cv, p.col[back] + offset, p.alpha[back] + offset, hdr, w, MENU_BAND);
+    }
+    pic_publish(p, back, hdr, kind);
+}
+
+#define MENU_CV_BYTES ((size_t)MB_W * MENU_BAND * 8u)
 #define MENU_COL_BYTES ((size_t)MD_TILES * MD_TILE_TEXELS * 4u)
 #define MENU_ALPHA_BYTES ((size_t)MD_TILES * MD_TILE_TEXELS)
-/* F4z: the stats pictures hold the bar's 18 tiles (MB_W x MB_H; the corner overlay of statbar-old takes their first
- * 6), the banner keeps the corner size. ONE canvas for all three: each picture is drawn and converted in one go on the
- * menu thread (menu_thread), so no two need it at the same time - 24 576 KiB in all (F4y: 24 192). */
 #define STATS_COL_BYTES ((size_t)MB_TW * MD_TILE_TEXELS * 4u)
 #define STATS_ALPHA_BYTES ((size_t)MB_TW * MD_TILE_TEXELS)
 #define BANNER_COL_BYTES ((size_t)MS_TW * MS_TH * MD_TILE_TEXELS * 4u)
 #define BANNER_ALPHA_BYTES ((size_t)MS_TW * MS_TH * MD_TILE_TEXELS)
-static_assert(MENU_CV_BYTES >= (size_t)MB_W * MB_H * 8u && MENU_CV_BYTES >= (size_t)MS_W * MS_H * 8u,
-              "the shared canvas holds the bar and the corner overlay");
-static_assert(MB_TW >= MS_TW * MS_TH && MB_H == 128, "the corner overlay's tiles fit the bar's pictures");
-#define MENU_MEM_BYTES                                                                                                 \
-    (MENU_CV_BYTES + 2u * MENU_COL_BYTES + 2u * MENU_ALPHA_BYTES + 2u * STATS_COL_BYTES + 2u * STATS_ALPHA_BYTES +     \
-     2u * BANNER_COL_BYTES + 2u * BANNER_ALPHA_BYTES + 64u)
-static_assert(MENU_MEM_BYTES == 25165888u, "24576 KiB (THIET-KE-F4Z 7.5)");
-/* the canvas and all six pictures out of one block (every part a multiple of 64 bytes) */
+static_assert(MD_W == 1024 && MD_H == 9 * MENU_BAND && MD_TW == 8 && MD_TH == 9);
+static_assert(MB_W == 2304 && MB_H == MENU_BAND && MB_TW == 18);
+static_assert(MS_W == 384 && MS_H == 2 * MENU_BAND && MS_TW == 3 && MS_TH == 2);
+static_assert(MD_TILE_TEXELS == MENU_BAND * MENU_BAND && MB_W >= MD_W && MB_W >= MS_W);
+static_assert(STATS_ALPHA_BYTES >= BANNER_ALPHA_BYTES && STATS_COL_BYTES >= BANNER_COL_BYTES);
+
+// Offsets from the 64-byte aligned base, with room for up to 63 bytes of leading padding.
+static constexpr size_t MENU_COLOR = MENU_CV_BYTES, MENU_ALPHA = MENU_COLOR + 2 * MENU_COL_BYTES;
+static constexpr size_t STATS_COLOR = MENU_ALPHA + 2 * MENU_ALPHA_BYTES, STATS_ALPHA = STATS_COLOR + 2 * STATS_COL_BYTES;
+static constexpr size_t BANNER_COLOR = STATS_ALPHA + 2 * STATS_ALPHA_BYTES, BANNER_ALPHA = BANNER_COLOR + 2 * BANNER_COL_BYTES;
+static constexpr size_t MENU_MEM_BYTES = BANNER_ALPHA + 2 * BANNER_ALPHA_BYTES + 64;
+static_assert(MENU_COLOR == 2359296 && MENU_ALPHA == 11796480);
+static_assert(STATS_COLOR == 14155776 && STATS_ALPHA == 16515072);
+static_assert(BANNER_COLOR == 17104896 && BANNER_ALPHA == 17891328 && MENU_MEM_BYTES == 18088000);
+static_assert((MENU_CV_BYTES | MENU_COL_BYTES | MENU_ALPHA_BYTES | STATS_COL_BYTES | STATS_ALPHA_BYTES |
+               BANNER_COL_BYTES | BANNER_ALPHA_BYTES) % 64 == 0);
 static void menu_carve(void *mem)
 {
     uint8_t *p = (uint8_t *)(((uintptr_t)mem + 63u) & ~(uintptr_t)63u);
-    g_mpic.cv = (uint16_t *)p, p += MENU_CV_BYTES;
-    g_mpic.col[0] = (uint32_t *)p, p += MENU_COL_BYTES;
-    g_mpic.col[1] = (uint32_t *)p, p += MENU_COL_BYTES;
-    g_mpic.alpha[0] = p, p += MENU_ALPHA_BYTES;
-    g_mpic.alpha[1] = p, p += MENU_ALPHA_BYTES;
-    g_spic.cv = g_bpic.cv = g_mpic.cv; /* F4z: the one canvas */
-    g_spic.col[0] = (uint32_t *)p, p += STATS_COL_BYTES;
-    g_spic.col[1] = (uint32_t *)p, p += STATS_COL_BYTES;
-    g_spic.alpha[0] = p, p += STATS_ALPHA_BYTES;
-    g_spic.alpha[1] = p, p += STATS_ALPHA_BYTES;
-    g_bpic.col[0] = (uint32_t *)p, p += BANNER_COL_BYTES;
-    g_bpic.col[1] = (uint32_t *)p, p += BANNER_COL_BYTES;
-    g_bpic.alpha[0] = p, p += BANNER_ALPHA_BYTES;
-    g_bpic.alpha[1] = p;
+    g_spic.cv = g_bpic.cv = g_mpic.cv = (uint16_t *)p;
+    for (int i = 0; i < 2; ++i)
+    {
+        g_mpic.col[i] = (uint32_t *)(p + MENU_COLOR + i * MENU_COL_BYTES);
+        g_mpic.alpha[i] = p + MENU_ALPHA + i * MENU_ALPHA_BYTES;
+        g_spic.col[i] = (uint32_t *)(p + STATS_COLOR + i * STATS_COL_BYTES);
+        g_spic.alpha[i] = p + STATS_ALPHA + i * STATS_ALPHA_BYTES;
+        g_bpic.col[i] = (uint32_t *)(p + BANNER_COLOR + i * BANNER_COL_BYTES);
+        g_bpic.alpha[i] = p + BANNER_ALPHA + i * BANNER_ALPHA_BYTES;
+    }
     __atomic_store_n(&g_mmem_ready, true, __ATOMIC_RELEASE); /* last: the menu thread starts from it */
 }
 /* bring-up (lsfg_test.cpp, its own thread, right after mvfg_init - the allocator is externally synchronized): the
@@ -2693,7 +2781,7 @@ static void menu_alloc_vma(VmaAllocator allocator)
     aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
     aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
 #if G6_FSR4_F4 && G6_FSR4_FG
-    /* exactly its 24 MiB from the kernel: in the allocator's blocks it opened one of 64 MiB, 40 of them unused */
+    /* dedicate the 17.25 MiB request plus alignment instead of opening a 64 MiB pool block */
     g_menu_own_block = f4_menu_own_block();
     if (g_menu_own_block)
         aci.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
@@ -2704,6 +2792,8 @@ static void menu_alloc_vma(VmaAllocator allocator)
     const VkResult r = allocator ? vmaCreateBuffer(allocator, &bci, &aci, &buffer, &alloc, &info) : VK_ERROR_UNKNOWN;
     if (r == VK_SUCCESS && info.pMappedData)
         menu_carve(info.pMappedData);
+    else if (r == VK_SUCCESS)
+        vmaDestroyBuffer(allocator, buffer, alloc);
     __atomic_store_n(&g_mmem_vma_done, true, __ATOMIC_RELEASE);
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: %llu KiB from the driver's pool%s -> %d (mapped %p)\n",
          (unsigned long long)(MENU_MEM_BYTES >> 10), g_menu_own_block ? ", in a block of its own" : "", (int)r,
@@ -3171,7 +3261,7 @@ static void *menu_thread(void *arg)
         {
             if (!__atomic_load_n(&g_mmem_vma_done, __ATOMIC_ACQUIRE))
             {
-                /* Bring-up has not called menu_alloc_vma yet: wait instead of double-allocating 24 MiB in heap.cpp */
+                /* Bring-up has not called menu_alloc_vma yet: wait instead of double-allocating 17.25 MiB in heap.cpp */
                 usleep(20000);
                 continue;
             }
@@ -3199,10 +3289,9 @@ static void *menu_thread(void *arg)
         {
             md_stats_view bv = {};
             bv.rows = false, bv.right = true, bv.note1 = g_note[0], bv.note2 = g_note[1];
-            md_render_stats(g_bpic.cv, bv);
-            const int back = pic_back(g_bpic);
-            md_convert(g_bpic.cv, g_bpic.col[back], g_bpic.alpha[back], hdr, MS_W, MS_H);
-            pic_publish(g_bpic, back, hdr);
+            // Both note strings are owned and updated by this thread.
+            pic_draw(g_bpic, hdr, 0, MS_W, MS_H,
+                     [&](uint16_t *cv, int y) { md_render_stats(cv, bv, y, MENU_BAND); });
             b_drawn_seq = g_note_seq, b_drawn_hdr = hdr;
         }
         static int s_drawn_kind = -1;
@@ -3212,19 +3301,15 @@ static void *menu_thread(void *arg)
         {
             md_stats_view sv = {};
             stats_sample(sv);
-            uint32_t w = MS_W, h = MS_H;
             if (kind)
             {
                 menu_bar_fill(sv);
                 sv.bottom = kind == 2;
-                (void)md_render_bar(g_spic.cv, sv);
-                w = MB_W, h = MB_H;
+                pic_draw(g_spic, hdr, kind, MB_W, MB_H, [&](uint16_t *cv, int) { md_render_bar(cv, sv); });
             }
             else
-                md_render_stats(g_spic.cv, sv);
-            const int back = pic_back(g_spic);
-            md_convert(g_spic.cv, g_spic.col[back], g_spic.alpha[back], hdr, w, h);
-            pic_publish(g_spic, back, hdr, kind);
+                pic_draw(g_spic, hdr, 0, MS_W, MS_H,
+                         [&](uint16_t *cv, int y) { md_render_stats(cv, sv, y, MENU_BAND); });
             s_drawn_stat = st, s_drawn_hdr = hdr, s_drawn_t = now, s_drawn_kind = kind;
             g_srenders++;
         }
@@ -3234,6 +3319,8 @@ static void *menu_thread(void *arg)
                      (int)hdr != drawn_hdr))
         {
             md_view v = {};
+            md_snapshot snap;
+            mpad_lock();
             v.page = g_menu_page >= 0 && g_menu_page < MD_PAGES ? g_menu_page : 0;
             v.sel = g_menu_sel;
             int count = 0;
@@ -3252,17 +3339,16 @@ static void *menu_thread(void *arg)
             v.real_fps = g_mstat_real, v.gen_fps = g_mstat_gen;
             v.hdr = hdr;
             const uint64_t t0 = tsc();
-            md_render(g_mpic.cv, v);
-            const uint64_t t1 = tsc();
-            const int back = pic_back(g_mpic);
-            md_convert(g_mpic.cv, g_mpic.col[back], g_mpic.alpha[back], hdr);
-            pic_publish(g_mpic, back, hdr);
+            md_capture(snap, v);
+            mpad_unlock();
+            pic_draw(g_mpic, hdr, 0, MD_W, MD_H,
+                     [&](uint16_t *cv, int y) { md_render(cv, v, y, MENU_BAND, &snap); });
             const uint64_t t2 = tsc();
             drawn_change = ch, drawn_stat = st, drawn_hdr = hdr;
             if (g_mrenders++ < 3)
-                flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: picture %llu (%s): render %llu ms, convert %llu ms\n",
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: picture %llu (%s): snapshot, render and convert %llu ms\n",
                      (unsigned long long)g_mrenders, hdr ? "HDR" : "SDR",
-                     (unsigned long long)(TSC_NS(t0, t1) / 1000000ull), (unsigned long long)(TSC_NS(t1, t2) / 1000000ull));
+                     (unsigned long long)(TSC_NS(t0, t2) / 1000000ull));
         }
         usleep(4000);
     }
@@ -3603,6 +3689,9 @@ static void menu_poll(void)
                          ^ (f4_load_key() * 2654435761u) /* a chain's load: the Upscaler row's help */
 #if G6_HELIXSR_K_BYOF
                          ^ ((uint32_t)(hxk_ls1_menu() + 4u * hxk_input_mask()) << 28) /* the Hybrid finish row */
+#endif
+#if G6_HX_FAST
+                         ^ ((8u * (uint32_t)hx_fast_ls1_menu() + hx_fast_input_mask()) * 2246822519u) /* E FAST: its row, its packs */
 #endif
         ;
 #else

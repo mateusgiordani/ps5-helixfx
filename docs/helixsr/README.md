@@ -1,5 +1,169 @@
 # HelixSR Models E and K on PS5 via ViceFX — port documentation
 
+**HelixFX v1.4.8 is the final full release with Trainer, World and Extras.** Keep this version if you use those features. The plan for v1.4.9 Slim and v1.5 focuses on upscaling and frame generation.
+
+On Base PS5 (CFI-1014A, 12,438 MiB, FW 11.40), three GTA VI RC1 sessions with stock game graphics recorded zero crashes and zero block build failures. At 1080p to 4K with frame generation off and the dark-spot fix on MED, **HELIXSR E FAST** with Catmull-Rom averaged **3.14 ms** and **40.62 real FPS**. Unchanged direct HELIXSR E averaged **4.53 ms** and **38.32 real FPS**. These are sampled upscaler times and real frame rates in the tested scene.
+
+With frame generation off, Catmull-Rom E FAST to 4K averaged 2.60 ms at 720p (MED), 3.14 ms at 1080p (MED) and 3.04 ms at 1440p (filter bypass). With MOTION at 1080p to 4K, Catmull-Rom, Lanczos2-AR and LS1 averaged 3.21, 3.75 and 3.85 ms respectively. K Hybrid averaged 5.71 ms with default Lanczos2-AR and 5.98 ms with LS1.
+
+- **Dark-spot fix (hx_df v2.1)** switched live through OFF, LOW, MED and HIGH at 720p. At 1080p with FG off, MED minus OFF was +0.02 ms on FAST and +0.11 ms on direct E. These differences include sampling variation.
+- **1440p native AA with E** averaged 2.69 ms and 30.63 real FPS with MOTION (0 MiB added to the 178 MiB pool). FSR3 on its own boot averaged 2.71 ms and 32.51 real FPS. Live pass 11 reported 0.0000% NaN/Inf motion vectors over 300 frames.
+- **v15a banded menu overlay** uses 17.25 MiB of scratch memory, down 6.75 MiB. The host compared 424 SDR/HDR pictures with zero differences.
+- **v146-zero-vip-overlap** uses `HXREG-LAYOUT/2`. The host compared 7 ranges against all 75 VI-Patch 1.9.5 reservations, including three Custom radio BSS ranges, and found 0 B of overlap. This checks addresses only.
+
+### Base PS5 RC1 measurements
+
+GPU columns show upscaler block times. Real FPS comes from the 15-second pacing samples and excludes generated frames. CR means Catmull-Rom, LZ means Lanczos2-AR and DF means dark-spot fix. The finish column records the requested configuration. Rows stay in capture order.
+
+| Boot | Active FG | Render to output | Mode and finish | DF | GPU min (ms) | GPU avg (ms) | Real FPS |
+|---|---|---|---|---|---:|---:|---:|
+| 1 | MOTION | 1080 to 4K | E | MED | 4.40 | 4.66 | 35.09 |
+| 1 | MOTION | 1080 to 4K | E FAST CR | MED | 3.11 | 3.21 | 37.21 |
+| 1 | MOTION | 1080 to 4K | E FAST LZ | MED | 3.54 | 3.75 | 36.54 |
+| 1 | MOTION | 1080 to 4K | E FAST LS1 | MED | 3.80 | 3.85 | 35.97 |
+| 1 | MOTION | 1080 to 4K | E FAST CR | MED | 3.12 | 3.26 | 37.25 |
+| 1 | MOTION | 1080 to 4K | E FAST LS1 | MED | 3.80 | 4.03 | 36.11 |
+| 1 | MOTION | 1080 to 4K | K HYBRID LZ | N/A | 5.57 | 5.71 | 32.96 |
+| 1 | MOTION | 1080 to 4K | K HYBRID LS1 | N/A | 5.85 | 5.98 | 32.65 |
+| 1 | MOTION | 1440 to 1440 | E | N/A | 2.61 | 2.69 | 30.63 |
+| 1 | MOTION | 1440 to 1440 | E | N/A | 2.62 | 2.84 | 30.65 |
+| 1 | Off | 1080 to 4K | E | OFF | 4.27 | 4.42 | 38.59 |
+| 1 | Off | 1080 to 4K | E | MED | 4.38 | 4.53 | 38.32 |
+| 1 | Off | 1080 to 4K | E FAST CR | OFF | 2.96 | 3.12 | 40.85 |
+| 1 | Off | 1080 to 4K | E FAST CR | MED | 3.08 | 3.14 | 40.62 |
+| 1 | Off | 1080 to 4K | E FAST LS1 | MED | 3.89 | 3.96 | 39.52 |
+| 1 | Off | 720 to 4K | E | MED | 4.23 | 4.37 | 46.67 |
+| 1 | Off | 720 to 4K | E FAST CR | OFF | 2.41 | 2.50 | 51.10 |
+| 1 | Off | 720 to 4K | E FAST CR | LOW | 2.53 | 2.67 | 50.81 |
+| 1 | Off | 720 to 4K | E FAST CR | MED | 2.49 | 2.60 | 50.63 |
+| 1 | Off | 720 to 4K | E FAST CR | HIGH | 2.49 | 2.60 | 50.14 |
+| 1 | Off | 720 to 4K | E FAST LS1 | MED | 3.25 | 3.37 | 49.20 |
+| 1 | Off | 1440 to 4K | E FAST CR | N/A | 2.92 | 3.04 | 32.47 |
+| 1 | Off | 1440 to 4K | E | N/A | 4.46 | 4.61 | 30.81 |
+| 2 | LSFG 3.1 | 1080 to 4K | E FAST CR | MED | 3.10 | 3.26 | 38.85 |
+| 2 | LSFG 3.1 | 1080 to 4K | E FAST LS1* | MED | 3.11 | 3.20 | 38.79 |
+| 2 | LSFG 3.1 | 1080 to 4K | E | MED | 4.42 | 4.59 | 36.74 |
+| 2 | LSFG 3.1 | 1080 to 4K | K HYBRID LZ | N/A | 5.58 | 5.86 | 28.76 |
+| 2 | LSFG 3.1 | 720 to 4K | E FAST CR | MED | 2.50 | 2.58 | 45.80 |
+| 3 | FSR3 | 1440 to 1440 | E | N/A | 2.61 | 2.71 | 32.51 |
+| 3 | FSR3 | 1080 to 4K | E FAST CR | MED | 3.08 | 3.26 | 34.68 |
+
+Boot 1 stayed on MOTION for all ten FG samples, including requests for LSFG and FSR3. Boots 2 and 3 confirmed those generators separately. The two 1440p MOTION rows are distinct samples.
+
+\* The LSFG boot recorded an LS1 request without a new chain build. Its 3.20 ms sample cannot establish LS1 performance. The 3.85 ms MOTION sample and the 3.96 ms FG-off sample at 1080p confirmed the LS1 finish. The final FSR3 sample includes a render switch and 13 history resets.
+
+[Clair Obscur: Expedition 33 on BC-250](expedition33-bc250.md) compares live stock benchmarks with offline HelixFX Vulkan replay of eight matched UE5 frames. HX-TS MED reduced tree RMS by 15.9% versus replay E. The report includes three lossless sheets and separates GPU throughput from gameplay FPS.
+
+## HelixFX v1.4.8 - live MOTION at 1440p
+
+MOTION and MOTION-X in LOCK 60 FG (x2) accept live 16:9 renders from 256x144 through
+2560x1440, including Rockstar Native and 1440p DLAA. Above 1080p, PASS 0 partitions
+source texel centres into the 1920x1080 ring. Each cell takes the first valid sample
+with maximum reversed-Z depth. At 1440p, signed motion scales by 0.75 before packing.
+The sky sentinel remains unchanged. An entirely invalid cell becomes sky at depth zero.
+No new GPU allocation is needed. The 178 MiB pool budget is unchanged.
+
+Slots retain both source and effective dimensions. A source change sets CUT and holds
+generation across the transition, even when the effective dimensions match. Generation
+uses the read slot's effective size. LSFG admission stays independent of optional Guard.
+FSR3 uses its own live prep at 1440p and refuses reduced snapshots.
+
+PSSR and Pro TAA snapshot mode remain limited to 1080p. Early copies require matching
+motion and depth descriptors at insertion. MOTION also checks both older frames for
+insertion before reading history. FSR3's predictive check for the next frame still
+requires the GPU tag. Missing or mismatched snapshots never enable late live reads.
+
+Run `native/m3b3/tests/run_motion_1440p_test.sh` and `run_fsr3_prep_partition_test.sh`
+with bash. Extended checks of descriptor rotation, rapid motion, edges, cuts and MVC
+false positives still need live validation.
+
+## HelixFX v1.4.6 - live FSR3 at 1440p
+
+Live passes 11/21 accept motion and depth views of equal size through 2560x1440.
+Above the 1920x1080 MOTION ring, including ROCKSTAR NATIVE, the 960x540
+field uses up to three taps per axis with no pool growth. Below 2:1 each
+axis keeps its legacy taps.
+
+Early snapshot (passes 17/24):
+- Used with Pro PSSR and with the Pro TAA mode (`earlysnap-taa` / TAA preset). Both reuse the live images
+  before the flip. Both MOTION and FSR3 require snapshots even when allocation or hook setup fails. The ring limit is 1920x1080.
+- The host check is predictive, as MOTION's is. The slot must hold frame seq+1 at this render size
+  (`es_build(seq+1)` tags it before chain seq is recorded), and `es_early(seq)` must hold.
+- `g_es_last_hit` only becomes seq+1 when the game reaches PSSR in frame seq+1, after the chain is recorded.
+  So the GPU confirms it: passes 17/24 compare MOTION's slot tag (`tags[(seq+1)%3]`) with seq+1, and on a
+  miss they tag the frame STALE, so `fi_resolve` shows the real frame.
+
+Real frames only, made visible:
+- Oversize, mismatched or missing input gives real frames.
+- A run of 30 PSSR / TAA-mode blocks without an early snapshot sets `g_fsr3_snap_missing` (or
+  `g_fg_snap_missing` for MOTION). The Frame gen row then shows `NO EARLY SNAPSHOT`, and the log gets
+  `fsr3: PSSR without an early snapshot - real frames` once.
+- **`/data/ps5-fg-noearlysnap` + PSSR = no frame generation** for FSR3 and MOTION.
+- The refusal helps name LSFG only when it is offered, and live FSR3 only when it can run.
+
+Depth extent:
+- Live FSR3 needs depth == motion.
+- MOTION requires equal extents for reduction. At up to 1080p it also accepts covering 1920x1080 or 2560x1440 depth views with the existing top-left origin.
+- A differing depth is logged.
+
+Console checks before release:
+- Pro PSSR: check the `mvfg: PSSR motion AxB depth CxD` line.
+- Pro PSSR: check `g_fsr3_snap_blocks` vs `g_fsr3_live_blocks` (live must stay 0).
+- F4s timestamps at 1440p (BC-250: +183.72 us median vs the +100 us target).
+- The other 22 FSR3 passes keep the v1.4.5 binaries bit for bit.
+
+The Base PS5 FSR3 boot confirmed live pass 11 at 1440p. See the measurements above.
+
+## Registration and first-stage relocation after v1.4.5
+
+PPSA38500 01.002.001 has final-page padding at [0xE7C54E8, 0xE7C8000).
+The loader ends at 0xE7C5A58. Registration now uses [0xE7C5A80, 0xE7C5EE8)
+and the first stage uses [0xE7C5F00, 0xE7C6000), ending where Custom radio
+starts. The 872-byte fixed record is unchanged. Hook2 counts all calls and
+logs the first four instead of 30. Keep the validated startup snapshot.
+Use matching module and payload builds, including the rebuilt hook.
+
+Set `VIPATCH_MAP` and `VIPATCH_XML` to the local VI-Patch 1.9.5 caves.map
+and PPSA38500.xml when running `bash native/one/tests/run_user_patches_test.sh`.
+The seven protected ranges are disjoint from all 75 reservations. Optional
+Series settings and the live FOV patch still use conditional/shared slots.
+Host verification covers the map and XML, not live console behavior.
+
+Current layout (end exclusive): `reg_shared` [0xE7C5A80, 0xE7C5EE8), 1,128 B
+(872 B fixed record plus a 4-entry `h2` ring); `stage_shared` [0xE7C5F00,
+0xE7C6000), 256 B. Both have 0 B overlap with all 75 VI-Patch 1.9.5 rows,
+Custom radio included. Nothing is written at 0xE7C6000 or 0xE7C6C40 any more.
+
+Layout tag: `native/m2r/reg_layout.h` defines `HX_REG_LAYOUT_TAG` (kept out of
+`reg_shared.h` so the hook blob hash is unchanged). The module carries it
+and the payload refuses, before writing anything, an embedded module without
+it (stale `vk.bin`), and a game whose older hook record sits at the legacy
+0xE7C6000. A module that finds that legacy record writes a `PAYLOAD/MODULE
+LAYOUT MISMATCH` line to `ps5-lsfg-err.txt`. The frozen `VARIANT=60` module
+predates the relocation and is refused. No game memory is added.
+An unreadable current or legacy registration also stops preflight before cave selection. The log identifies the address.
+
+Checks outside the three RC1 timing sessions
+
+- `native/m2r/stage_blob.h` was rebuilt with clang 22.1.2 (was 18.1.3). The
+  source did not change, but the machine code did (696 B, reordered loop) and
+  the timing logs do not identify the stage used. Smoke-test the code-memory first stage on Base
+  PS5 at first launch before release.
+- Launch with VI-Patch 1.9.5 incl. Custom radio and Gyro aim enabled; confirm
+  registration, frame generation and radio playback.
+- Deploy module, payload and auto ELF from the same build.
+
+## v1.5a menu scratch
+
+The menu thread snapshots the displayed rows under the pad lock, releases it and renders one
+128-pixel tile row at a time. It publishes each back picture once. The 2,359,296-byte shared
+strip fits the 18-tile stats bar. The menu takes nine passes and the corner or banner takes two.
+The allocation request falls from 25,165,888 to 18,088,000 bytes including alignment, saving
+6.75 MiB. Actual pool reservations depend on allocator policy.
+
+Run `bash native/m3b3/tests/run_menu_banded_test.sh` for the host differential and CPU benchmark.
+SDR stores alpha in color. HDR uses a separate alpha plane. Existing VI-Patch reservations are unchanged.
+
 ## HelixFX v1.4.5 — reset safety and crash diagnostics
 
 Host-verified only. The Base PS5 720p → 1080p crash still needs live validation.
@@ -78,6 +242,59 @@ handler closes the register file before optional reads. The additional
 `/data/ps5-framegen-logs/ps5-lsfg-crash-diag.txt` records reset state and readable code
 and register windows. PS5 signal delivery and dump readability remain unverified.
 
+### Dark-spot fix (`hx_df`), v2.1
+
+One render-resolution compute block ahead of Model E lifts dark holes in the
+game's colour (`native/m3b3/fsr4/hx_df.comp`, `hx_df.inc`). Without any fix, 3x
+(720p → 4K) leaves about 3.4 times the hole area of 2x in the replay. v1 only accepted
+holes up to 3x3, but at grazing angles most of the dark area is in wider streaks.
+
+- Reversed device depth is affine on a plane, so the second difference of depth
+  finds the ground. There the hole may have any width: it is compared with the
+  running mean and with the mean of its neighbours. Elsewhere the v1 rule stays.
+  A thin object in front of both its neighbours is never lifted.
+- On planes the history is the mean of the unfiltered colour (up to 16 frames).
+  An accepted dark texel no longer becomes the reference.
+- The limits follow output/render ratio, from 1.33x to 3x. OFF is a copy.
+- The UBO tail is 64 B, depth is binding 6, the images are still 3 x RGBA16F.
+- v2.1 (speed): a texel that is not dark against its history reads 3 to 6 texels
+  (v2: 16). Only dark texels read the 9 depths and their neighbours, and the 5x5 ring
+  is sampled at 8 of its 16 texels. Off the planes the history is now the mean too.
+  Desktop GPU time at 1080p: 32-48% below v2, 56 VGPRs (Wave32), no scratch. A 5-tap
+  depth test was rejected: it lifts slanted poles 2-3 texels thick.
+- Cost of the stronger levels: a new thin shadow or decal on the ground appears
+  up to 8 frames late, and thin moving print fades (HIGH most of all).
+
+### HELIXSR E FAST (v1.4.8)
+
+A separate Upscaler entry (stats bar `E FAST`, status `helixsr_fast`) from HELIXSR E's own `.hxbin` packs for
+1440p. The Base PS5 RC1 sessions covered all three render sizes at 4K output. HELIXSR E is unchanged.
+
+- **Output 4K** (720p, 1080p or 1440p render): the 1440p pack, every pass of the network, into a 2560x1440 RGBA16F
+  image, then one step to 4K (`1440P to 4K`): CATMULL-ROM (default), LANCZOS2-AR, JINC2-AR, EASU, or LS1 with the
+  user's `ls1.pack` (+42 MiB, a chain reload). The four filters switch at the next block. Without LS1's pack or memory,
+  Catmull-Rom runs and the row says so.
+- **Output 1440P:** the same driver calls as HELIXSR E. The finish row reads `NOT AT 1440P`, its pick is kept.
+- **Apart from K HYBRID:** own row, switches and default (`/data/ps5-fg-upscaler-helixsr-fast`,
+  `-hx-fast-finish-lanczos`, `-jinc`, `-easu`, `-hx-fast-ls1`; preset keys `upscaler=helixsr-fast`, `fast-finish`).
+  Only LS1's pack and its sharpness switches are shared. The Dark-spot fix covers E and E FAST. On a Pro in TAA mode
+  the page is full, so there its level is set by switch.
+- **Code:** family 5, `fsr4/hx_fast.inc` (rows, switches) over `fsr4/hx_finish.inc` (the finish, shared with
+  K HYBRID). `run_hx_fast_test.sh` records the driver calls: HELIXSR E's are byte-identical with and without E FAST.
+
+BC-250 at 1850 MHz, network and finish, Catmull-Rom:
+
+| Input to 4K | E FAST | Against HELIXSR E at 4K |
+|---|---:|---:|
+| 1440p | 2.847 ms | -31.3% (4.142 ms), -98 MiB |
+| 1080p, Dark-spot fix MED | 2.980 ms | -29.4% |
+| 720p, Dark-spot fix MED | 2.257 ms | -44.6% |
+
+With LS1, 1440p to 4K took 3.581 ms (-13.5%).
+
+**Dropped: reusing part of the network every other block (R23).** It saved 9 to 13% at 1440p, but after a cut at 720p
+the picture stayed 18.3% further from exact E over eight frames (window MAE 0.00405 against 0.00343, repeated).
+
 ## HelixFX v1.4.4
 
 Model K accepts verified `720p` and `1080p` BYOF packs targeting `1440p`. Hybrid uses the same
@@ -132,13 +349,14 @@ Host tests only: nothing below has been timed or seen on a console yet.
      - **4K 25% (`72` drains):** `3.61 avg / 3.50 min / 3.98 p95 ms` GPU (`shared 2.54 + gen 0.88 + copy 0.19`), down from `6.13–6.39 ms` in v1.4.2 (`-2.52 to -2.78 ms`, `shared` >2× faster), `33/33` warm cache hits in `27.6 ms`, `37.3–37.5 → 60.23 fps`, `386.0 MiB` free VRAM (`8.1 / 12 MiB` pool), `0` errors.
      - **4K 33% (`72` drains, `/data/ps5-fg-lsfg4-flow33`):** `4.16–4.22 ms` GPU (`shared 3.10–3.17 + gen 0.86 + copy 0.19`), `33/33` warm cache hits in `3.9 ms`, `36.10 → 59.51 fps`, `381.7 MiB` free VRAM (`13.6 / 18 MiB` pool), `0` errors.
 2. **Upscaling → `Hybrid finish` menu row (`HELIXSR K HYBRID` 1440p → 4K):**
-   - Choices: **EASU** (default), **LANCZOS2-AR**, **CATMULL-ROM** (5-tap with bilinear alpha + non-negative linear clamp), **JINC2-AR**, and **LS1** (shown when `/data/ps5-lsfg/ls1.pack` exists).
+   - Choices: **EASU**, **LANCZOS2-AR** (default), **CATMULL-ROM** (5-tap with bilinear alpha + non-negative linear clamp), **JINC2-AR**, and **LS1** (shown when `/data/ps5-lsfg/ls1.pack` exists).
    - First four switch **live** on the next block (`0 MiB` extra VRAM, no restart, no chain reload); LS1 uses the existing drain and rebuild (`280 MiB` pool, verified `0.0 MiB` leak across `EASU → LS1 → EASU`).
-   - Switches: `/data/ps5-fg-hxk-finish-lanczos`, `-catmull`, `-jinc`, `/data/ps5-fg-hxk-ls1` (preset key `hybrid-finish`).
+   - With no finish switch, v1.4.8 uses Lanczos2-AR even with an LS1 pack installed. It shares EASU's 28.125 MiB intermediate. LS1 adds 44,237,056 bytes and can exceed the budget with frame generation. An explicit LS1 request still falls back to EASU if unavailable.
+   - Switches: `/data/ps5-fg-hxk-finish-easu`, `-lanczos`, `-catmull`, `-jinc`, `/data/ps5-fg-hxk-ls1` (preset key `hybrid-finish`).
    - Live Base PS5 (`CFI-1014A`, same session beside `LSFG 4.0` `4K 25%` `72` drains, `3.47 min / 3.64 avg ms` `gfg`):
      - **Catmull-Rom (clamped):** `5.02 min / 5.12–5.13 avg ms` (`-0.50 ms` vs EASU, `37.94–38.00 fps` real)
      - **Lanczos2-AR:** `5.47 min / 5.63 avg ms` (`-0.02 ms` vs EASU, `37.34 fps` real)
-     - **EASU (default):** `5.42–5.44 min / 5.53–5.65 avg ms` (`37.05–37.56 fps` real)
+     - **EASU:** `5.42–5.44 min / 5.53–5.65 avg ms` (`37.05–37.56 fps` real)
      - **Jinc2-AR:** `5.71 min / 5.90 avg ms` (`+0.25 ms` vs EASU, `37.23 fps` real)
      - **LS1 Performance (BYOF):** `5.74 min / 5.98 avg ms` (`+0.33 ms` vs EASU, `262.0 / 280 MiB` pool, `36.42 fps` real)
 
@@ -272,7 +490,7 @@ O build F4t usa apenas `/data/ps5-lsfg/lsfg.pack`. Gere o pacote no PC com sua
 própria cópia do arquivo e informe a versão instalada. Exemplo para 3.1
 
 ```sh
-python tools/helixsr-byof/pack_lsfg.py --dll "Lossless.dll" --ls-version 3.1 --out lsfg.pack
+python tools/helixsr-byof/pack_lsfg.py --dll "<path-to-local-dll>" --ls-version 3.1 --out lsfg.pack
 python tools/helixsr-byof/pack_lsfg.py --inspect lsfg.pack
 ```
 

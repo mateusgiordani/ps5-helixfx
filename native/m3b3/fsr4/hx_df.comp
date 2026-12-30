@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// HX dark-spot fix v2.1: a render-resolution pass in front of HelixSR (Model E) that removes transient dark holes from
+// the game's colour before the network can grow them. The holes are mostly per-frame noise, not a function of the jitter,
+// so Model E passes them on (3.4 times as much hole area at a 3x jump as at 2x), and on ground lit at a grazing angle they
+// join in streaks far longer than 5 texels, which no "small isolated hole" test can confirm.
+//
+// Two rules, chosen per dark texel by the game's depth. Device depth is affine across any flat surface, so its second
+// difference over the 5x5 is zero there however steep the view (planar), and not at an object's edge:
+//   planar: a texel is a hole when y < Tp * its history and y < Q * the darkest history of its 8 neighbours (paint and
+//     print stay: their mean is dark too), with at least B of the 24 neighbours lit now (a light going out changes
+//     nothing), in clusters of any size. It becomes G * the history, never brighter than its brightest neighbour.
+//   elsewhere: v1's rule. y < T * its history, and isolated: 7 of the 8 neighbours brighter, or 5 with the dark ones in
+//     one quadrant, or R of the 16-texel ring, with at most 6 ring texels dropped. It becomes the history, clamped to the
+//     neighbours that are brighter now and capped at the darkest (cleaned) one.
+// Never touched: a texel nearer than both its opposite neighbours (a thin object, ridge), the 2-texel border.
+// A texel is lifted at most Np (planar) or N frames in a row, then it is accepted as dark until it is bright again
+// (strikes). With no history only an extreme single-texel firefly goes (F, HIGH only). Every other texel is written back
+// bit for bit (alpha always).
+// History: rgb = the running mean of the game's own colour (rate A, Am while the reprojection resamples it), never of the
+// pass's own lifts, so neither a hole nor a lift can poison it; a dark texel off the planes leaves this pass's output
+// instead, and the mean starts again there. a = strikes + frames seen / 64 (-1: invalid).
+//
+// What it costs (v2.1): a texel that is not dark against its history (99% of the captured night pictures) reads its colour, its
+// motion and 1 to 4 history taps, no more. Only a dark one reads the 9 depths, then the 3x3, then the 5x5's ring: every
+// other texel of it, each counted twice, against the mean at the centre (v2 read all 16, each with its history).
+// The depth test keeps its 9 taps: with the 5 of the axes alone, slanted poles 2 to 3 texels thick are lifted.
+// flags bit 1 off: a plain copy, no history written. No arrays, no shared memory: no scratch.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params
+{
+    vec4 k;  // T, S, F, G
+    uvec4 u; // N, R, flags (1 reset, 2 on), Np
+    vec4 m;  // Tp, A, Am, Q
+    uvec4 b; // B, 0, 0, 0
+} P;
+layout(binding = 1) uniform texture2D colour;   // the game's colour (render size)
+layout(binding = 2) uniform texture2D motion;   // render pixels: previous = here + motion
+layout(binding = 3) uniform texture2D previous; // last frame's history
+layout(binding = 4, rgba16f) uniform writeonly image2D filtered; // HelixSR's colour input from now on
+layout(binding = 5, rgba16f) uniform writeonly image2D history;  // this frame's history
+layout(binding = 6) uniform texture2D depth;    // the game's depth (reversed: nearer is larger)
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+const int RING_DROP_MAX = 6;
+const float PLANAR = 1e-3; // second difference / depth: flat ground measures about 1e-7
+const float RIDGE = 1e-2;  // nearer than both sides by this much of its depth: a thin object
+const float FRAMES = 16.0;
+const float TAP = 1.0 / 64.0; // a history tap of less weight is not read
+float luma(vec3 c) { return dot(max(c, vec3(0.0)), LUMA); }
+bool good(vec4 c) { return !any(isnan(c)) && !any(isinf(c)); }
+
+void main()
+{
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(filtered);
+    if (any(greaterThanEqual(p, size)))
+        return;
+    const vec4 c = texelFetch(colour, p, 0);
+    const uint flags = P.u.z;
+    if ((flags & 2u) == 0u)
+    {
+        imageStore(filtered, p, c);
+        return;
+    }
+    if (!good(c))
+    {
+        imageStore(filtered, p, c);
+        imageStore(history, p, vec4(0.0, 0.0, 0.0, -1.0));
+        return;
+    }
+    const float y = luma(c.rgb);
+    const ivec2 last = size - 1;
+
+    // history: bilinear over its valid taps (one when the picture stands still), strikes and age from the nearest of them
+    bool hv = false;
+    vec3 hrgb = vec3(0.0);
+    float strikes = 0.0, age = 0.0, moved = 0.0;
+    ivec2 r = ivec2(0);
+    if ((flags & 1u) == 0u)
+    {
+        const vec2 mv = texelFetch(motion, p, 0).xy;
+        const bool mvok = !any(isnan(mv)) && !any(isinf(mv)) && all(lessThan(abs(mv), vec2(4096.0)));
+        const vec2 q = vec2(p) + (mvok ? mv : vec2(-1e9));
+        if (all(greaterThanEqual(q, vec2(0.0))) && all(lessThanEqual(q, vec2(last))))
+        {
+            const ivec2 b = ivec2(floor(q));
+            const vec2 f = q - vec2(b);
+            r = min(ivec2(floor(q + 0.5)), last);
+            const ivec2 near = r - b; // 0 or 1: one of the four, its weight never under 1/4
+            float sw = 0.0, a = 0.0;
+            vec3 acc = vec3(0.0);
+            for (int i = 0; i < 4; ++i)
+            {
+                const ivec2 o = ivec2(i & 1, i >> 1);
+                const float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+                if (w > TAP)
+                {
+                    const vec4 h = texelFetch(previous, min(b + o, last), 0);
+                    if (h.a >= 0.0)
+                    {
+                        sw += w;
+                        acc += w * h.rgb;
+                        a = o.x == near.x && o.y == near.y ? h.a : a;
+                    }
+                }
+            }
+            if (sw > 0.5)
+            {
+                hv = true;
+                hrgb = acc / max(sw, 1e-6);
+                strikes = floor(a);
+                age = (a - strikes) * 64.0;
+                const vec2 e = abs(q - vec2(r));
+                moved = min(max(e.x, e.y) * 5.0, 1.0);
+            }
+        }
+    }
+    const float rate = max(mix(P.m.y, P.m.z, moved), 1.0 / (age + 1.0));
+    const float hy = luma(hrgb);
+    const bool cand = hv && y < max(P.k.x, P.m.x) * hy; // dark by either rule's ratio: only then does the surface matter
+    const bool fresh = !hv && P.k.z > 0.0;
+    vec3 o = c.rgb;
+    bool lifted = false, tdrop = false, mean = hv;
+    if (cand || fresh)
+    {
+        // the surface: planar, or a ridge
+        const float z = texelFetch(depth, p, 0).x;
+        bool planar = z > 0.0 && !isinf(z), ridge = false;
+        for (int i = 0; i < 4; ++i)
+        {
+            const ivec2 d = ivec2(i == 1 ? 0 : 2, i == 0 ? 0 : i == 3 ? -2 : 2);
+            const float a = z - texelFetch(depth, clamp(p + d, ivec2(0), last), 0).x;
+            const float b = z - texelFetch(depth, clamp(p - d, ivec2(0), last), 0).x;
+            planar = planar && abs(a + b) <= PLANAR * z;
+            ridge = ridge || min(a, b) > RIDGE * z;
+        }
+        const float T = planar ? P.m.x : P.k.x;
+        mean = hv && planar;
+        tdrop = cand && y < T * hy;
+        const bool inner = all(greaterThanEqual(p, ivec2(2))) && all(lessThan(p, size - 2));
+        if (inner && !ridge && y < 65000.0 && (tdrop ? strikes < float(planar ? P.u.w : P.u.x) : fresh))
+        {
+            // the 3x3, then the 5x5's ring if it can still change the answer
+            int c3 = 0, cr = 0, cb3 = 0, rdrop = 0, lit = 0;
+            bool bad = false, anyb = false, xp = false, xn = false, yp = false, yn = false;
+            vec3 bmin = vec3(0.0), bmax = vec3(0.0), bsum = vec3(0.0);
+            float lmin1 = 1e30, lmin2 = 1e30, hmin = 1e30, mmin = 1e30;
+            for (int k = 0; k < 8; ++k)
+            {
+                const int m = k < 4 ? k : k + 1; // not the middle
+                const int i = m % 3 - 1, j = m / 3 - 1;
+                const vec4 n = texelFetch(colour, p + ivec2(i, j), 0);
+                bad = bad || !good(n);
+                const float l = luma(n.rgb);
+                float cl = l; // the neighbour, cleaned: its history if it dropped against it
+                bool drop = false;
+                if (hv)
+                {
+                    const vec4 h = texelFetch(previous, clamp(r + ivec2(i, j), ivec2(0), last), 0);
+                    const float hl = h.a >= 0.0 ? luma(h.rgb) : -1.0;
+                    if (hl >= 0.0)
+                    {
+                        drop = l < T * hl;
+                        cl = drop ? hl : l;
+                        mmin = min(mmin, hl);
+                    }
+                }
+                if (y < T * cl)
+                    c3++;
+                else
+                {
+                    xp = xp || i > 0;
+                    xn = xn || i < 0;
+                    yp = yp || j > 0;
+                    yn = yn || j < 0;
+                }
+                if (y < T * l) // brighter now: the clamp range
+                {
+                    bmin = anyb ? min(bmin, n.rgb) : n.rgb;
+                    bmax = anyb ? max(bmax, n.rgb) : n.rgb;
+                    anyb = true;
+                    bsum += n.rgb;
+                    cb3++;
+                    lit += drop ? 0 : 1;
+                }
+                hmin = min(hmin, cl);
+                lmin2 = min(lmin2, max(lmin1, l));
+                lmin1 = min(lmin1, l);
+            }
+            // the target: the mean here (planar), the last output, or the lit neighbours' mean (no history)
+            const bool pm = tdrop && planar;
+            vec3 t = tdrop ? hrgb * (planar ? P.k.w : 1.0) : bsum / float(max(cb3, 1));
+            // dark against all of the mean around (planar), or against the neighbours (no history): the ring cannot give that
+            bool may = !bad && (tdrop ? !planar || y < P.m.w * mmin : cb3 >= 7 && y < P.k.z * lmin2);
+            // planar, enough lit and the lift under the brightest already: the ring cannot take that away
+            const bool sure = pm && lit >= int(P.b.x) && all(lessThanEqual(t, bmax));
+            if (may && !sure)
+            {
+                for (int k = 0; k < 8; ++k)
+                {
+                    const int m = k < 4 ? k : k + 1; // every other texel of the 16, for two
+                    const ivec2 d = 2 * ivec2(m % 3 - 1, m / 3 - 1);
+                    const vec4 n = texelFetch(colour, p + d, 0);
+                    bad = bad || !good(n);
+                    const float l = luma(n.rgb);
+                    const bool drop = l < T * hy; // the mean here stands for the ring's own (0 with no history: no drop)
+                    rdrop += drop ? 2 : 0;
+                    cr += y < T * (drop ? hy : l) ? 2 : 0;
+                    if (y < T * l)
+                    {
+                        bmin = anyb ? min(bmin, n.rgb) : n.rgb;
+                        bmax = anyb ? max(bmax, n.rgb) : n.rgb;
+                        anyb = true;
+                        lit += drop ? 0 : 2;
+                    }
+                }
+                const bool oneq = !(xp && xn) && !(yp && yn);
+                const bool iso = (c3 >= 7 || (c3 >= 5 && oneq) || cr >= int(P.u.y)) && rdrop <= RING_DROP_MAX;
+                may = !bad && anyb && (iso || (pm && lit >= int(P.b.x)));
+            }
+            if (may)
+            {
+                t = tdrop ? min(t, bmax) : t;
+                if (!pm)
+                {
+                    t = tdrop ? max(t, bmin) : t;
+                    t *= min(1.0, hmin / max(luma(t), 1e-8)); // never brighter than the darkest (cleaned) 3x3 neighbour
+                }
+                if (luma(t) > 1.01 * y) // not a lift by a rounding error
+                {
+                    o = c.rgb + P.k.y * (t - c.rgb);
+                    lifted = true;
+                }
+            }
+        }
+    }
+    imageStore(filtered, p, vec4(o, c.a));
+    // the mean of the first frames is a plain one (1 / frames), then a running one
+    const vec3 keep = mean ? hrgb + rate * (c.rgb - hrgb) : o;
+    const float s = lifted ? min(strikes + 1.0, 8.0) : tdrop ? strikes : 0.0;
+    // frames 0 (a dark texel off the planes): the next frame's rate is 1, its colour as it is
+    imageStore(history, p, vec4(keep, s + (mean ? min(age + 1.0, FRAMES) : hv ? 0.0 : 1.0) / 64.0));
+}

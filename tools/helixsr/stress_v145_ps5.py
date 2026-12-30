@@ -75,7 +75,7 @@ ARCHIVE_LOGS = [F4_LOG, WORKER_LOG, TRAINER_LOG, STATUS, LOADER_LOG, LOGDIR + "/
                 LOGDIR + "/ps5-heap.txt", LOGDIR + "/ps5-lsfg-crash.txt", LOGDIR + "/ps5-shot-last.txt", DEVMEM]
 TRIGGERS = ["shot", "shot-gen", "shot-real", "compare-go", "tr-spawn"]  # tr-spawn is a FILE edge; a folder there is stuck for ever
 CLEANUP = ["testpad", "shot-clean"]  # the harness's own levels left over from an earlier run
-UPS = ["upscaler-taa", "upscaler-fsr4", "upscaler-fsr4full", "upscaler-helixsr", "upscaler-helixsr-k",
+UPS = ["upscaler-taa", "upscaler-fsr4", "upscaler-fsr4full", "upscaler-helixsr", "upscaler-helixsr-fast", "upscaler-helixsr-k",
        "upscaler-helixsr-k-hybrid"]
 SIZE = ["render-720", "render-1080", "output-4k"]
 GEN_SWITCHES = ["lsfg", "lsfg4", "fsr3", "mvfg", "xrs"]

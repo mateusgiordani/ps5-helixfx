@@ -19,6 +19,16 @@ B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
 "$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 -DG6_FSR4_LSFG=1 \
     -DG6_HELIXSR_BYOF=1 -DG6_HELIXSR_K_BYOF=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
     -o "$B/menu_test_k" "$HERE/menu_test.cpp"
+# the canonical build: K Hybrid + the Dark-spot fix row (G6_HX_DF, fsr4/hx_df.inc); and HELIXSR E with it, no K
+"$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 -DG6_FSR4_LSFG=1 \
+    -DG6_HELIXSR_BYOF=1 -DG6_HELIXSR_K_BYOF=1 -DG6_HX_DF=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -o "$B/menu_test_df" "$HERE/menu_test.cpp"
+"$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 -DG6_HELIXSR_BYOF=1 \
+    -DG6_HX_DF=1 -fsanitize=address,undefined -fno-sanitize-recover=all -o "$B/menu_test_dfe" "$HERE/menu_test.cpp"
+echo "Model K Hybrid + Dark-spot fix build (G6_HX_DF=1):"
+"$B/menu_test_df"
+echo "HELIXSR E + Dark-spot fix build (G6_HX_DF=1, no K):"
+"$B/menu_test_dfe"
 echo "Model K Hybrid build:"
 "$B/menu_test_k"
 echo "default build:"

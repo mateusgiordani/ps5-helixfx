@@ -372,6 +372,61 @@ static inline bool hx_bundle_parse_tables(const uint8_t *raw, HxBundleView *out,
 // Vulkan descriptor types 0..7. Shared with f4_dpool_make.
 static constexpr uint32_t HX_POOL_SETS = 257;
 static constexpr uint32_t HX_POOL_COUNTS[] = {256, 8, 512, 257, 0, 0, 2048, 1024};
+/* hx_df.comp (the dark-spot fix in front of Model E): one set per ring slot - a UBO, four sampled images (colour,
+ * motion, last history, depth), two storage images (HelixSR's input, this history) */
+static constexpr uint32_t HX_DF_SET_COUNTS[8] = {0, 0, 4, 2, 0, 0, 1, 0};
+/* the chain's sets in the pool, with `extra_sets` sets of the extra passes holding `extra` descriptors (by type) */
+static inline bool hx_bundle_fits_pool_with(const HxBundleView &v, unsigned ring, uint32_t extra_sets,
+                                            const uint32_t (&extra)[8])
+{
+    uint32_t sets = extra_sets, counts[8]{};
+    for (unsigned t = 0; t < 8; ++t)
+    {
+        counts[t] = extra[t];
+        if (counts[t] > HX_POOL_COUNTS[t]) return false;
+    }
+    if (sets > HX_POOL_SETS) return false;
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        const auto &plan = v.plans[i];
+        const unsigned copies = i == 0 ? 1 : i == 1 ? ring / 2 : (ring + 1) / 2;
+        sets += copies * plan.count;
+        if (sets > HX_POOL_SETS) return false;
+        for (unsigned j = 0; j < plan.count; ++j)
+        {
+            const auto &pipe = v.pipes[v.dispatches[plan.start + j].pipeline];
+            for (unsigned k = 0; k < pipe.layout_count; ++k)
+            {
+                const auto &l = v.layouts[pipe.layout_first + k];
+                counts[l.type] += l.count * copies;
+                if (counts[l.type] > HX_POOL_COUNTS[l.type]) return false;
+            }
+        }
+    }
+    return true;
+}
+/* the extra passes' descriptors: the stability filter's (G6_HX_STABILITY) and / or the dark-spot fix's, ring sets each */
+static inline bool hx_bundle_fits_pool_passes(const HxBundleView &v, unsigned ring, bool filter, bool dark_fix)
+{
+    uint32_t extra[8]{};
+    if (filter) extra[2] += ring, extra[3] += ring, extra[6] += ring;
+    if (dark_fix)
+        for (unsigned t = 0; t < 8; ++t) extra[t] += HX_DF_SET_COUNTS[t] * ring;
+    return hx_bundle_fits_pool_with(v, ring, (filter ? ring : 0u) + (dark_fix ? ring : 0u), extra);
+}
+/* ... and a 1440p to 4K finish (hx_finish.inc): one set a filter (a combined sampler, a storage image), LS1's three */
+static inline bool hx_bundle_fits_pool_finish(const HxBundleView &v, unsigned ring, bool filter, bool dark_fix,
+                                              uint32_t spatial, bool ls1)
+{
+    uint32_t extra[8]{};
+    if (filter) extra[2] += ring, extra[3] += ring, extra[6] += ring;
+    if (dark_fix)
+        for (unsigned t = 0; t < 8; ++t) extra[t] += HX_DF_SET_COUNTS[t] * ring;
+    extra[1] += spatial, extra[3] += spatial;
+    if (ls1) extra[1] += 4u, extra[3] += 3u, extra[6] += 1u;
+    return hx_bundle_fits_pool_with(v, ring, (filter ? ring : 0u) + (dark_fix ? ring : 0u) + spatial + (ls1 ? 3u : 0u),
+                                    extra);
+}
 static inline bool hx_bundle_fits_pool(const HxBundleView &v, unsigned ring, bool filter)
 {
     uint32_t sets = filter ? ring : 0, counts[8]{};

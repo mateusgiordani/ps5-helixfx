@@ -1,10 +1,16 @@
-# BYOF Guide — Bring Your Own File (`ps5-helixsr`)
+# BYOF Guide — Bring Your Own File (`ps5-helixfx`)
 
-`ps5-helixsr` enforces a **strict Bring Your Own File (BYOF)** architecture. Neither this repository nor the compiled PS5 payload ELF (`vicefx-external.elf`, built with `NODLL=1`) embeds any proprietary DLSS/HelixSR neural weights, SPIR-V kernels, FSR4 model weights, or third-party DLLs (`Lossless.dll`).
+## HelixFX v1.4.8 pack selection
+
+For **HELIXSR E FAST**, install the existing Wave32 NT16 Model E pack that outputs **2560x1440**, even for 4K. Match the input to your render size (720p, 1080p or 1440p). For example, 1080p to 4K uses `/data/helixsr/model-e-w32-1920x1080-2560x1440.hxbin`. At 1440p output, FAST skips the finish. Direct HELIXSR E still uses the pack matching the final output.
+
+At 4K, E FAST defaults to Catmull-Rom and K Hybrid defaults to Lanczos2-AR. Select EASU explicitly to keep the old K Hybrid look. Optional LS1 uses your own `/data/ps5-lsfg/ls1.pack` and adds 42.2 MiB. If LS1 is unavailable, FAST falls back to Catmull-Rom and K Hybrid to EASU. Generate packs locally on your PC and transfer only the packs.
+
+`ps5-helixfx` enforces a **strict Bring Your Own File (BYOF)** architecture. Neither this repository nor the compiled PS5 payload ELF (`helixfx-external.elf`, built with `NODLL=1`) embeds any proprietary DLSS/HelixSR neural weights, SPIR-V kernels, FSR4 model weights, or third-party DLLs.
 
 Instead, the PS5 payload provides the open-source Vulkan compute runtime, chunked streaming loader (`f4_stream.h`), on-disk shader cache (`shader_cache.h`), and automatic sandbox `nullfs` self-mount (`sandbox_mount.inc`). At launch, it discovers and loads only the model packs you generate locally from your own files — using either the standalone **[ps5-helixfx-packer](https://github.com/mateusgiordani/ps5-helixfx-packer)** repository or the in-tree scripts under `tools/helixsr-byof/` and `tools/helixsr/` — and place in `/data/helixsr/` (and optionally `/data/ps5-lsfg/`).
 
-> **Important:** Never redistribute `.hxbin`, `.f4bin`, `helixsr.dll`, NVIDIA DLSS DLLs, or `Lossless.dll`. Checksums in the pack headers (`FNV-64` / `FNV-32`) detect transfer corruption; they do not authenticate third-party GPU code — use only packs generated on your own machine from trusted local inputs.
+> **Important:** Never redistribute `.hxbin`, `.f4bin`, `helixsr.dll`, NVIDIA DLSS DLLs, or Lossless Scaling DLL. Checksums in the pack headers (`FNV-64` / `FNV-32`) detect transfer corruption; they do not authenticate third-party GPU code — use only packs generated on your own machine from trusted local inputs.
 
 ---
 
@@ -25,9 +31,9 @@ The payload automatically creates these directories on `/data` (mode `0777`) and
 | `/data/helixsr/model-k-w32-<in>-<out>.hxbin` | **HelixSR K** (remaining 4 pairs) | `HXPS5K01` (Wave32) | Dynamically probed by runtime once verified traces & signatures are registered in `pack_hxkbin.py` and `hxk_bundle.h` |
 | `/data/helixsr/fsr4-f8-lite.f4bin` | **FSR4-SOLIZ LITE** (external F8) | `F4PS5B01` | Streamed on demand; size and FNV-64 matched against the compiled ELF |
 | `/data/helixsr/fsr4-f8-full.f4bin` | **FSR 4.1.2 Full** (external F8) | `F4PS5B01` | Streamed on demand (`~4.0–4.5 ms` GPU at `720p → 1440p`, `149.7 MiB` VRAM) |
-| `/data/ps5-lsfg/lsfg.pack` | **LSFG 3.1** frame generator (optional) | `HXLSFG01` ABI v1 (`pack_lsfg.py`) | Built offline from your own Steam LS 3.1/3.2 `Lossless.dll` (`1.68–1.74 ms` GPU on Base PS5, `40 MiB` pool, `76/76` disk-cached) |
-| `/data/ps5-lsfg/lsfg4.pack` | **LSFG 4.0** frame generator (optional) | `HXLSFG01` ABI v2 (`pack_lsfg4.py`) | Built offline from your own Steam LS 3.3.0.0 `Lossless.dll` (`8.1 MiB` aliased network at `4K 25%`, separate `LSFG 4.0` menu entry) |
-| `/data/ps5-lsfg/ls1.pack` | **LS1 Performance** finish for `HELIXSR K HYBRID` (optional) | `HXLS1001` (`pack_ls1.py`) | Built offline from your own Steam `Lossless.dll` (`+0.22 ms` over EASU on Base PS5, `+3.45 dB` PSNR-Y; opt-in `/data/ps5-fg-hxk-ls1`) |
+| `/data/ps5-lsfg/lsfg.pack` | **LSFG 3.1** frame generator (optional) | `HXLSFG01` ABI v1 (`pack_lsfg.py`) | Built offline from your own Steam LS 3.1/3.2 Lossless Scaling DLL (`1.68–1.74 ms` GPU on Base PS5, `40 MiB` pool, `76/76` disk-cached) |
+| `/data/ps5-lsfg/lsfg4.pack` | **LSFG 4.0** frame generator (optional) | `HXLSFG01` ABI v2 (`pack_lsfg4.py`) | Built offline from your own Steam LS 3.3.0.0 Lossless Scaling DLL (`8.1 MiB` aliased network at `4K 25%`, separate `LSFG 4.0` menu entry) |
+| `/data/ps5-lsfg/ls1.pack` | **LS1 Performance** finish for `HELIXSR E FAST` or `HELIXSR K HYBRID` (optional) | `HXLS1001` (`pack_ls1.py`) | Built offline from your own Steam Lossless Scaling DLL (`+0.22 ms` over EASU on Base PS5, `+3.45 dB` PSNR-Y; opt-in `/data/ps5-fg-hxk-ls1`) |
 
 **Filename fallback & partial installs:**
 - You only need to install the files for the upscalers and resolution pairs you actually want to use. At startup, ViceFX reads only the small headers of present bundles and reserves VRAM solely for eligible installed profiles; any unmatched pair safely falls back to `GAME TAA`.
@@ -154,13 +160,14 @@ python -B tools/helixsr/ps5ctl.py put artifacts/model-k-ps5/model-k-w32-1280x720
 python -B tools/helixsr/ps5ctl.py put artifacts/external-f8-heap/fsr4-f8-lite.f4bin               /data/helixsr/fsr4-f8-lite.f4bin
 python -B tools/helixsr/ps5ctl.py put artifacts/external-f8-heap/fsr4-f8-full.f4bin               /data/helixsr/fsr4-f8-full.f4bin
 
-# Optional (only if you want LSFG alongside MOTION/FSR3):
-python -B tools/helixsr/ps5ctl.py put <path-to-your-Lossless.dll> /data/ps5-lsfg/Lossless.dll
+# Optional LSFG 3.1 and LS1 packs, generated separately on your PC
+python -B tools/helixsr/ps5ctl.py put out/lsfg/lsfg.pack /data/ps5-lsfg/lsfg.pack
+python -B tools/helixsr/ps5ctl.py put out/lsfg/ls1.pack /data/ps5-lsfg/ls1.pack
 ```
 
 ### In-game activation & shader cache behavior
-1. Close the game, send `vicefx-external.elf` (or `vicefx-latest.elf` via `tools/helixsr/send_ps5.ps1` / Windows Control Center) to port 9021, and launch the game.
-2. Open the in-game menu (`L1 + R1 + touchpad`) → **Upscaling** → choose **`HELIXSR E`**, **`HELIXSR K`**, **`FSR4-SOLIZ`**, or **`FSR4`**, and set **Game TAA under FSR4** to **`SKIP`**.
+1. Close the game, send `helixfx-external.elf` (or `vicefx-latest.elf` via `tools/helixsr/send_ps5.ps1` / Windows Control Center) to port 9021, and launch the game.
+2. Open the in-game menu (`L1 + R1 + touchpad`) → **Upscaling** → choose **`HELIXSR E`**, **`HELIXSR E FAST`**, **`HELIXSR K`**, **`FSR4-SOLIZ`**, or **`FSR4`**, and set **Game TAA under FSR4** to **`SKIP`**.
 3. **On-disk shader cache (`/data/ps5-framegen-cache/<driver-build>/`):**
    - The **first** time you select an upscaler on a new ELF build, the PS5 compiles its compute pipelines and stores the compiled binaries on disk (up to `64 MiB`).
    - Subsequent switches and launches load straight from the warm cache in fractions of a second (verified on base PS5: `HX_1440p` 16/16 in ~10–30 ms, `HXK_1440p` 34/34 in `~249 ms`, `P5h_33` 14/14 in `~271 ms`).

@@ -48,7 +48,7 @@ int m3b3c_main(void);
 
 #define TITLE_ID "PPSA38500"
 #define AUTHID_DEBUGGER UINT64_C(0x4800000000010003)
-#define VA_REG_DATA 0xe7c6000u            /* m2inj's reg_shared */
+#define VA_REG_DATA HX_REG_VA            /* m2inj's reg_shared */
 #define VA_APPLY_SLOT (0xa34c4e0u + 13u * 8u)      /* the fallback upscaler's vtable, slot 13 = apply (mvview.inc) */
 #define VA_APPLY_ORIG 0x62eae60u
 #define VA_APPLY_SLOT_PSSR (0xa34c440u + 13u * 8u) /* PSSR upscaler's vtable, slot 13 = apply (mvview.inc) */
@@ -56,7 +56,7 @@ int m3b3c_main(void);
 #define VA_STUB 0x8f6af80u                         /* fallback counting stub in the cave's gap after the reghook blob (0x8f6a000 + 3877 bytes; m2r/build.sh checks it ends before here) */
 #define VA_STUB_PSSR 0x8f6afa0u                    /* PSSR counting stub in the cave's gap */
 #define VA_STUB_END 0x8f6b000u                     /* m3b3c's threadblob starts here */
-#define VA_ALLOC_DATA 0xe7c5800u          /* m3b3c's alloc_shared (v1.2: clear of VI-Patch ctx at 0xe7c7200) */
+#define VA_ALLOC_DATA HX_ALLOC_VA          /* m3b3c's alloc_shared (v1.2: clear of VI-Patch ctx at 0xe7c7200) */
 #define VA_EBOOT_END 0xe7c8000u
 #define VA_COUNT (VA_EBOOT_END - 8u)      /* the stub's call counter: the image's last 8 bytes, past both structs */
 #define LOG_PATH "/data/ps5-framegen-logs/ps5-fg-loader.txt"
@@ -84,7 +84,7 @@ int m3b3c_main(void);
 #if ONE_60
 #define ONE_NAME_V "30->60, Lossless Scaling (the module of m3b3c.elf 9ee710a7)"
 #else
-#define ONE_NAME_V "40->120, motion-vector frame generation"
+#define ONE_NAME_V "HelixFX 1.4.8, 40->120, motion-vector frame generation"
 #endif
 #if ONE_TESTER
 #define ONE_NAME_T ONE_NAME_V ", tester build"
@@ -393,8 +393,7 @@ _Static_assert(UP_OUR_REG == VA_REG_DATA && UP_OUR_ALLOC == VA_ALLOC_DATA, "user
 _Static_assert(UP_OUR_STAGE == STAGE_VA_SHARED && UP_OUR_STAGE_LEN == sizeof(struct stage_shared),
                "user_patches.inc UP_OURS: stage_shared changed");
 _Static_assert(UP_OUR_ALLOC_LEN == sizeof(struct alloc_shared), "user_patches.inc UP_OURS: alloc_shared changed size");
-_Static_assert(__builtin_offsetof(struct reg_shared, h2) + 30u * sizeof(struct h2_ent) <= UP_OUR_REG_LEN,
-               "user_patches.inc UP_OURS: reg_shared's fixed part and 30 log entries must fit below Gyro aim's words");
+_Static_assert(sizeof(struct reg_shared) == UP_OUR_REG_LEN, "XML registration guard size");
 _Static_assert(UP_OUR_PROBE == GPB_SLOT_PTR && GPB_SLOT_CNT + 8u <= UP_OUR_PROBE + 16u,
                "user_patches.inc UP_OURS: the settings probe's words moved");
 

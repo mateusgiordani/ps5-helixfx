@@ -4,7 +4,7 @@
  * The first stage sits in the game's code padding on the sceVideoOutRegisterBuffers2 GOT slot. At the game's first
  * registration it takes a block of direct memory, reads the prepared image (launch hook + module loader) into it with
  * the game's own open / read / close, reports here and waits for the payload's answer. The struct lives in the launch
- * hook's data page (reg_shared at eboot +0xe7c6000) behind VI-Patch's Gyro aim state (0xe7c6b00..0xe7c6c10).
+ * hook's data page before Custom radio.
  *
  * Every field but path is one 64-bit word: the payload reads and writes them from outside by offsetof (proc_write.h).
  * Compiles as C and as C++ (no nested struct tags at file scope). */
@@ -14,11 +14,8 @@
 #define STAGE_MAGIC UINT64_C(0x6774536d46355350)       /* identifies the struct ("PS5FmStg") */
 #define STAGE_PLACEHOLDER UINT64_C(0x5a5a4753425a5a5a) /* movabs immediate in stage.c, patched to the struct's address */
 
-/* Where the struct sits, eboot-relative (PPSA38500). The page from 0xe7c6000 is the launch hook's (reg_shared, its
- * allocation log stops at REG_H2_END 0xb00); 0xe7c6b00..0xe7c6c10 is Gyro aim's; alloc_shared starts at 0xe7c7000. */
-#define STAGE_VA_SHARED 0xe7c6c40u
-#define STAGE_VA_GYRO_END 0xe7c6c10u /* the end of Gyro aim's state: the struct starts at or after it */
-#define STAGE_VA_PAGE_END 0xe7c7000u /* alloc_shared: the struct ends at or before it */
+#include "reg_shared.h"
+#define STAGE_VA_SHARED HX_STAGE_VA
 
 /* The blob's budget, checked by build-stage.sh. 768 keeps the trial launch at step 1's room (design 2.3). */
 #define STAGE_MAX 768u
@@ -105,13 +102,13 @@ struct stage_shared {
 #else
 #define STAGE_STATIC_ASSERT(c, m) _Static_assert(c, m)
 #endif
-STAGE_STATIC_ASSERT(sizeof(struct stage_shared) == 256u && __builtin_offsetof(struct stage_shared, path) == 0xc8u &&
+STAGE_STATIC_ASSERT(sizeof(struct stage_shared) == HX_STAGE_BYTES && __builtin_offsetof(struct stage_shared, path) == 0xc8u &&
                         __builtin_offsetof(struct stage_shared, pass_calls) == 0xf8u,
                     "stage_shared: 25 words, path[48], then pass_calls, 256 bytes");
-STAGE_STATIC_ASSERT(STAGE_VA_SHARED >= STAGE_VA_GYRO_END && STAGE_VA_SHARED % 64u == 0u,
-                    "stage_shared starts after Gyro aim's state, on its own cache line");
-STAGE_STATIC_ASSERT(STAGE_VA_SHARED + sizeof(struct stage_shared) <= STAGE_VA_PAGE_END,
-                    "stage_shared ends before alloc_shared (eboot 0xe7c7000)");
+STAGE_STATIC_ASSERT(STAGE_VA_SHARED % 64u == 0u,
+                    "stage_shared starts on its own cache line");
+STAGE_STATIC_ASSERT(STAGE_VA_SHARED + sizeof(struct stage_shared) <= 0xe7c6000u,
+                    "stage_shared ends before Custom radio");
 STAGE_STATIC_ASSERT(sizeof(STAGE_IMAGE_PATH) <= STAGE_PATH_BYTES, "the image path fits in path[]");
 STAGE_STATIC_ASSERT(STG_LOADER_OFF < STG_IMAGE_MAX && STG_IMAGE_MAX <= STAGE_REGION_BYTES,
                     "the image fits in the block");

@@ -66,15 +66,18 @@ COMPARE_GO = SW + "compare-go"  # a folder, rising edge, never removed by the mo
 COMPARE_DIR = "/data/ps5-fg-compare"
 RAW_BYTES = 33423360
 
-UPS = ["upscaler-taa", "upscaler-fsr4", "upscaler-fsr4full", "upscaler-helixsr", "upscaler-helixsr-k",
+UPS = ["upscaler-taa", "upscaler-fsr4", "upscaler-fsr4full", "upscaler-helixsr", "upscaler-helixsr-fast", "upscaler-helixsr-k",
        "upscaler-helixsr-k-hybrid"]
 SIZE = ["render-720", "render-1080", "output-4k"]
-FIN = ["hxk-finish-lanczos", "hxk-finish-catmull", "hxk-finish-jinc", "hxk-ls1"]
-WRITABLE = UPS + SIZE + FIN  # hxk-native-4k is read at launch only: never switched here; upscale-keep left alone
+FIN = ["hxk-finish-easu", "hxk-finish-lanczos", "hxk-finish-catmull", "hxk-finish-jinc", "hxk-ls1"]
+FAST_FIN = ["hx-fast-finish-lanczos", "hx-fast-finish-jinc", "hx-fast-finish-easu", "hx-fast-ls1"]  # none: Catmull-Rom
+WRITABLE = UPS + SIZE + FIN + FAST_FIN  # hxk-native-4k is read at launch only: never switched here; upscale-keep left alone
 FIN_LOG = {"easu": "EASU", "lanczos2ar": "Lanczos2-AR", "catmullrom": "Catmull-Rom", "jinc2ar": "Jinc2-AR", "ls1": "LS1"}
-FINISH = {"easu": None, "lanczos2ar": "hxk-finish-lanczos", "catmullrom": "hxk-finish-catmull",
+FINISH = {"easu": "hxk-finish-easu", "lanczos2ar": "hxk-finish-lanczos", "catmullrom": "hxk-finish-catmull",
           "jinc2ar": "hxk-finish-jinc", "ls1": "hxk-ls1"}
-FIN_FALLBACK = re.compile(r"K Hybrid finish: (LS1 not used|LS1 asked, [^\n]* - EASU|LS1 picked, no [^\n]*|"
+FAST_FINISH = {"catmullrom": None, "lanczos2ar": "hx-fast-finish-lanczos", "jinc2ar": "hx-fast-finish-jinc",
+               "easu": "hx-fast-finish-easu", "ls1": "hx-fast-ls1"}
+FIN_FALLBACK = re.compile(r"(?:K Hybrid|E FAST) finish: (LS1 not used|LS1 asked, [^\n]* - (?:EASU|Catmull-Rom)|LS1 picked, no [^\n]*|"
                           r"\S+ did not compile - EASU in its place)[^\n]*")
 RE_SPAWN_BY = re.compile(r"^spawn: burrito by /data/ps5-fg-tr-spawn", re.M | re.I)
 RE_SPAWN_DONE = re.compile(r"^spawn: BURRITO done", re.M)
@@ -95,9 +98,11 @@ def mode(key, label, ups, render=None, out4k=False, finish=None, native4k=False,
         on.add("render-" + render)
     if out4k:
         on.add("output-4k")
-    if finish and FINISH[finish]:
-        on.add(FINISH[finish])
+    switch = finish and (FAST_FINISH if ups == "helixsr-fast" else FINISH)[finish]
+    if switch:
+        on.add(switch)
     status_ups = {"off": "off", "taa": "taa", "fsr4": "fsr4", "fsr4full": "fsr4full", "helixsr": "helixsr",
+                  "helixsr-fast": "helixsr_fast",
                   "helixsr-k": "helixsr_k", "helixsr-k-hybrid": "helixsr_k_hybrid"}[ups]
     rin = rin or {"720": "1280x720", "1080": "1920x1080", None: None}[render]
     needs = list(needs) + (["ls1"] if finish == "ls1" else [])
@@ -121,16 +126,33 @@ MODES = [
           f, chain=r"HXK_HYBRID_1080", needs=["k1080"]) for i, f in enumerate(FINISH)] + [
     mode("17_helixsr_k_1080", "HELIXSR K 1080p -> 1440p", "helixsr-k", "1080", chain=r"HXK_1080_1440", needs=["k1080"]),
 ]
+EXTRA_MODES = [
+    mode("18_fsr4_lite_1080_1440", "FSR4 Lite 1080p -> 1440p", "fsr4", "1080", chain=r"S3_stuq", needs=["fsr4_lite"]),
+    mode("19_fsr4_full_1080_1440", "FSR4 Full 1080p -> 1440p", "fsr4full", "1080", chain=r"P5h_q", needs=["fsr4_full"]),
+    mode("20_helixsr_e_1080_1440", "HELIXSR E 1080p -> 1440p", "helixsr", "1080", chain=r"HX_1440q", needs=["e1080"]),
+    mode("21_fsr4_lite_1080_4k", "FSR4 Lite 1080p -> 4K", "fsr4", "1080", True, chain=r"S3_stu4", needs=["fsr4_lite"]),
+    mode("22_fsr4_full_1080_4k", "FSR4 Full 1080p -> 4K", "fsr4full", "1080", True, chain=r"P5h_4", needs=["fsr4_full"]),
+    mode("23_helixsr_e_1080_4k", "HELIXSR E 1080p -> 4K", "helixsr", "1080", True, chain=r"HX_4k1080", needs=["e4k1080"]),
+    mode("24_helixsr_e_720_4k", "HELIXSR E 720p -> 4K", "helixsr", "720", True, chain=r"HX_4k720", needs=["e4k720"]),
+    mode("25_e_fast_720_1440", "E FAST 720p -> 1440p (HELIXSR E's own blocks)", "helixsr-fast", "720", chain=r"HXF_1440p",
+         needs=["e720"]),
+    mode("26_e_fast_1080_1440", "E FAST 1080p -> 1440p (HELIXSR E's own blocks)", "helixsr-fast", "1080",
+         chain=r"HXF_1440q", needs=["e1080"]),
+] + [mode(f"{27 + i:02d}_e_fast_720_4k_{f}", f"E FAST 720p -> 1440p -> 4K, {f}", "helixsr-fast", "720", True, f,
+          chain=r"HXF_4k720", needs=["e720"]) for i, f in enumerate(FAST_FINISH)] + [
+    mode(f"{32 + i:02d}_e_fast_1080_4k_{f}", f"E FAST 1080p -> 1440p -> 4K, {f}", "helixsr-fast", "1080", True, f,
+         chain=r"HXF_4k1080", needs=["e1080"]) for i, f in enumerate(FAST_FINISH)]
+ALL_MODES = MODES + EXTRA_MODES
 ORDINARY = [m for m in MODES if not m["native4k"]]
 NATIVE_SET = [m for m in MODES if m["key"].startswith(("00_", "11_"))]
 
 
 def select_modes(spec, native=False):
-    pool = NATIVE_SET if native else ORDINARY
+    pool = NATIVE_SET if native else [m for m in ALL_MODES if not m["native4k"]]
     if spec in (None, "", "all"):
-        return list(pool)
+        return list(NATIVE_SET if native else ORDINARY)
     want = [p.strip() for p in spec.split(",") if p.strip()]
-    bad = [p for p in want if not re.fullmatch(r"\d\d", p) and not any(m["key"] == p for m in MODES)]
+    bad = [p for p in want if not re.fullmatch(r"\d\d", p) and not any(m["key"] == p for m in ALL_MODES)]
     if bad:
         raise ValueError(f"--modes takes two-digit keys or full keys: {bad}")
     if not native and any(p == "11" or p.startswith("11_") for p in want):
@@ -457,12 +479,15 @@ class Runner:
                     if fb:
                         raise RuntimeError(f"{m['key']}: finish fell back - {fb.group(0).strip()} (not scored)")
                     name = FIN_LOG[m["finish"]]
-                    need = name != "EASU" or prev_finish not in (None, "easu")
+                    fast = m["ups"] == "helixsr_fast"
+                    head = "E FAST finish: " if fast else "K Hybrid finish: "
+                    base = "catmullrom" if fast else "easu"
+                    need = m["finish"] != base or prev_finish != base
                     if need:
-                        ok = (re.search(r"K Hybrid finish: " + re.escape(name) + r" picked", t) or
-                              (name == "LS1" and re.search(r"K Hybrid finish: LS1 Performance", t)) or
-                              (name != "LS1" and re.search(r"K Hybrid finish: " + re.escape(name) + r"\n", t)))
-                        if name == "LS1" and not re.search(r"K Hybrid finish: LS1 Performance", t):
+                        ok = (re.search(head + re.escape(name) + r" picked", t) or
+                              (name == "LS1" and re.search(head + "LS1 Performance", t)) or
+                              (name != "LS1" and re.search(head + re.escape(name) + r"\n", t)))
+                        if name == "LS1" and not re.search(head + "LS1 Performance", t):
                             ok = None  # LS1 must be READY, not only picked
                         if not ok:
                             why = [f"finish {name} not confirmed"]
@@ -890,6 +915,19 @@ def self_test(out):
         pass
     assert [m["key"][:2] for m in select_modes("05,17")] == ["05", "17"]
     report.append("packs skipped, Native K 4K launch-only")
+    # 9b. E FAST: both outputs, every finish by its own switches; K HYBRID's finish pick and the owner's are left as they were
+    fast = [m for m in ALL_MODES if m["ups"] == "helixsr_fast"]
+    assert len(fast) == 12 and not any(s.startswith("hxk") for m in fast for s in m["on"])
+    assert not any(s.startswith("hx-fast") for m in ALL_MODES if m["ups"] != "helixsr_fast" for s in m["on"])
+    con = FakeConsole(owner_dirs=["upscaler-taa", "upscaler-helixsr-fast", "hx-fast-finish-jinc", "hxk-finish-easu",
+                                  "render-1080", "trainer"])
+    con.sleep(10)
+    snap = snapshot(con)
+    run = runner(con, "e_fast").capture(fast)
+    assert not run["errors"] and all(s["ok"] for s in run["shots"]), run["errors"]
+    assert {s["chain"] for s in run["shots"]} >= {"HXF_1440p", "HXF_1440q", "HXF_4k720", "HXF_4k1080"}
+    same_as(con, snap)
+    report.append("E FAST: 12 modes")
     # 10. Ctrl-C mid-set; FTP link dropped during the restore; a concurrent owner edit is left alone
     con = FakeConsole(owner_dirs=["upscaler-taa", "upscaler-helixsr-k", "render-1080", "trainer"], interrupt_at=120.0)
     con.sleep(10)

@@ -1845,6 +1845,7 @@ static void es_build(uint64_t frame)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "early snapshot: at frame %llu: in the game's stream %llu, missed %llu (no room %llu, unreadable %llu), built %llu, build fails %llu\n",
              (unsigned long long)frame, (unsigned long long)g_es_hits, (unsigned long long)__atomic_load_n(&g_es_misses, __ATOMIC_RELAXED), (unsigned long long)g_es_fb_noroom,
              (unsigned long long)g_es_fb_unread, (unsigned long long)g_es_built, (unsigned long long)g_es_build_fails);
+    g_fg_early_ready[frame % 3u] = false;
     es_slot &s = g_es_slots[frame % ES_RING];
     __atomic_store_n(&s.state, ES_NONE, __ATOMIC_RELEASE);
     VkCommandBuffer const cmd = g_es_cmds[frame % ES_RING];
@@ -1866,6 +1867,8 @@ static void es_build(uint64_t frame)
         g_es_build_fails++;
         return;
     }
+    memcpy(s.views, g_fg_early_views[frame % 3u], sizeof(s.views));
+    g_fg_early_ready[frame % 3u] = true;
     s.frame = frame;
     s.words = n;
     __atomic_store_n(&s.state, ES_READY, __ATOMIC_RELEASE);
@@ -2822,6 +2825,7 @@ static void start_present_thread(void)
         ai.commandPool = g_pool;
         ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         ai.commandBufferCount = ES_RING;
+        es_select_mode(); // reused views stay unsafe even if command allocation or hook installation fails
         g_es_cmds_ok = g_vkdevice && g_pool && vkAllocateCommandBuffers(g_vkdevice, &ai, g_es_cmds) == VK_SUCCESS;
         g_es_marker = (volatile uint32_t *)((volatile uint8_t *)g_label + 192);
         if (g_es_cmds_ok)

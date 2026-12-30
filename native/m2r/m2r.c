@@ -33,7 +33,7 @@
 #define VA_REG_GOT 0xa3eaa28u     /* expected GOT slot it jumps through */
 #define VA_CAVE 0x8f6a000u        /* a distinct slice of the text padding (0x8f692dc..0x8f6c000) */
 #define VA_CAVE_END 0x8f6c000u
-#define VA_DATA 0xe7c6000u        /* a distinct slice of the .bss tail (0x8f..; 0xe7c54e8..0xe7c8000) */
+#define VA_DATA HX_REG_VA        /* a distinct slice of the .bss tail (0x8f..; 0xe7c54e8..0xe7c8000) */
 #define VA_EBOOT_END 0xe7c8000u
 #define BUF_BYTES 33423360ULL
 #define NBUF 4

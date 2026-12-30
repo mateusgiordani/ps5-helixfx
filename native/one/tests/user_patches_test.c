@@ -722,7 +722,7 @@ static const struct {
     uint32_t addr, to;
 } FX_REFS[] = {
     {"Freecam", 0x0936b000u, 0xe7c7e00u},
-    {"Gyro aim", 0x0936a600u, 0xe7c6b00u}, /* just past the launch hook's data (UP_OUR_REG_LEN) */
+    {"Gyro aim", 0x0936a600u, 0xe7c6b00u},
     {"Gyro aim", 0x0936a800u, 0xe7c7e00u},
     {"Mandy replaces Lucia", 0x09369700u, 0xe7c7ec0u},
     {"Vicky replaces Lucia", 0x09369700u, 0xe7c7ec0u},
@@ -878,10 +878,11 @@ static void test_vipatch(void) {
     free(x);
     /* another file: R10 (a rel32 to the launch hook's data, and one just past it), and an entry in the padding */
     char other[3072];
-    const int32_t hit = (int32_t)(0xe7c6a00u - (0x100000u + 3u + 4u)), miss = (int32_t)(0xe7c6b00u - (0x100100u + 3u + 4u));
-    /* VI-Patch step 2: the first stage's data (0xe7c6c40, 256 bytes), and the word just past it */
-    const int32_t st_hit = (int32_t)(0xe7c6c40u + 248u - (0x100200u + 3u + 4u)),
-                  st_miss = (int32_t)(0xe7c6c40u + 256u - (0x100300u + 3u + 4u));
+    const int32_t hit = (int32_t)(HX_REG_VA + REG_H2_END - 8u - (0x100000u + 3u + 4u)),
+                  miss = (int32_t)(HX_REG_VA + REG_H2_END - (0x100100u + 3u + 4u));
+    /* The word just past the stage is now the first Custom radio byte. */
+    const int32_t st_hit = (int32_t)(0xe7c5f00u + 248u - (0x100200u + 3u + 4u)),
+                  st_miss = (int32_t)(0xe7c5f00u + 256u - (0x100300u + 3u + 4u));
     snprintf(other, sizeof(other),
              "<Patch><TitleID><ID>PPSA38500</ID></TitleID>\n"
              "<Metadata Name=\"Uses our data\" AppVer=\"01.002.001\"><PatchList>"
@@ -937,13 +938,13 @@ static void test_vipatch(void) {
     CHECK(strcmp(find_slot("weatherfix")->why, UP_CRASH_WHY) == 0, "Weather fix: %s", find_slot("weatherfix")->why);
     /* R10 */
     struct up_ent *u = find("Uses our data");
-    CHECK(u && u->state == UP_NA && strncmp(u->why, UP_OURS_WHY, strlen(UP_OURS_WHY)) == 0 && strstr(u->why, "0xe7c6000"),
+    CHECK(u && u->state == UP_NA && strncmp(u->why, UP_OURS_WHY, strlen(UP_OURS_WHY)) == 0 && strstr(u->why, "0xe7c5a80"),
           "R10 hit: %d %s", u ? u->state : -1, u ? u->why : "");
     u = find("Next to our data");
     CHECK(u && u->state == UP_OFF, "R10: a word just past the launch hook's data is not ours (%d %s)", u ? u->state : -1,
           u ? u->why : "");
     u = find("Uses the stage's data");
-    CHECK(u && u->state == UP_NA && strstr(u->why, UP_OURS_WHY " (0xe7c6c40, the first stage's data)"),
+    CHECK(u && u->state == UP_NA && strstr(u->why, UP_OURS_WHY " (0xe7c5f00, the first stage's data)"),
           "R10 hit on the first stage's data: %d %s", u ? u->state : -1, u ? u->why : "");
     u = find("Next to the stage's data");
     CHECK(u && u->state == UP_OFF, "R10: a word just past the first stage's data is not ours (%d %s)",
@@ -1351,8 +1352,71 @@ static int test_vp_real(const char *path) {
     return 1;
 }
 
+/* Use the production R10 ranges. Series v2 and v3 are mutually exclusive,
+ * gated XML consumers, so check each layout separately for self-overlap. */
+static void test_bss(const char *path) {
+    const size_t n = sizeof(UP_OURS) / sizeof(UP_OURS[0]);
+    CHECK(n == 7, "review the shared range inventory");
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t a = UP_OURS[i].va, len = UP_OURS[i].len;
+        CHECK(a >= 0xe7c54e8u && a < VA_EBOOT_END && len && len <= VA_EBOOT_END - a,
+              "outside page padding: %s", UP_OURS[i].what);
+        for (size_t j = 0; j < i; ++j)
+            CHECK(!up_overlaps(a, len, UP_OURS[j].va, UP_OURS[j].len), "%s overlaps %s",
+                  UP_OURS[i].what, UP_OURS[j].what);
+        CHECK(!up_overlaps(a, len, SS_WORDS_A, SS_WORDS_A_LEN) &&
+              !up_overlaps(a, len, SS3_WORDS_A, SS3_WORDS_A_LEN) &&
+              !up_overlaps(a, len, SS_WORDS_B, SS_WORDS_B_LEN) &&
+              !up_overlaps(a, len, 0xe7c7f80u, 4), "optional settings overlap %s", UP_OURS[i].what);
+    }
+    CHECK(!up_overlaps(SS_WORDS_A, SS_WORDS_A_LEN, SS_WORDS_B, SS_WORDS_B_LEN) &&
+          !up_overlaps(SS3_WORDS_A, SS3_WORDS_A_LEN, SS_WORDS_B, SS_WORDS_B_LEN) &&
+          SS_WORDS_B + SS_WORDS_B_LEN <= 0xe7c7f80u, "optional settings overlap");
+    for (size_t i = 0; i < sizeof(UP_KEEP) / sizeof(UP_KEEP[0]); ++i) {
+        if (UP_KEEP[i].va < 0xe7c54e8u || UP_KEEP[i].va >= VA_EBOOT_END)
+            continue;
+        size_t matches = 0;
+        for (size_t j = 0; j < n; ++j)
+            matches += UP_KEEP[i].va == UP_OURS[j].va && UP_KEEP[i].len == UP_OURS[j].len;
+        CHECK(matches == 1, "direct and RIP-relative guards disagree at %#x", UP_KEEP[i].va);
+    }
+    if (!path || !*path) {
+        puts("VIPATCH_MAP not set: skipped external cave map");
+        return;
+    }
+    FILE *f = fopen(path, "r");
+    CHECK(f != NULL, "cannot read %s", path);
+    if (!f)
+        return;
+    unsigned rows = 0, bss = 0, radio = 0;
+    char line[2048], kind[16];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line + strspn(line, " \t\r\n");
+        if (!*p || *p == '#')
+            continue;
+        unsigned lo, hi;
+        if (sscanf(p, "%15s | %x | %x |", kind, &lo, &hi) != 3 || hi <= lo) {
+            CHECK(0, "invalid map row %s", p);
+            continue;
+        }
+        ++rows;
+        if (!strcmp(kind, "bss")) {
+            ++bss;
+            radio += strstr(p, "Custom radio") != NULL;
+        }
+        for (size_t i = 0; i < n; ++i)
+            CHECK(!up_overlaps(lo, hi - lo, UP_OURS[i].va, UP_OURS[i].len),
+                  "%s overlaps map row %s", UP_OURS[i].what, p);
+    }
+    CHECK(!ferror(f) && rows == 75 && bss == 22 && radio == 3,
+          "expected complete VI-Patch 1.9.5 map, got %u rows, %u bss, %u radio bss", rows, bss, radio);
+    fclose(f);
+    printf("checked %zu shared ranges against %u reservations including %u radio bss rows\n", n, rows, radio);
+}
+
 int main(int argc, char **argv) {
     const char *repo_xml = argc > 1 ? argv[1] : "patches/PPSA38500.xml";
+    test_bss(getenv("VIPATCH_MAP"));
     test_repo_xml(repo_xml);
     test_edges();
     test_apply(repo_xml);

@@ -157,6 +157,15 @@ G6_HELIXSR_K_BYOF=${G6_HELIXSR_K_BYOF:-0}
 echo "#define G6_HELIXSR_BYOF $G6_HELIXSR_BYOF" >> /tmp/g6_build_config.h
 echo "#define G6_HELIXSR_BYOF_ONLY $G6_HELIXSR_BYOF_ONLY" >> /tmp/g6_build_config.h
 echo "#define G6_HELIXSR_K_BYOF $G6_HELIXSR_K_BYOF" >> /tmp/g6_build_config.h
+# HELIXSR E FAST (fsr4/hx_fast.inc): Model E's 1440p packs with K Hybrid's finish passes, so both parts must be built
+G6_HX_FAST=0
+if [ "$G6_HELIXSR_BYOF" = 1 ] && [ "$G6_HELIXSR_K_BYOF" = 1 ]; then G6_HX_FAST=1; fi
+echo "#define G6_HX_FAST $G6_HX_FAST" >> /tmp/g6_build_config.h
+# the dark-spot fix in front of HelixSR Model E (fsr4/hx_df.inc, hx_df.comp): on with BYOF unless G6_HX_DF=0; never with
+# the stability test below (both would own Model E's colour input)
+G6_HX_DF=${G6_HX_DF:-$G6_HELIXSR_BYOF}
+if [ "${G6_HX_STABILITY:-0}" = 1 ] || [ "$G6_HELIXSR_BYOF" != 1 ]; then G6_HX_DF=0; fi
+echo "#define G6_HX_DF $G6_HX_DF" >> /tmp/g6_build_config.h
 if [ "${G6_HX_STABILITY:-0}" = 1 ]; then
     [ "$G6_HELIXSR_BYOF_ONLY" = 1 ] || exit 1
     echo "#define G6_HX_STABILITY 1" >> /tmp/g6_build_config.h
@@ -202,11 +211,29 @@ if [ "${G6_FSR4_F4:-0}" = 1 ]; then
       sed -i '1i#define G6_F4_EXTERNAL 1' /tmp/heap.cpp
     fi
     cp "$M3/fsr4/helixsr_byof.inc" /tmp/helixsr_byof.inc
+    cp "$M3/fsr4/hx_fast.inc" /tmp/hx_fast.inc  # HELIXSR E FAST (G6_HX_FAST), included by helixsr_byof.inc
+    cp "$M3/fsr4/hx_df.inc" /tmp/hx_df.inc  # the dark-spot fix (G6_HX_DF), included by helixsr_byof.inc
+    if [ "$G6_HX_DF" = 1 ]; then
+      glslangValidator -V --target-env vulkan1.1 "$M3/fsr4/hx_df.comp" -o /tmp/hx_df.raw || exit 1
+      spirv-opt -Os /tmp/hx_df.raw -o /tmp/hx_df.spv || exit 1
+      python3 - <<'PY' || exit 1
+from pathlib import Path
+import struct
+raw = bytearray(Path('/tmp/hx_df.spv').read_bytes())
+assert len(raw) >= 20 and raw[:4] == b'\x03\x02#\x07'
+struct.pack_into('<I', raw, 8, 0x4832)  # Match Wave32 generator marker so Wave32 E blocks pass hx_w32_guard.
+Path('/tmp/hx_df.spv').write_bytes(raw)
+words = ','.join(hex(w) for w, in struct.iter_unpack('<I', raw))
+Path('/tmp/hx_df_spv.h').write_text('static const uint32_t hx_df_spv[] = {' + words + '};\n')
+PY
+      spirv-val --target-env vulkan1.1 /tmp/hx_df.spv || exit 1
+    fi
     if [ "$G6_HELIXSR_K_BYOF" = 1 ]; then
       cp "$M3/fsr4/hxk_bundle.h" /tmp/hxk_bundle.h
       cp "$M3/fsr4/helixsr_k_byof.inc" /tmp/helixsr_k_byof.inc
       cp "$M3/fsr4/helixsr_k_f4.inc" /tmp/helixsr_k_f4.inc
       cp "$M3/fsr4/hxk_easu_spv.h" "$M3/fsr4/hxk_spatial_spv.h" /tmp/
+      cp "$M3/fsr4/hx_finish.inc" /tmp/hx_finish.inc  # 1440p to 4K, for K Hybrid and E FAST
       cp "$M3/fsr4/hxk_ls1_spv.h" "$M3/fsr4/ls1_byof.h" /tmp/
       glslangValidator -V --target-env vulkan1.1 --vn hxk_par_copy_spv "$M3/fsr4/hxk_par_copy.comp" -o /tmp/hxk_par_copy_spv.h || exit 1
     fi
@@ -353,5 +380,6 @@ cp "$M3/module.map" /tmp/g6-module.map
 cp "$M2/alloc_shared.h" /tmp/lsfg-src/alloc_shared.h
 # 5b. the m2r reghook's struct (our registered buffers, the game's buffers): the real header, never a copy
 cp "$NATIVE/m2r/reg_shared.h" /tmp/reg_shared.h
+cp "$NATIVE/m2r/reg_layout.h" /tmp/reg_layout.h # the payload/module layout tag (checks.inc)
 
 echo "setup.sh: staged LSFG src + vkloader + module files under /tmp (G6_ZEROCOPY=$G6_ZEROCOPY)"

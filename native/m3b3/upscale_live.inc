@@ -500,6 +500,7 @@ static void ul_start_native(void)
         return;
     }
     sw_set("/data/ps5-fg-upscaler-helixsr", false);
+    sw_set("/data/ps5-fg-upscaler-helixsr-fast", false); /* HELIXSR E FAST (fsr4/hx_fast.inc) */
 #if G6_HELIXSR_K_BYOF
     sw_set("/data/ps5-fg-upscaler-helixsr-k", false);
     sw_set("/data/ps5-fg-upscaler-helixsr-k-hybrid", false);

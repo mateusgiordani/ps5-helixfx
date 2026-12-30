@@ -271,7 +271,7 @@ static void *test_worker(void *arg)
 #include <cstring>
 
 #define GAME_BASE          0x400000ull          /* eboot image base (M0a; stable across launches) */
-#define REG_STRUCT_ADDR    (GAME_BASE + 0xe7c6000) /* m2r reghook's reg_shared (VA_DATA) */
+#define REG_STRUCT_ADDR    (GAME_BASE + HX_REG_VA) /* m2r reghook's reg_shared (VA_DATA) */
 #define SETFLIP_GOT_ADDR   (GAME_BASE + 0xa3eb6c0) /* sceAgcDcbSetFlip GOT (VADDR 0xa3eb6c0; runtime 0xa7eb6c0 per the payload logs) */
 #define BUF_BYTES_EXPECTED 33423360ull          /* 3840 * 2176 * 4 (M2a pitch/aligned height) */
 
@@ -288,7 +288,11 @@ extern "C" int setenv(const char *name, const char *value, int overwrite); /* th
  * near the top, so on 13.00 every later field read 4 slots off ("expanded" was buf_virt[3]) and the loop
  * refused to arm with return 12 (run fg60-20261128-0733). Rebuild m2inj and the module together. */
 #include "reg_shared.h"
+#include "reg_layout.h" /* HX_REG_LAYOUT_TAG, HX_REG_VA_LEGACY */
 #define REG_MAGIC_MIRROR REG_MAGIC
+/* The payload refuses an embedded module without this exact tag (checks.inc): it names the reg_shared layout this
+ * module reads. Also written to ps5-lsfg-err.txt below, which keeps it linked. */
+extern "C" const char hx_reg_layout_tag[] __attribute__((used)) = HX_REG_LAYOUT_TAG;
 
 static lsfg::Backend *g_backend = nullptr;
 /* F4i (fsr4/fsr4_f4.inc f4fg_build): MOTION x2 beside FSR4 was built and runs this session (the menu's Frame gen row at
@@ -318,9 +322,11 @@ static volatile bool g_f4n_gave = false; /* F4n: MOTION stopped for Output 4K th
 enum { F4Q_G_IDLE = 0, F4Q_G_STEP1 = 1, F4Q_G_WAITK = 2, F4Q_G_OPEN = 3 };
 static volatile bool g_f4q_4k_go = false;      /* Output 4K may ask the game's reset (closed until the gate passes) */
 static volatile int g_f4q_step_r = -1;         /* the staged route's render (UL_1080) in place of "as launched"; -1 none */
-/* MOTION / FSR3 refuse a render above the size their passes were built for (mvfg.inc fg_render_size: FG_RW x FG_RH,
- * 1920x1080 beside FSR4): real frames only. Set by every size check; the menu's Frame gen row says so (menu.inc) */
-static volatile bool g_fg_size_blocked = false;
+/* Early copies use the MOTION ring even when FSR3 runs. Keep their menu states independent. */
+static volatile bool g_fg_size_blocked = false, g_fsr3_size_blocked = false;
+/* v1.4.6 S2: PSSR / TAA mode with no early snapshot for a run of blocks - real frames (mvfg.inc fg_snap_note): the
+ * menu's NO EARLY SNAPSHOT, per generator as the size flags */
+static volatile bool g_fg_snap_missing = false, g_fsr3_snap_missing = false;
 static volatile int g_f4q_gate = F4Q_G_IDLE;   /* the gate's state (the menu's Output help) */
 static volatile bool g_f4q_step_fail = false;  /* the render step did not come: Output went back to 1440P (help) */
 static volatile uint32_t g_f4q_kfree_mib = 0;  /* the kernel's free MiB at the gate's last look (help, log) */
@@ -402,7 +408,7 @@ static VkCommandBuffer g_cmd = VK_NULL_HANDLE;
 static uint32_t g_qf = 0;
 
 static uint64_t g_orig_setflip = 0;
-/* VI-Patch Custom radio can reuse the registration page after startup. Keep
+/* Guard against unexpected writes to the registration record after startup. Keep
  * validated addresses here, accepting HDR re-registrations only while intact. */
 static uint64_t g_our_start = 2, g_game_bufs[2];
 static bool game_registration(volatile struct reg_shared *reg, bool initial)
@@ -2412,6 +2418,17 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
                         *p++ = (i == 7) ? '\n' : ' ';
                     }
                     (void)!write(fde, buf, (size_t)(p - buf));
+                    /* layout check: an older payload's hook keeps its record at the legacy address (same page) */
+                    const uint64_t legacy = *(volatile const uint64_t *)(GAME_BASE + HX_REG_VA_LEGACY);
+                    if (reg->magic != REG_MAGIC_MIRROR && legacy == REG_MAGIC_MIRROR)
+                    {
+                        static const char mm[] = "PAYLOAD/MODULE LAYOUT MISMATCH: registration found at the legacy "
+                                                 "eboot+0xE7C6000 (v1.4.5 or older hook). Restart the game and send "
+                                                 "a payload built with this module.\n";
+                        (void)!write(fde, mm, sizeof(mm) - 1);
+                    }
+                    (void)!write(fde, hx_reg_layout_tag, sizeof(hx_reg_layout_tag) - 1);
+                    (void)!write(fde, "\n", 1);
                     close(fde);
                 }
                 return 12;

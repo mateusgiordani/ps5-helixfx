@@ -2,7 +2,7 @@
  * (ps5-fsr4-lite THIET-KE-VIPATCH-STEP2.md 2.6). Built by the payload in its own memory when the game process appears
  * (the image base is known then):
  *     +0x0000  the launch hook blob (m2r reghook: reg_entry at 0, hook2 at REG_HOOK2_OFF 0xC80), its placeholder set
- *              to base + 0xe7c6000 (reg_shared), as m2inj.c try_install sets it in the padding
+ *              to base + HX_REG_VA (reg_shared), as m2inj.c try_install sets it in the padding
  *     +0x1000  the module loader blob (m3b2 threadblob: the flip hook at 0, the thread entry at 0x400), its
  *              placeholder set to base + 0xe7c5800 (alloc_shared), as m3b3c.c sets it in the padding
  * Between the two: int3 (0xcc), as the blobs' own padding. The image ends with the loader (0x1814 bytes with today's
@@ -22,8 +22,9 @@
 #define STG_IMG_HOOK_OFF 0x0u
 #define STG_IMG_LOADER_OFF 0x1000u
 #define STG_IMG_MAX 0x2000u
-#define STG_IMG_HOOK_DATA 0xe7c6000u   /* eboot-relative: reg_shared (m2inj.c VA_DATA), the launch hook's placeholder */
-#define STG_IMG_LOADER_DATA 0xe7c5800u /* eboot-relative: alloc_shared (m3b3c.c VA_DATA), the loader's placeholder */
+#include "../m2r/reg_shared.h"
+#define STG_IMG_HOOK_DATA HX_REG_VA   /* eboot-relative: reg_shared (m2inj.c VA_DATA), the launch hook's placeholder */
+#define STG_IMG_LOADER_DATA HX_ALLOC_VA /* eboot-relative: alloc_shared (m3b3c.c VA_DATA), the loader's placeholder */
 #define STG_IMG_FILL 0xccu             /* between the two blobs */
 
 struct stg_blob {

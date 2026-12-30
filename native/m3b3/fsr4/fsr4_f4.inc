@@ -116,10 +116,18 @@
 #else
 #define F4_KMAX 14 /* a chain's kernels at the most: the student has 13, the teacher 14 (pre, 12 passes, post) */
 #endif
+#define F4_KTAB 14 /* f4_variant's own kernels (FSR4: the teacher's 14): not F4_KMAX, 2 KiB a row for nothing */
+#if G6_HX_DF
+#define F4_NPIPE (F4_KMAX + 4) /* ... + HelixSR E's dark-spot fix (hx_df.comp, in front of Model E) */
+#else
 #define F4_NPIPE (F4_KMAX + 3) /* + the exposure kernel (F4f) + the RCAS kernel (F4l) + the history's rescale (2b) */
+#endif
 #define F4_PIPE_EXP F4_KMAX
 #define F4_PIPE_RCAS (F4_KMAX + 1) /* F4l: FSR4's own sharpening + F4u's colour grade: the last dispatch while either row is on */
 #define F4_PIPE_HIST (F4_KMAX + 2) /* 2b (issue #6): f4_hist.comp, the history follows the exposure: right after f4_exp */
+#if G6_HX_DF
+#define F4_PIPE_DF (F4_KMAX + 3) /* hx_df.comp: made with the shared part, kept for the session (hx_df.inc) */
+#endif
 #define F4_HIST_GX 64u /* f4_hist.comp's fixed grid (its GRID): it walks the history in strides */
 #define F4_HIST_GY 36u
 #define F4_NOP1 0xffff1000u /* a one-word type-3 NOP */
@@ -169,9 +177,22 @@ struct f4_variant
     int family; /* 0: the student (menu FSR4), 1: the teacher (menu FSR4 FULL) */
     uint32_t ow, oh, lw, lh, scratch;
     int nk;
-    f4_kern k[F4_KMAX];
+    f4_kern k[F4_KTAB]; /* an FSR4 chain's; a HelixSR row has none here (its pack's tables) */
 };
 #define HX_BYOF_PAIRS 6
+/* HELIXSR E FAST: Model E's 1440p packs and K Hybrid's finish passes, so it needs both parts of the build */
+#ifndef G6_HX_FAST
+#if G6_HELIXSR_BYOF && G6_HELIXSR_K_BYOF
+#define G6_HX_FAST 1
+#else
+#define G6_HX_FAST 0
+#endif
+#endif
+#if G6_HX_FAST
+#define HX_FAST_NVAR 6 /* 720p, 1080p, 1440p into 1440p, then the same three into 4K */
+#else
+#define HX_FAST_NVAR 0
+#endif
 #if G6_HELIXSR_K_BYOF
 #define HXK_BYOF_NVAR 8
 #else
@@ -179,7 +200,7 @@ struct f4_variant
 #endif
 #if G6_HELIXSR_BYOF_ONLY
 #include "fsr4_byof_stub.h"
-#define F4_NVAR (HX_BYOF_PAIRS + HXK_BYOF_NVAR)
+#define F4_NVAR (HX_BYOF_PAIRS + HXK_BYOF_NVAR + HX_FAST_NVAR)
 static f4_variant f4_var_tab[F4_NVAR] = {};
 #elif G6_HELIXSR_BYOF
 #define f4_var_tab f4_fsr4_var_tab
@@ -187,10 +208,30 @@ static f4_variant f4_var_tab[F4_NVAR] = {};
 #undef f4_var_tab
 static constexpr int F4_FSR4_NVAR = F4_NVAR;
 #undef F4_NVAR
-#define F4_NVAR (F4_FSR4_NVAR + HX_BYOF_PAIRS + HXK_BYOF_NVAR)
+#define F4_NVAR (F4_FSR4_NVAR + HX_BYOF_PAIRS + HXK_BYOF_NVAR + HX_FAST_NVAR)
 static f4_variant f4_var_tab[F4_NVAR] = {};
 #else
 #include "fsr4_f4_data.h"
+#endif
+/* The families (f4_variant.family, always the mode - 1): 0 FSR4, 1 FSR4 FULL, 2 HELIXSR E, 3 K, 4 K Hybrid, 5 E FAST */
+static inline constexpr bool f4_fam_e(int f) { return f == 2 || f == 5; } /* Model E's runtime, helixsr_byof.inc */
+static inline constexpr bool f4_fam_k(int f) { return f == 3 || f == 4; } /* Model K's, helixsr_k_f4.inc */
+#if G6_HELIXSR_K_BYOF
+static constexpr int F4_HXK_HYBRID_AT = F4_FSR4_NVAR + HX_BYOF_PAIRS + HXK_BYOF_NVAR - 2; /* K Hybrid's two rows */
+#endif
+#if G6_HX_FAST
+static constexpr int F4_FAST_AT = F4_FSR4_NVAR + HX_BYOF_PAIRS + HXK_BYOF_NVAR;
+#endif
+#if G6_HELIXSR_BYOF
+/* the Model E pack (g_hx_pairs) a row of either Model E family runs */
+static inline constexpr int f4_e_pair(int v)
+{
+#if G6_HX_FAST
+    if (v >= F4_FAST_AT) /* 720p, 1080p, 1440p: HX_1440p, HX_1440q, HX_1440aa */
+        return (v - F4_FAST_AT) % 3 == 0 ? 1 : (v - F4_FAST_AT) % 3 == 1 ? 0 : 2;
+#endif
+    return v - F4_FSR4_NVAR;
+}
 #endif
 static_assert(F4_MAXK <= F4_KMAX, "fsr4_f4_data.h: a chain with more kernels than F4_KMAX");
 /* F4g: the student (FSR4) was trained for 1.333x-2.0x; a chain of it above 2.0x (720p into 4K, 3.0x) or at 1.0x (F4m,
@@ -230,6 +271,9 @@ struct f4_slot
 #endif
 #if G6_HX_STABILITY
     bool hx_filter;
+#endif
+#if G6_HX_DF
+    bool hx_df; /* the block starts with the dark-spot fix (hx_df.inc): its UBO gets the level as it goes in */
 #endif
 #endif
     void *ubo; /* this block's own 112-byte UBO, mapped */
@@ -969,6 +1013,9 @@ static void f4_apply_before(uint64_t b)
 #if G6_HX_STABILITY
 static void hx_filter_patch(uint8_t *u, int strength);
 #endif
+#if G6_HX_DF
+static void hx_df_patch(uint8_t *u, bool reset);
+#endif
 static void hx_byof_patch_ubo(uint8_t *u, uint32_t phase, float jx, float jy, float px, float py, bool reset);
 #if G6_HELIXSR_K_BYOF
 static void hxk_f4_patch_ubo(uint8_t *u, uint32_t phase, float jx, float jy, bool reset);
@@ -1128,9 +1175,9 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             break;
         }
 #if G6_HELIXSR_BYOF
-        const bool retry_initial = (f4_var_tab[cs.var].family == 2 && cs.hx_phase == 0u)
+        const bool retry_initial = (f4_fam_e(f4_var_tab[cs.var].family) && cs.hx_phase == 0u)
 #if G6_HELIXSR_K_BYOF
-                                   || (f4_var_tab[cs.var].family >= 3 && cs.hxk_origin)
+                                   || (f4_fam_k(f4_var_tab[cs.var].family) && cs.hxk_origin)
 #endif
                                    ;
 #endif
@@ -1214,9 +1261,9 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
         static uint64_t hx_previous_seq = 0;
         static uint32_t hx_previous_build = 0;
         static float hx_x = 0.0f, hx_y = 0.0f;
-        const bool helix = f4_var_tab[var].family == 2;
+        const bool helix = f4_fam_e(f4_var_tab[var].family);
 #if G6_HELIXSR_K_BYOF
-        const bool helix_k = f4_var_tab[var].family >= 3;
+        const bool helix_k = f4_fam_k(f4_var_tab[var].family);
 #else
         const bool helix_k = false;
 #endif
@@ -1272,6 +1319,10 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             {
                 hx_filter_patch(u, strength);
             }
+#endif
+#if G6_HX_DF
+            if (s->hx_df)
+                hx_df_patch(u, reset); /* the level, live: never a reason for HelixSR's reset (hx_df.inc) */
 #endif
             hx_byof_patch_ubo(u, s->hx_phase, jxu, jyu, px, py, reset);
             s->rt_seq = 0;
@@ -1494,9 +1545,9 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
     if (!done)
     {
 #if G6_HELIXSR_BYOF
-        const bool retry_initial = (f4_var_tab[s->var].family == 2 && s->hx_phase == 0u)
+        const bool retry_initial = (f4_fam_e(f4_var_tab[s->var].family) && s->hx_phase == 0u)
 #if G6_HELIXSR_K_BYOF
-                                   || (f4_var_tab[s->var].family >= 3 && s->hxk_origin)
+                                   || (f4_fam_k(f4_var_tab[s->var].family) && s->hxk_origin)
 #endif
                                    ;
 #endif
@@ -1675,7 +1726,7 @@ static void f4_mem_report(const char *when, uint64_t want, bool worker)
         }
         n += snprintf(s + n, sizeof(s) - (size_t)n,
                       "; this module's Vulkan memory: %.1f MiB in %u block(s), %.1f MiB of it used by %u allocation(s); of that "
-                      "FSR4: reserved %.1f MiB, chain in use %.1f MiB (the menu's 24 MiB are in it; the driver's own "
+                      "FSR4: reserved %.1f MiB, chain in use %.1f MiB (the menu's 17.25 MiB are in it; the driver's own "
                       "and the module image are not)",
                       (double)blk / 1048576.0, nb, (double)used / 1048576.0, na, (double)g_f4.pool_bytes / 1048576.0,
                       (double)g_f4.bytes / 1048576.0);
@@ -1882,6 +1933,9 @@ static void hx_byof_init_variants(void)
     }
 #endif
     hx_byof_probe();
+#if G6_HX_DF
+    hx_df_poll();
+#endif
     for (int i = 0; i < HX_BYOF_PAIRS; i++)
     {
         const HxByofPair &P = g_hx_pairs[i];
@@ -1926,7 +1980,7 @@ static void hx_byof_init_variants(void)
     // Hybrid follows the six physical rows in the same input order as 1440p.
     for (int i = 0; i < 2; ++i)
     {
-        f4_variant &H = f4_var_tab[F4_NVAR - 2 + i];
+        f4_variant &H = f4_var_tab[F4_HXK_HYBRID_AT + i];
         H = {};
         H.name = i ? "HXK_HYBRID_1080" : "HXK_HYBRID";
         H.what = i ? "1080p -> 1440p -> 4K" : "720p -> 1440p -> 4K";
@@ -1936,6 +1990,10 @@ static void hx_byof_init_variants(void)
         H.scratch = hxk_hybrid_bytes[i];
         H.nk = 35;
     }
+#endif
+#if G6_HX_FAST
+    hx_fast_poll();
+    hx_fast_rows();
 #endif
 }
 #endif
@@ -2158,8 +2216,24 @@ static const f4_bind k_f4_rcas_b[4] = {
 /* f4_hist.comp (2b): the chain's history (read-write, in place), the exposure state (texel 0 now, texel 6 before) */
 static const f4_bind k_f4_hist_b[2] = {{0, F4K_SIMG, F4R_HIST}, {1, F4K_TEX, F4R_EXP}};
 // Fatal startup only. No command buffer or shared object has been submitted.
+#if G6_HX_DF
+/* the dark-spot fix's pipeline (hx_df.inc), with the shared part; without it Model E runs as before */
+static void hx_df_compile(void)
+{
+    static const f4_bind b[7] = {{0, F4K_UBO, 0},  {1, F4K_TEX, 0},  {2, F4K_TEX, 0}, {3, F4K_TEX, 0},
+                                 {4, F4K_SIMG, 0}, {5, F4K_SIMG, 0}, {6, F4K_TEX, 0}};
+    hx_df_ready = f4_pipeline(F4_PIPE_DF, "HX df", hx_df_spv, (uint32_t)(sizeof(hx_df_spv) / 4u), b, 7);
+    if (!hx_df_ready)
+        f4_pipeline_destroy(F4_PIPE_DF);
+    F4L("HX dark-spot fix pipeline ready=%d\n", (int)hx_df_ready);
+}
+#endif
 static void f4_base_unwind(void)
 {
+#if G6_HX_DF
+    f4_pipeline_destroy(F4_PIPE_DF);
+    hx_df_ready = false;
+#endif
     f4_pipeline_destroy(F4_PIPE_EXP);
     auto release = [](VkImage &img, VmaAllocation &alloc, VkImageView &view) {
         if (view) vkDestroyImageView(g_f4.dev, view, nullptr);
@@ -2235,6 +2309,10 @@ static void f4_base_step(void)
     hx_filter_ready = ok && f4_pipeline(F4_PIPE_EXP, "HX filter", hx_filter_spv, sizeof(hx_filter_spv)/4u, filter_bind, 3);
     F4L("HX stability pipeline ready=%d\n", (int)hx_filter_ready);
 #endif
+#if G6_HX_DF
+    if (ok)
+        hx_df_compile();
+#endif
     g_f4.rcas_ok = false;
     g_f4.hist_ok = false;
     if (!ok)
@@ -2263,6 +2341,9 @@ static void f4_base_step(void)
         g_f4.hist_ok = f4_pipeline(F4_PIPE_HIST, "hist", f4_spv_hist, (uint32_t)(sizeof(f4_spv_hist) / 4u), k_f4_hist_b, 2);
         if (!g_f4.hist_ok)
             F4L("2b: the history's rescale did not compile - the history keeps its exposure this session, FSR4 runs\n");
+#if G6_HX_DF
+        hx_df_compile(); /* never fatal: false leaves Model E as it was */
+#endif
     }
     if (!ok)
     {
@@ -2338,6 +2419,9 @@ static bool f4_retired(bool cpu, bool gpu, uint64_t ns, bool &warned, const char
     return false;
 }
 static bool f4_pool_ensure(int v);
+#if G6_HX_DF
+static bool f4_pool_ensure_e(int v);
+#endif
 
 /* the chain's own memory and pipelines back (no block of it is in the game's stream any more) */
 static void f4_variant_destroy(void)
@@ -2435,7 +2519,7 @@ static void f4_variant_fail(const char *why, bool mem = false, bool pool_failure
 /* does chain V read weight buffer i */
 static bool f4_w_used(const f4_variant &V, int i)
 {
-    for (int k = 0; k < V.nk; k++)
+    for (int k = 0; k < V.nk && k < F4_KTAB; k++)
         for (uint32_t j = 0; j < V.k[k].nb; j++)
             if (V.k[k].b[j].role == (uint32_t)(F4R_W + i))
                 return true;
@@ -2444,15 +2528,27 @@ static bool f4_w_used(const f4_variant &V, int i)
 /* the steps a build takes: the kernels, the memory, the sets (HelixSR: one a ring slot, and the first block's) */
 static int f4_build_steps(const f4_variant &V)
 {
-    return V.nk + (V.family == 2 ? 2 + (int)F4_RING : 2);
+    return V.nk + (f4_fam_e(V.family) ? 2 + (int)F4_RING : 2);
 }
 /* one step: one of the chain's compiles (13 or 14), the memory, the sets */
 static void f4_build_step(void)
 {
+#if G6_HX_DF
+    bool pool_ok = g_f4.step != 0 || f4_pool_ensure_e(g_f4.var);
+#else
     bool pool_ok = g_f4.step != 0 || f4_pool_ensure(g_f4.var);
+#endif
 #if G6_HELIXSR_K_BYOF
     if (!pool_ok && f4_var_tab[g_f4.var].family == 4 && hxk_ls1_drop("not enough VRAM"))
         pool_ok = f4_pool_ensure(g_f4.var); /* the smaller EASU chain */
+#endif
+#if G6_HX_FAST
+    if (!pool_ok && f4_var_tab[g_f4.var].family == 5 && hx_fast_ls1_drop("not enough VRAM")) /* then with Catmull-Rom */
+#if G6_HX_DF
+        pool_ok = f4_pool_ensure_e(g_f4.var);
+#else
+        pool_ok = f4_pool_ensure(g_f4.var);
+#endif
 #endif
     if (!pool_ok)
     {
@@ -2476,13 +2572,20 @@ static void f4_build_step(void)
 #endif
     const f4_variant &V = f4_var_tab[g_f4.var];
 #if G6_HELIXSR_BYOF
-    if (V.family == 2)
+    if (f4_fam_e(V.family))
     {
+#if G6_HX_FAST
+        const bool finish = V.family == 5 && V.oh == 2160u; /* E FAST at Output 4K: a 1440p pack, then the finish */
+#endif
         if (g_f4.step == 0)
         {
+#if G6_HX_FAST
+            hx_finish_begin(hx_live.fin, finish, HX_FIN_CATMULL_ROM, finish && hx_fast_ls1_ready);
+#endif
             F4L("chain %s (HELIXSR E BYOF, %s): loading external .hxbin bundle ...\n", V.name, V.what);
+            const HxByofPair &P = g_hx_pairs[f4_e_pair(g_f4.var)];
             const uint64_t r0 = f4_ns();
-            const bool ok = hx_byof_load_file(V.lw, V.lh, V.ow, V.oh, g_hx_pairs[g_f4.var - F4_FSR4_NVAR].vram_bytes);
+            const bool ok = hx_byof_load_file(P.lw, P.lh, P.ow, P.oh, P.vram_bytes);
             g_f4_load.read_ns += f4_ns() - r0;
             if (!ok)
             {
@@ -2496,13 +2599,31 @@ static void f4_build_step(void)
             const uint64_t r0 = f4_ns();
             const uint32_t *const spv = hx_byof_spirv((uint32_t)k);
             g_f4_load.read_ns += f4_ns() - r0;
+#if G6_HX_FAST
+            if (spv && k == 0)
+                hx_live.fin.wave32 = spv[2] == 0x4832u; /* the pack's generator tag */
+#endif
             if (!spv)
                 f4_variant_fail("model file read error");
             else if (!f4_pipeline(k, "HelixSR E", spv, hx_live.view.pipes[k].spv_words, nullptr, 0))
                 f4_variant_fail("a shader did not compile");
             return;
         }
-        if (k == (int)hx_live.view.hdr.n_pipes)
+        int done = (int)hx_live.view.hdr.n_pipes; /* the steps before the memory */
+#if G6_HX_FAST
+        if (finish && k == done++) /* the finish: a pipeline a step, all under this step's number */
+        {
+            const HxFinishStep r = hx_finish_compile(hx_live.fin, hx_fast_ls1 - 1);
+            if (r == HX_FS_FAILED)
+                f4_variant_fail("the 1440P to 4K shader did not compile");
+            else if (r == HX_FS_LS1_FAILED)
+                hx_fast_ls1_drop("its pack or a pipeline failed");
+            else if (r == HX_FS_MORE)
+                --g_f4.step;
+            return;
+        }
+#endif
+        if (k == done)
         {
             const uint64_t t0 = tsc();
             const bool ok = hx_byof_resources();
@@ -2513,7 +2634,7 @@ static void f4_build_step(void)
                 f4_variant_fail("HelixSR memory", true);
             return;
         }
-        const uint32_t offset = (uint32_t)(k - (int)hx_live.view.hdr.n_pipes - 1);
+        const uint32_t offset = (uint32_t)(k - done - 1);
         const uint32_t slot = (uint32_t)((hx_live.origin + offset) % F4_RING);
         if (offset < F4_RING)
         {
@@ -2526,18 +2647,32 @@ static void f4_build_step(void)
             f4_variant_fail("descriptor sets");
             return;
         }
+#if G6_HX_FAST
+        if (finish)
+        {
+            const bool ls1 = hx_live.fin.ls1;
+            if (!hx_finish_sets(hx_live.fin))
+            {
+                f4_variant_fail("descriptor sets");
+                return;
+            }
+            if (ls1 && !hx_live.fin.ls1)
+                hx_fast_ls1_drop("descriptor sets");
+            F4L("E FAST finish: %s\n", hx_finish_name(hx_live.fin, __atomic_load_n(&hx_fast_finish, __ATOMIC_ACQUIRE)));
+        }
+#endif
         hx_byof_free_file();
         F4L("HelixSR E BYOF LIVE %ux%u -> %ux%u: %d pipelines, %.1f MiB VRAM, ring ready\n", V.lw, V.lh, V.ow, V.oh,
             V.nk, (double)g_f4.bytes / 1048576.0);
     }
 #if G6_HELIXSR_K_BYOF
-    else if (V.family >= 3)
+    else if (f4_fam_k(V.family))
     {
         if (g_f4.step == 0)
         {
             F4L("chain %s (HELIXSR K BYOF, %s): loading external HXPS5K01 bundle ...\n", V.name, V.what);
             const uint64_t r0 = f4_ns();
-            const bool ok = hxk_f4_load_header(g_f4.var - (V.family == 4 ? F4_NVAR - 2 : F4_FSR4_NVAR + HX_BYOF_PAIRS), V.family == 4);
+            const bool ok = hxk_f4_load_header(g_f4.var - (V.family == 4 ? F4_HXK_HYBRID_AT : F4_FSR4_NVAR + HX_BYOF_PAIRS), V.family == 4);
             g_f4_load.read_ns += f4_ns() - r0;
             if (!ok)
             {
@@ -2888,12 +3023,12 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K)
     bool rcas = false;
     int ndisp = 0;
 #if G6_HELIXSR_BYOF
-    if (V.family == 2)
+    if (f4_fam_e(V.family))
     {
         ndisp = hx_byof_record_slot(cmd, seq, s);
     }
 #if G6_HELIXSR_K_BYOF
-    else if (V.family >= 3)
+    else if (f4_fam_k(V.family))
     {
         ndisp = hxk_f4_record_slot(cmd, seq, s);
     }
@@ -2940,7 +3075,7 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K)
         return false;
     uint32_t head = F4_HEAD;
 #if G6_HELIXSR_K_BYOF
-    if (V.family >= 3 && hxk_f4_ro_weights()) /* read-only weights: the scalar cache dropped behind the opening barrier */
+    if (f4_fam_k(V.family) && hxk_f4_ro_weights()) /* read-only weights: the scalar cache dropped behind the opening barrier */
     {
         memcpy(s.buf + head, k_hxk_scalar_inv, sizeof(k_hxk_scalar_inv));
         head += 8u;
@@ -3079,7 +3214,7 @@ static void f4_fill(uint64_t call, const f4_key &K0)
         const uint64_t use = __atomic_load_n(&g_f4_use, __ATOMIC_ACQUIRE), built = g_f4_built;
         uint64_t seq = built + 1u;
 #if G6_HELIXSR_BYOF
-        if (f4_var_tab[g_f4.var].family == 2)
+        if (f4_fam_e(f4_var_tab[g_f4.var].family))
         {
             // The initial descriptor set belongs to origin % F4_RING. Publish no
             // successor until the render thread commits that exact block.
@@ -3100,7 +3235,7 @@ static void f4_fill(uint64_t call, const f4_key &K0)
             }
         }
 #if G6_HELIXSR_K_BYOF
-        else if (f4_var_tab[g_f4.var].family >= 3)
+        else if (f4_fam_k(f4_var_tab[g_f4.var].family))
         {
             if (use == hxk_live.origin && built == use)
             {
@@ -3205,6 +3340,10 @@ static const char *f4_pairs_text(int family, uint32_t out_h)
 #if G6_HELIXSR_BYOF
     if (family == 2)
         return hx_byof_pairs_help(out_h);
+#if G6_HX_FAST
+    if (family == 5)
+        return hx_fast_pairs_help(out_h);
+#endif
 #if G6_HELIXSR_K_BYOF
     if (family == 4)
     {
@@ -3298,6 +3437,9 @@ static int f4_picked_mode()
 #if G6_HELIXSR_K_BYOF
     if (sw_on(HXK_HYBRID_FLAG)) return 5;
     if (sw_on(HXK_BYOF_FLAG)) return 4;
+#endif
+#if G6_HX_FAST
+    if (sw_on(HX_FAST_FLAG)) return 6;
 #endif
 #if G6_HELIXSR_BYOF
     if (sw_on(HX_BYOF_FLAG)) return 3;
@@ -3849,15 +3991,14 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
                     "MOTION in its place");
         return;
     }
-    /* 1. the launch render must fit MOTION's ring, or be the game's own 1440p (its Render row then offers 1080P / 720P:
-     *    a larger render is never snapshotted - fg_render_size - so those frames go out real) */
+    /* Launch and output checks precede allocation. A live 16:9 source above the ring
+     * uses PASS 0 reduction. Snapshot-only modes still check their own render at record time. */
     uint32_t z[4] = {0u, 0u, 0u, 0u};
     if (mv_plausible(MV_OBJ_FALLBACK))
         for (int i = 0; i < 4; i++)
             z[i] = ul_ld32(MV_OBJ_FALLBACK, 0x44 + 4 * i);
-    bool sized = true;
-    for (int i = 0; i < 4; i++)
-        sized = sized && z[i] >= 180u && z[i] <= 7680u;
+    const bool sized = z[0] >= 256u && z[1] >= 144u && z[2] >= 180u && z[3] >= 180u &&
+                       z[0] <= 7680u && z[1] <= 7680u && z[2] <= 7680u && z[3] <= 7680u;
     if (!sized)
     {
         f4fg_refuse("the game's upscaler holds no plausible sizes at module start (%u x %u -> %u x %u)", z[0], z[1], z[2],
@@ -3865,11 +4006,11 @@ static void f4fg_build(VkDevice device, VmaAllocator allocator, bool on_worker =
         return;
     }
     const bool fits = z[0] <= FG_RW && z[1] <= FG_RH;
-    const bool quality = z[0] == 2560u && z[1] == 1440u;
-    if (!fits && !quality)
+    const bool reducible = z[0] <= 2560u && z[1] <= 1440u && z[0] * 9u == z[1] * 16u;
+    if (!fits && !reducible)
     {
         f4fg_refuse("this launch renders %u x %u, above MOTION's %u x %u ring beside FSR4 - Launch resolution PERF 1080P or "
-                    "PERF 720P (or QUALITY 1440P with the Render row at 1080P / 720P)",
+                    "PERF 720P, or QUALITY 1440P for live MOTION, FSR3 or LSFG",
                     z[0], z[1], FG_RW, FG_RH);
         return;
     }
@@ -5448,6 +5589,11 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
             if (out4k && (!g_f4q_diet || g_f4o_lsfg) && f4_picked_mode() == 5 && hxk_ls1_drop("Frame gen needs its memory"))
                 decide();
 #endif
+#if G6_HX_FAST
+            /* the same for E FAST, with Catmull-Rom */
+            if (out4k && (!g_f4q_diet || g_f4o_lsfg) && f4_picked_mode() == 6 && hx_fast_ls1_drop("Frame gen needs its memory"))
+                decide();
+#endif
         }
         const bool fg_holds_4k = g_f4fg_asked && (!g_f4q_diet || g_f5_x3 || g_f4o_lsfg);
 #if G6_HELIXSR_K_BYOF
@@ -5458,9 +5604,9 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
         {
             const f4_variant &V = f4_var_tab[v];
 #if G6_HELIXSR_BYOF
-            bool hx_missing = V.family == 2 && !g_hx_pairs[v - F4_FSR4_NVAR].present;
+            bool hx_missing = V.family == 2 && !g_hx_pairs[f4_e_pair(v)].present;
 #if G6_HELIXSR_K_BYOF
-            if (V.family >= 3) hx_missing = !V.scratch;
+            if (V.family >= 3) hx_missing = !V.scratch; /* K, K Hybrid, E FAST */
 #endif
 #if G6_F4_EXTERNAL
             if (V.family < 2) hx_missing = !f4_ext_available(V.family);
@@ -5478,7 +5624,7 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
             g_f4n_fg_out[v] = !hx_missing && fg_out;
             if (!hx_missing && V.oh == 2160u) g_f4n_has_4k = true;
             F4L("  chain %-8s (%s, %s): %d kernels, needs %.1f MiB%s%s%s\n", V.name,
-                V.family == 4 ? "K HYBRID" : V.family == 3 ? "HELIXSR K" : V.family == 2 ? "HELIXSR E" : V.family ? "FSR4 FULL" : "FSR4", V.what,
+                V.family == 5 ? "E FAST" : V.family == 4 ? "K HYBRID" : V.family == 3 ? "HELIXSR K" : V.family == 2 ? "HELIXSR E" : V.family ? "FSR4 FULL" : "FSR4", V.what,
                 V.nk, (double)one[v] / 1048576.0,
                 hx_missing ? " - MISSING model pack in " HX_BYOF_DIR
                 : fg_out   ? (g_f5_x3      ? " - LEFT OUT while Frame gen x3 runs (F5): Output stays 1440P"
@@ -5573,7 +5719,10 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 static bool f4_handoff(int selected)
 {
 #if G6_HELIXSR_K_BYOF
-    const bool changing_k = hxk_format_changed(selected);
+    bool changing_k = hxk_format_changed(selected);
+#if G6_HX_FAST
+    changing_k = changing_k || hx_fast_changed(selected);
+#endif
 #else
     const bool changing_k = false;
 #endif
@@ -5629,6 +5778,12 @@ static void f4_poll(void)
     hxk_requested_rg16 = sw_on(HXK_RG16_FLAG);
     hxk_requested_tiled = sw_on(HXK_TILED_FLAG);
     hxk_finish_poll();
+#endif
+#if G6_HX_FAST
+    hx_fast_poll();
+#endif
+#if G6_HX_DF
+    hx_df_poll(); /* the Dark-spot fix row: live, the next block (hx_df.inc) */
 #endif
     (void)f4_handoff(selected);
     for (int v = 0; v < F4_NVAR; ++v)
@@ -5850,8 +6005,8 @@ static uint64_t f4_variant_pool_bytes(int v)
         return 0;
     const f4_variant &V = f4_var_tab[v];
 #if G6_HELIXSR_BYOF
-    uint64_t o = V.family == 2 ? hx_bundle_need(V.scratch)
-               : V.family >= 3 ? (uint64_t)V.scratch
+    uint64_t o = f4_fam_e(V.family) ? hx_bundle_need(V.scratch)
+               : f4_fam_k(V.family) ? (uint64_t)V.scratch
                                : ((uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch);
 #else
     uint64_t o = (uint64_t)V.ow * V.oh * (8u + 8u + 4u) + V.scratch;
@@ -5915,9 +6070,26 @@ static void f4_pool_release(const char *why)
     f4_pool_reclaim(was, why);
 }
 
+static bool f4_pool_ensure_need(int v, uint64_t need);
 static bool f4_pool_ensure(int v)
 {
-    const uint64_t need = f4_variant_pool_bytes(v);
+    return f4_pool_ensure_need(v, f4_variant_pool_bytes(v));
+}
+#if G6_HX_DF
+/* HelixSR E: its pool with the dark-spot fix's room when the pass may run, else (or refused) its own (hx_df.inc) */
+static bool f4_pool_ensure_e(int v)
+{
+    const f4_variant &V = f4_var_tab[v];
+    const bool want = f4_fam_e(V.family) && hx_df_ready;
+    const HxByofPair *const P = want ? &g_hx_pairs[f4_e_pair(v)] : nullptr; /* the network's sizes, E FAST's 1440p too */
+    return hx_df_pool_ensure(want, f4_variant_pool_bytes(v), P ? hx_df_pool_extra(P->lw, P->lh, P->ow, P->oh) : 0u,
+                             g_f4.pool != VK_NULL_HANDLE, g_f4.pool_bytes,
+                             [v](uint64_t need) { return f4_pool_ensure_need(v, need); });
+}
+#endif
+/* the pool for variant v, `need` bytes (f4_variant_pool_bytes, or HelixSR E's with the dark-spot fix's room) */
+static bool f4_pool_ensure_need(int v, uint64_t need)
+{
     if (!need || !g_f4.va)
         return false;
     if (g_f4.pool)
@@ -6015,6 +6187,22 @@ static void f4_tick(void)
         F4L("K history format: %s, images 82-86 %s\n", hxk_rg16 ? "RG16F" : "R16F", hxk_tiled ? "tiled" : "linear");
     }
 #endif
+#if G6_HX_FAST
+    if (hx_fast_requested_ls1 != hx_fast_ls1 && g_f4.phase == F4P_NONE) /* E FAST's LS1: the 4K rows' memory */
+    {
+        hx_fast_rows();
+        for (int v = F4_FAST_AT + 3; v < F4_FAST_AT + HX_FAST_NVAR; ++v)
+        {
+            const bool missing = !f4_var_tab[v].scratch;
+            g_f4n_fg_out[v] = !missing && hxk_4k_held;
+            g_f4.left_out[v] = missing || g_f4n_fg_out[v];
+            f4_wait[v].memory = g_f4.failed[v] = false;
+            __atomic_store_n(&g_f4.failure[v], (const char *)nullptr, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&g_f4_load.var, __ATOMIC_RELAXED) == v)
+                __atomic_store_n(&g_f4_load.state, F4L_NONE, __ATOMIC_RELEASE);
+        }
+    }
+#endif
     const int mode = __atomic_load_n(&g_f4_flag, __ATOMIC_ACQUIRE); /* 0 off, 1 FSR4, 2 FSR4 FULL */
     const bool flag = mode != 0;
     /* F4b: FSR4 picked again (off -> on, or the other of FSR4 / FSR4 FULL): a chain that failed may be tried once
@@ -6102,6 +6290,9 @@ static void f4_tick(void)
 #if G6_HELIXSR_K_BYOF
     if (hxk_format_changed(mode) && !f4_taa_warming()) want = -1;
 #endif
+#if G6_HX_FAST
+    if (hx_fast_changed(mode) && !f4_taa_warming()) want = -1;
+#endif
     /* Retire the old images before a render, output, comparison or same-size reset. */
     if (!g_f4_reset_pending)
         g_f4_rdrain_t0 = 0;
@@ -6180,7 +6371,7 @@ static void f4_tick(void)
         {
             const bool active = mode == f4_var_tab[g_f4.var].family + 1 && __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE)
 #if G6_HELIXSR_K_BYOF
-                                && !(f4_var_tab[g_f4.var].family >= 3 && hxk_f4_dump_hold())
+                                && !(f4_fam_k(f4_var_tab[g_f4.var].family) && hxk_f4_dump_hold())
 #endif
                 ;
             if (active && have)
@@ -6293,9 +6484,10 @@ static void *f4_status_thread(void *)
         const bool have = f4_pub_read(&K, &call, &t) && TSC_NS(t, tsc()) < 1000000000ull;
         const bool fsr4 = di != 0 && di * 2u >= dc;
         const int lv = __atomic_load_n(&g_f4_live_var, __ATOMIC_ACQUIRE);
-        const bool helix_k = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family >= 3;
+        const bool helix_k = lv >= 0 && lv < F4_NVAR && f4_fam_k(f4_var_tab[lv].family);
         const bool hybrid = helix_k && f4_var_tab[lv].family == 4;
         const bool helix = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family == 2;
+        const bool fast = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family == 5;
         const bool full = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family == 1;
         const unsigned c100 = (unsigned)(fps * 100.0 + 0.5);
         /* F4i: MOTION beside FSR4 - the generated frames a real frame now (the worker's count, held at 1), the output
@@ -6342,7 +6534,7 @@ static void *f4_status_thread(void *)
                                "rout=%ux%u%s dyn=%s\n",
                                (unsigned long long)++seq, gn != 0u ? 1u : 0u, eng, gn, c100,
                                c100 * (1u + gn), meas, hz, menu_hdr_now() ? 1u : 0u, menu_ups_state(),
-                               fsr4 ? (hybrid ? "helixsr_k_hybrid" : helix_k ? "helixsr_k" : helix ? "helixsr" : full ? "fsr4full" : "fsr4")
+                               fsr4 ? (hybrid ? "helixsr_k_hybrid" : helix_k ? "helixsr_k" : fast ? "helixsr_fast" : helix ? "helixsr" : full ? "fsr4full" : "fsr4")
                                     : __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? "taa"
                                                                                   : "off",
                                have ? K.lw : 0u, have ? K.lh : 0u, have ? K.ow : 0u, have ? K.oh : 0u, rkeys, dyn);
@@ -6360,7 +6552,7 @@ static void *f4_status_thread(void *)
             bar.real_x100 = m ? (unsigned)((double)dmr * 100.0 / s + 0.5) : c100;
             bar.total_x100 = m ? (unsigned)((double)(dmr + dmg) * 100.0 / s + 0.5) : c100 * (1u + gn);
             bar.fg = gn != 0u;
-            bar.ups = fsr4 ? (hybrid ? 6 : helix_k ? 5 : helix ? 4 : full ? 3 : 2) : __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? 1 : 0;
+            bar.ups = fsr4 ? (hybrid ? 7 : helix_k ? 6 : fast ? 5 : helix ? 4 : full ? 3 : 2) : __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? 1 : 0;
             bar.ul = menu_ups_state();
             bar.rin_w = have ? K.lw : 0u, bar.rin_h = have ? K.lh : 0u;
             bar.rout_w = have ? K.ow : 0u, bar.rout_h = have ? K.oh : 0u;

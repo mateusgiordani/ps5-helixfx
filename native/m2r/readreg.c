@@ -19,7 +19,7 @@
 #include "reg_shared.h"
 
 #define TITLE_ID "PPSA38500"
-#define VA_DATA 0xe7c6000u
+#define VA_DATA HX_REG_VA
 
 typedef struct app_info {
     uint32_t app_id;
@@ -82,7 +82,7 @@ int main(void) {
            (unsigned long long)s.mod_region, (unsigned long long)s.mod_region_bytes, (long long)s.mod_alloc_rc,
            (long long)s.mod_map_rc, (unsigned long long)s.pool_base, (unsigned long long)s.pool_bytes,
            (unsigned long long)s.pool_phys, (long long)s.pool_alloc_rc, (long long)s.pool_map_rc);
-    const uint64_t n = s.h2_n <= 64 ? s.h2_n : 64;
+    const uint64_t n = s.h2_n <= REG_H2_MAX ? s.h2_n : REG_H2_MAX;
     for (uint64_t i = 0; i < n; i++) {
         const struct h2_ent *e = &s.h2[i];
         printf("[%2llu] size %#llx (%llu MiB) start %#llx end %#llx type %d rc %#x phys %#llx | avail rc %#llx "

@@ -10,9 +10,24 @@
  *  tester_dll_ok (ONE_TESTER builds, which carry no Lossless.dll): the player's own Lossless.dll must be in
  *    /data/ps5-lsfg and be the version this was built and tested with. */
 #include "fingerprint.h"
+#include "reg_layout.h" /* HX_REG_LAYOUT_TAG, HX_REG_VA_LEGACY (m2r) */
 #if ONE_DIAG
 #include "fingerprint_bytes.h" /* raw game bytes, git-ignored (eboot_fingerprint.py); diagnostic build only */
 #endif
+
+/* Payload/module layout (reg_shared.h HX_REG_LAYOUT_TAG): the embedded module (vk.bin, whatever the last module build
+ * left) must carry the tag this payload was built with, or it would read reg_shared at another address/size. */
+extern const unsigned char _binary_vk_bin_start[];
+extern const unsigned char _binary_vk_bin_end[];
+static int module_layout_ok(void) {
+    static const char tag[] = HX_REG_LAYOUT_TAG;
+    const unsigned char *m = _binary_vk_bin_start;
+    const size_t n = (size_t)(_binary_vk_bin_end - _binary_vk_bin_start), k = sizeof(tag); /* with its NUL */
+    for (size_t i = 0; n >= k && i <= n - k; i++)
+        if (m[i] == (unsigned char)tag[0] && memcmp(m + i, tag, k) == 0)
+            return 1;
+    return 0;
+}
 
 int one_verify_game(int pid, uintptr_t base);
 int one_verify_game(int pid, uintptr_t base) {
@@ -56,7 +71,28 @@ int one_verify_game(int pid, uintptr_t base) {
     /* v0.6: our code no longer needs the whole 8 KiB cave empty - it goes around other mods already in the game's text
      * padding (cave.inc). A module already resident is told by our shared struct's marker. */
     uint64_t magic = 0;
-    const int resident = rd((pid_t)pid, base + VA_REG_DATA, &magic, sizeof(magic)) == 0 && magic == REG_MAGIC;
+    if (rd((pid_t)pid, base + VA_REG_DATA, &magic, sizeof(magic)) != 0) {
+        out("game check: unreadable current registration at eboot+0x%x - refusing\n", (unsigned)VA_REG_DATA);
+        return 0;
+    }
+    const int resident = magic == REG_MAGIC;
+    uint64_t legacy = 0;
+    if (!resident && rd((pid_t)pid, base + HX_REG_VA_LEGACY, &legacy, sizeof(legacy)) != 0) {
+        out("game check: unreadable legacy registration at eboot+0x%x - refusing\n", HX_REG_VA_LEGACY);
+        return 0;
+    }
+    const int legacy_resident = legacy == REG_MAGIC;
+    if (!module_layout_ok()) {
+        out("game check: PAYLOAD/MODULE LAYOUT MISMATCH - the embedded module lacks \"%s\". Rebuild the module and\n"
+            "  this payload together (stale vk.bin). Nothing done.\n", HX_REG_LAYOUT_TAG);
+        return 0;
+    }
+    if (legacy_resident) {
+        out("game check: PAYLOAD/MODULE LAYOUT MISMATCH - an older frame generation hook (registration at\n"
+            "  eboot+0x%x) is resident in this game process. Restart the game, then send this payload. Nothing done.\n",
+            HX_REG_VA_LEGACY);
+        return 0;
+    }
     const int cave_ok = !resident && one_cave_compute((pid_t)pid, base);
     const int fp_ok = h == FP_HASH && mismatch == 0;
     out("game check: code fingerprint %016lx (expected %016lx), %d region(s) differ, code area %s\n",

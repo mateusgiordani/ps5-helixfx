@@ -10,7 +10,7 @@
  *   2. fw_alloc2_at_arm with the 13.00 row == the original m2inj expression for every value the original handled.
  *   3. 13.00 scenarios: old and new reghook leave the same shared struct and make the same calls, byte for byte.
  *   4. 11.60 scenarios: the 13.00 library address is never called; hook2 is installed only from a resolved slot.
- *   5. hook2's log stays inside reg_shared's page (the old one overruns into alloc_shared after 53 entries).
+ *   6. hook2's log stays inside reg_shared even after 70 calls.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -22,7 +22,7 @@
 #include "../fw_profiles.h"
 
 /* both reghook builds read their struct from here (the test's sp()) */
-unsigned char g_page[3 * REG_SHARED_PAGE] __attribute__((aligned(4096)));
+unsigned char g_page[3 * 4096u] __attribute__((aligned(4096)));
 struct reg_shared *g_shared = (struct reg_shared *)(void *)g_page;
 
 uint64_t old_reg_entry(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -111,7 +111,7 @@ static uint64_t g_attr[8];
 /* arm the shared struct the way m2inj does */
 static void arm(uint64_t fn_alloc2, uint64_t got_val, uint32_t mod_mem_type) {
     memset(g_page, 0, sizeof(g_page));
-    memset(g_page + REG_SHARED_PAGE, 0xa5, sizeof(g_page) - REG_SHARED_PAGE); /* alloc_shared stand-in: canary */
+    memset(g_page + REG_H2_END, 0xa5, sizeof(g_page) - REG_H2_END); /* stage stand-in: canary */
     g_loglen = 0;
     g_log[0] = 0;
     g_next_phys = 0x100000000;
@@ -151,7 +151,7 @@ static void run_game(entry_t entry, hook2_t hook2, int n_allocs) {
 }
 
 struct snap {
-    unsigned char page[sizeof(g_page)];
+    unsigned char page[REG_H2_END];
     char log[sizeof(g_log)];
     uint64_t got2;
 };
@@ -172,12 +172,12 @@ static void take(struct snap *x) {
      * them, so they would always differ. Checks 4-6 cover them where they matter. */
     memset(g_shared->raw_rec, 0, sizeof(g_shared->raw_rec));
     memset(g_shared->game_bufs, 0, sizeof(g_shared->game_bufs));
-    memcpy(x->page, g_page, sizeof(g_page));
+    memcpy(x->page, g_page, sizeof(x->page));
     memcpy(x->log, g_log, sizeof(g_log));
     x->got2 = g_got2;
 }
 
-/* 13.00: old and new must do the same thing. n_allocs <= 52 so neither log runs past the page. */
+/* 13.00: old and new must do the same thing. Compare the common record and call trace. Check 6 tests the tail separately. */
 static void same_as_old(const char *name, uint64_t fn_alloc2, uint64_t got_val, int n_allocs) {
     static struct snap a, b;
     arm(fn_alloc2, got_val, 12);
@@ -328,20 +328,22 @@ int main(void) {
         CHECK(strstr(g_log, "count2") != 0, "the original is expected to drop ours on the second registration");
     }
 
-    printf("6. hook2's log stays in its page\n");
+    printf("6. hook2's log stays in the record\n");
     {
-        static unsigned char canary[sizeof(g_page) - REG_SHARED_PAGE];
+        static unsigned char canary[sizeof(g_page) - REG_H2_END];
         memset(canary, 0xa5, sizeof(canary));
         arm(lib13, lib13, 12);
         run_game(old_reg_entry, old_hook2, 70);
-        const int old_over = memcmp(g_page + REG_SHARED_PAGE, canary, sizeof(canary)) != 0;
+        const int old_over = memcmp(g_page + REG_H2_END, canary, sizeof(canary)) != 0;
         arm(lib13, lib13, 12);
         run_game(new_reg_entry, new_hook2, 70);
-        const int new_over = memcmp(g_page + REG_SHARED_PAGE, canary, sizeof(canary)) != 0;
-        printf("  70 allocations: original %s alloc_shared, new %s (h2_n %lu, h2_seq %lu)\n",
+        const int new_over = memcmp(g_page + REG_H2_END, canary, sizeof(canary)) != 0;
+        printf("  70 allocations: original %s adjacent bytes, new %s (h2_n %lu, h2_seq %lu)\n",
                old_over ? "OVERWRITES" : "keeps", new_over ? "OVERWRITES it" : "keeps it",
                (unsigned long)g_shared->h2_n, (unsigned long)g_shared->h2_seq);
-        CHECK(!new_over, "the new hook2 must not write past reg_shared's page");
+        CHECK(g_shared->h2_n == REG_H2_MAX, "diagnostic log must fill exactly");
+        CHECK(old_over, "original hook should trip the new boundary canary");
+        CHECK(!new_over, "the new hook2 must not write past reg_shared");
         CHECK(g_shared->h2_seq == 70, "every call must still be counted");
     }
 

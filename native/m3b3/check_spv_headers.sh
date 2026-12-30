@@ -22,6 +22,7 @@ check() { # <LABEL> <header> <generator> <source>...
 }
 
 check MVFG mvfg_spv.h gen_mvfg_spv_h.sh mvfg.comp
+check MVFG mvfg_spv_f4i.h "gen_mvfg_spv_h.sh with MVFG_RW=1920 MVFG_RH=1080 MVFG_OUT=mvfg_spv_f4i.h" mvfg.comp
 check MVVIEW mvview_spv.h gen_mvview_spv_h.sh mvview.comp mvcalib.comp
 FSR3_SRCS=(
     fsr3/of_luma.comp fsr3/of_downsample.comp fsr3/of_scd.comp fsr3/of_scd_finalize.comp

@@ -30,7 +30,7 @@
 
 /* what ps5fg.c and cave.inc give codemem.inc */
 #define ONE_CONTROL 0
-#define VA_REG_DATA 0xe7c6000u
+#define VA_REG_DATA HX_REG_VA
 #define VA_ALLOC_DATA 0xe7c5800u
 #define VA_EBOOT_END 0xe7c8000u
 static uintptr_t g_codemem_block;

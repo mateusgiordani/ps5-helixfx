@@ -21,13 +21,13 @@ def prepare(tree,src,driver):
             fd = open(path,O_RDONLY);
         }'''),
          ('hx_bundle_check_header(hdr, &expected, err, sizeof(err)) &&','hdr.flags == (hx_wave32[i] ? 6u : 3u) && hx_bundle_check_header(hdr, &expected, err, sizeof(err)) &&'),
-         ('hx_bundle_path(path, sizeof(path), HX_BYOF_DIR, lw, lh, ow, oh);','''const bool use32=hx_wave32[g_f4.var-F4_FSR4_NVAR];
+         ('hx_bundle_path(path, sizeof(path), HX_BYOF_DIR, lw, lh, ow, oh);','''const bool use32=hx_wave32[f4_e_pair(g_f4.var)];
     if (use32) hx_bundle_path(path, sizeof(path), HX_BYOF_DIR, lw, lh, ow, oh);
     else snprintf(path,sizeof(path),"%s/model-e-%ux%u-%ux%u.hxbin",HX_BYOF_DIR,lw,lh,ow,oh);'''),
          ('if (!hx_bundle_check_header(hdr,','if (hdr.flags != (use32 ? 6u : 3u)) return refuse("wave profile changed");\n    if (!hx_bundle_check_header(hdr,'),
-         ('w[2] == 0x4832u','((w[2] == 0x4832u) == hx_wave32[g_f4.var-F4_FSR4_NVAR])'))
-    edit(m/'fsr4_f4.inc',('if (V.family == 2) {\n        static uint32_t noted = 0;', '''#if G6_HELIXSR_K_BYOF
-    if (V.family >= 3 && hxk_live.wave32) {
+         ('w[2] == 0x4832u','((w[2] == 0x4832u) == hx_wave32[f4_e_pair(g_f4.var)])'))
+    edit(m/'fsr4_f4.inc',('if (f4_fam_e(V.family)) {\n        static uint32_t noted = 0;', '''#if G6_HELIXSR_K_BYOF
+    if (f4_fam_k(V.family) && hxk_live.wave32) {
         static uint32_t k_noted = 0, k_last_build = ~0u;
         if (k_last_build != g_f4.build_id) { k_last_build = g_f4.build_id; k_noted = 0; }
         if (ndisp <= 0 || !hx_w32_guard(body, n, (uint32_t)ndisp)) {
@@ -42,7 +42,7 @@ def prepare(tree,src,driver):
         }
     }
 #endif
-    if (V.family == 2 && hx_wave32[g_f4.var-F4_FSR4_NVAR]) {
+    if (f4_fam_e(V.family) && hx_wave32[f4_e_pair(g_f4.var)]) {
         static uint32_t noted = 0, last_build = ~0u;
         if (last_build != g_f4.build_id) { last_build=g_f4.build_id; noted=0; }'''))
 

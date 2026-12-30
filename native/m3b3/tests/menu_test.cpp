@@ -804,7 +804,7 @@ static void test_vice(void)
     const float title = MD_L + md_text_w(MF_TITLE, "HELIXFX", 3.f);
     CHECK(title < 520.f, "the title ends at x %.1f, the first star is at x 520", title);
     const char *subs[8 + MD_GG_NPAGES] = {"TRAINER", "LOOK & WORLD", "UPSCALING", "YOUR XML PATCHES", "GAME PATCHES",
-                                          "TUNING", "HELIXSR  ·  FSR4  ·  FG", ("PS5-MVFG  ·  " MD_VERSION)};
+                                          "TUNING", "HELIXSR · FSR4 · FG  " MD_VERSION, ("PS5-MVFG  ·  " MD_VERSION)};
     for (int k = 0; k < MD_GG_NPAGES; k++)
         subs[8 + k] = MD_GG_TITLES[k];
     for (const char *s : subs)
@@ -1310,11 +1310,12 @@ static void test_f6f_mult(void)
  * now (ON X2 / X3 / X4, or ON with no generated frames now); a press turns it OFF, or ON at the layout it had */
 static void test_f6g_frame_gen(void)
 {
-    static const char *const WANT[9] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED",
-                                       "NOT ENOUGH MEMORY", "NEEDS LSFG"};
+    static const char *const WANT[MD_F4FG_MULT_MAX + 1] = {
+        "ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED", "NOT ENOUGH MEMORY", "NEEDS LSFG",
+        "NO EARLY SNAPSHOT"};
     // The selected pill includes 106 px for the knob and padding.
     const float wm = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Frame gen", 0.f);
-    for (int k = 0; k < 9; k++)
+    for (int k = 0; k <= MD_F4FG_MULT_MAX; k++)
         CHECK(MD_F4FG_ON_NAMES[k] && strcmp(MD_F4FG_ON_NAMES[k], WANT[k]) == 0 &&
                   md_text_w(MF_PILL, MD_F4FG_ON_NAMES[k], 2.f) < wm,
               "Frame gen's live name %d: \"%s\"", k, MD_F4FG_ON_NAMES[k]);
@@ -1345,22 +1346,30 @@ static void test_f6g_frame_gen(void)
 #else
     CHECK(rows_seen == 0, "no Frame gen row outside FSR4 builds (%d)", rows_seen);
 #endif
-    /* fgsize (FW 10.01 report, 12-17): MOTION / FSR3 refuse a render above 1080P (menu.inc menu_f4fg_mult 5) - every ON
-     * value reads SET RENDER 1080P and its help says what to change: [0] the Render row, [1] the Upscaler first (Render
-     * greyed), [2] the Launch resolution (no Render row). OFF (picked for the next launch) keeps its own help.
-     * v1.4.3b: 8, NEEDS LSFG (a 1440p render, LSFG there to pick) - one help whatever the Render row is */
-    for (const char *h : MD_F4FG_SIZE_HELP)
-        check_help(h, "Frame gen, the render too large");
+    /* Both live generators allow 1440p. Reused views require a fitting early snapshot. */
+    for (const auto &row : MD_F4FG_SIZE_HELP)
+        for (const char *h : row)
+            check_help(h, "Frame gen, MOTION refused the render");
+    for (const char *h : MD_F4FG_FSR3_SIZE_HELP)
+        check_help(h, "Frame gen, FSR3 refused the render");
+    for (const char *h : MD_F4FG_NOSNAP_HELP)
+        check_help(h, "Frame gen, no early snapshot");
     for (const auto &on : MD_F4FG_HELP)
         for (const char *h : on)
             check_help(h, "Frame gen");
     int size_seen = 0;
-    for (int mult : {5, 8})
+    for (int mult : {5, 8, 9})
+    for (int gen : {GEN_MOTION, GEN_XRS, GEN_FSR3})
+    for (int snap = 0; snap < 3; snap++)
+    for (int lsfg = 0; lsfg < 2; lsfg++)
     for (int rs = 0; rs < 3; rs++)
         for (int v = 0; v < 4; v++)
         {
             md_state s = f5d_state(true, false, false, v, MODE_60_120);
             s.f4fg_mult = mult;
+            s.f4fg_gen = gen;
+            s.f4fg_snap_only = snap;
+            s.f4fg_lsfg = lsfg != 0;
             s.render_top = rs == 2 ? -1 : 0;
             s.render_off = rs == 1;
             md_build_pages(s);
@@ -1369,13 +1378,41 @@ static void test_f6g_frame_gen(void)
                 continue;
             size_seen++;
             const char *want = v == 0 ? "OFF" : WANT[mult];
-            CHECK(f->vals[v] && strcmp(f->vals[v], want) == 0, "render above 1080P, Render state %d, value %d: \"%s\"", rs,
+            CHECK(f->vals[v] && strcmp(f->vals[v], want) == 0, "refused, Render state %d, value %d: \"%s\"", rs,
                   v, f->vals[v] ? f->vals[v] : "(null)");
-            CHECK(f->help == (v == 0 ? MD_F4FG_HELP[0][1] : MD_F4FG_SIZE_HELP[mult == 8 ? 3 : rs]),
-                  "render above 1080P, Render state %d, value %d: the help", rs, v);
+            const char *h = f->help;
+            if (v == 0)
+            {
+                CHECK(h == MD_F4FG_HELP[0][1], "refused, value OFF: its own help");
+                continue;
+            }
+            check_help(h, "Frame gen, refused");
+            const bool says_lsfg = strstr(h, "LSFG") != nullptr, says_fsr3 = strstr(h, "use live FSR3") != nullptr;
+            CHECK(!says_lsfg || lsfg, "mult %d gen %d snap %d: LSFG named while not offered: \"%s\"", mult, gen, snap, h);
+            CHECK(!says_fsr3 || (G6_FSR3 && snap == 0 && gen != GEN_FSR3),
+                  "mult %d gen %d snap %d: live FSR3 named where it cannot run: \"%s\"", mult, gen, snap, h);
+            if (mult == 9)
+            {
+                CHECK(strstr(h, "without an early snapshot") && strstr(h, snap == 2 ? "TAA mode" : "PSSR"),
+                      "no early snapshot, snap %d: \"%s\"", snap, h);
+                CHECK(h == MD_F4FG_NOSNAP_HELP[(snap == 2 ? 2 : 0) + lsfg], "no early snapshot, snap %d lsfg %d", snap,
+                      lsfg);
+            }
+            else if (gen == GEN_FSR3)
+            {
+                CHECK(h == MD_F4FG_FSR3_SIZE_HELP[2 * snap + lsfg], "FSR3 refused, snap %d lsfg %d: \"%s\"", snap, lsfg, h);
+                CHECK(strstr(h, "FSR3") && strstr(h, snap == 0 ? "1440P" : snap == 1 ? "PSSR" : "TAA mode"),
+                      "FSR3 refused, snap %d: \"%s\"", snap, h);
+            }
+            else
+            {
+                CHECK(h == MD_F4FG_SIZE_HELP[snap][lsfg] && strstr(h, snap ? "1080P" : "1440P"),
+                      "MOTION refused, snap %d lsfg %d: %s", snap, lsfg, h);
+                CHECK(strstr(h, "MOTION") != nullptr, "MOTION refused: \"%s\"", h);
+            }
         }
 #if G6_FSR4_F4
-    CHECK(size_seen == 24, "the Frame gen row at NEEDS 1080P (%d)", size_seen);
+    CHECK(size_seen == 3 * 3 * 3 * 2 * 3 * 4, "the Frame gen row refused (%d)", size_seen);
 #else
     CHECK(size_seen == 0, "no Frame gen row outside FSR4 builds (%d)", size_seen);
 #endif
@@ -3256,6 +3293,8 @@ static void test_hybrid_finish(md_state s)
     for (int ups = UPS_OFF; ups <= UPS_HELIXSR_K_HYBRID; ups++)
         for (int pro = 0; pro < 2; pro++)
         {
+            if (md_ups_family(ups) == 5) /* E FAST has its own row there (test_fast_finish) */
+                continue;
             s.v[IT_UPSCALER] = ups;
             s.pro = s.pro_taa = pro != 0;
             s.hxk_hybrid = false;
@@ -3266,7 +3305,13 @@ static void test_hybrid_finish(md_state s)
             int was[MD_MAX_ITEMS];
             const int n = g_md_rcount[4];
             memcpy(was, g_md_rowid[4], sizeof(was));
+#if G6_HX_DF && !G6_HELIXSR_BYOF_ONLY
+            /* HELIXSR E: the Dark-spot fix row takes the developer FG capture's place */
+            CHECK(n == MD_MAX_ITEMS && (md_row_of(4, IT_F4K_FG) >= 0) == (!pro && ups != UPS_HELIXSR), "the page as before");
+            CHECK((md_row_of(4, IT_HX_DF) >= 0) == (ups == UPS_HELIXSR), "Dark-spot fix with HELIXSR E only");
+#else
             CHECK(n == MD_MAX_ITEMS && (md_row_of(4, IT_F4K_FG) >= 0) == !pro, "the page as before");
+#endif
             s.hxk_hybrid = true;
             md_build_pages(s);
             const int at = md_row_of(4, IT_UPSCALER);
@@ -3284,6 +3329,8 @@ static void test_hybrid_finish(md_state s)
             for (int refused = 0; refused <= pack; refused++)
                 for (int v = 0; v < 5; v++)
                 {
+                    if (md_ups_family(ups) == 5)
+                        continue;
                     s.v[IT_UPSCALER] = ups;
                     s.ls1_pack = pack, s.ls1_refused = refused, s.v[IT_HXK_FINISH] = v;
                     md_build_pages(s);
@@ -3328,10 +3375,170 @@ static void test_hybrid_finish(md_state s)
     CHECK(md_fin_next(4, 1, 4) == 1 && md_fin_next(4, -1, 4) == 3, "from LS1 with no pack");
 }
 #endif
+#if G6_HX_FAST
+/* HELIXSR E FAST: its place on the Upscaler row, its page (ten rows, in order), its "1440P to 4K" row - what it offers
+ * with and without ls1.pack, greyed NOT AT 1440P at Output 1440P with the pick kept - and K HYBRID's row and E's page
+ * untouched by it */
+static void test_fast_finish(md_state s)
+{
+    static const char *const names[] = {"CATMULL-ROM", "LANCZOS2-AR", "JINC2-AR", "EASU", "LS1"};
+    CHECK(MD_IT[IT_HXE_FINISH].nvals == 5 && !strcmp(MD_IT[IT_HXE_FINISH].label, "1440P to 4K"), "five finishes");
+    for (int i = 0; i < 5; i++)
+        CHECK(!strcmp(MD_IT[IT_HXE_FINISH].vals[i], names[i]), "finish %d", i);
+    CHECK(!strcmp(MD_UPS_NAMES[UPS_HELIXSR_FAST], "HELIXSR E FAST"), "its name");
+    CHECK(!strcmp(MD_UPS_NAMES[UPS_HELIXSR], "HELIXSR E") && !strcmp(MD_UPS_NAMES[UPS_HELIXSR_K], "HELIXSR K"), "between");
+    const int fam[] = {-1, -1, 0, 1, 2, 5, 3, 4, -1};
+    for (int u = 0; u < UPS_COUNT; u++)
+    {
+        CHECK(md_ups_family(u) == fam[u], "family of %d", u);
+        CHECK(md_ups_model_e(u) == (fam[u] == 2 || fam[u] == 5), "Model E %d", u);
+    }
+    check_help(MD_UPS_HELP[UPS_HELIXSR_FAST], "E FAST");
+    s.k_inputs = -1;
+    s.f4fg_now = false;
+    for (int pro = 0; pro < 2; pro++)
+        for (int hyb = 0; hyb < 2; hyb++)
+            for (int out = OUT_1440; out <= OUT_4K; out++)
+            {
+                s.pro = s.pro_taa = pro != 0, s.hxk_hybrid = hyb != 0, s.render_top = 0;
+                s.v[IT_OUTPUT] = out, s.v[IT_UPSCALER] = UPS_HELIXSR_FAST;
+                md_build_pages(s);
+                int want[MD_MAX_ITEMS + 2], n = 0;
+                if (pro)
+                    want[n++] = IT_TAAMODE;
+                for (int id : {(int)IT_UPSCALER, (int)IT_HXE_FINISH, (int)IT_OUTPUT, (int)IT_RENDER, (int)IT_LODBIAS, (int)IT_ULKEEP,
+                               (int)IT_GFXTAB, (int)IT_GAMEGFX, (int)IT_F4TAA,
+#if G6_HX_DF
+                               (int)IT_HX_DF
+#else
+                               (int)IT_F4K_CMP
+#endif
+                     })
+                    want[n++] = id;
+                n = n < MD_MAX_ITEMS ? n : MD_MAX_ITEMS;
+                CHECK(n == 10 && g_md_rcount[4] == n, "ten rows: %d", g_md_rcount[4]);
+                for (int i = 0; i < n; i++)
+                    CHECK(g_md_rowid[4][i] == want[i], "pro %d row %d", pro, i);
+                CHECK(!g_md_rows[4][md_row_of(4, IT_F4TAA)].greyed, "Game TAA open");
+                for (int ups = UPS_OFF; ups < UPS_COUNT; ups++)
+                    if (ups != UPS_HELIXSR_FAST)
+                    {
+                        s.v[IT_UPSCALER] = ups;
+                        md_build_pages(s);
+                        CHECK(md_row_of(4, IT_HXE_FINISH) < 0, "upscaler %d: not its row", ups);
+                    }
+            }
+    s.v[IT_UPSCALER] = UPS_HELIXSR_FAST;
+    s.pro = s.pro_taa = false;
+    const float room = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "1440P to 4K", 0.f);
+    const char *seen[8];
+    int nseen = 0;
+    for (int out = OUT_1440; out <= OUT_4K; out++)
+        for (int pack = 0; pack < 2; pack++)
+            for (int refused = 0; refused <= pack; refused++)
+                for (int v = 0; v < 5; v++)
+                {
+                    s.v[IT_OUTPUT] = out, s.ls1_pack = pack, s.v[IT_HXE_FINISH] = v;
+                    s.ls1_refused = !refused, s.fast_ls1_refused = refused; /* K HYBRID's refusal is not E FAST's */
+                    s.v[IT_HXK_FINISH] = 1;
+                    md_build_pages(s);
+                    const int r = md_row_of(4, IT_HXE_FINISH);
+                    const md_item &it = g_md_rows[4][r];
+                    CHECK(it.nvals == 4 + pack && it.greyed == (out == OUT_1440), "values offered, open at 4K only");
+                    CHECK(!strcmp(it.vals[v], out == OUT_1440 ? "NOT AT 1440P" : v == 4 && !pack ? "CATMULL-ROM" : names[v]),
+                          "finish %d shown", v);
+                    CHECK((it.help == MD_FAST_FIN_OFF_HELP) == (out == OUT_1440), "the gate's help");
+                    CHECK((it.help == MD_FAST_FIN_REFUSED_HELP) == (out == OUT_4K && refused && v == 4), "refused");
+                    CHECK(s.v[IT_HXE_FINISH] == v && s.v[IT_HXK_FINISH] == 1, "both picks kept");
+                    CHECK(!strcmp(MD_IT[IT_HXE_FINISH].vals[v], names[v]), "the table is not changed");
+                    for (int i = 0; i < 5; i++)
+                        CHECK(md_text_w(MF_PILL, it.vals[i], 2.f) < room, "pill %s", it.vals[i]);
+                    check_help(it.help, "1440P to 4K");
+                    bool known = false;
+                    for (int i = 0; i < nseen; i++)
+                        known |= seen[i] == it.help;
+                    if (!known && nseen < 8)
+                        seen[nseen++] = it.help;
+                    md_view view = {};
+                    view.page = 4, view.sel = r;
+                    for (int i = 0; i < g_md_rcount[4]; i++)
+                        view.vals[i] = s.v[g_md_rowid[4][i]];
+                    memset(g_cv, 0, sizeof(g_cv));
+                    md_render(g_cv, view);
+                }
+    CHECK(nseen == 8, "a help of its own for each finish, no pack, refused and 1440P: %d", nseen);
+    printf("E FAST: ten-row page (base, Pro TAA), 1440P to 4K row in every state\n");
+}
+#endif
+#if G6_HX_DF && !G6_HELIXSR_BYOF_ONLY
+/* the Dark-spot fix row (fsr4/hx_df.inc): HELIXSR E and E FAST only, right after Game TAA, OFF / LOW / MED / HIGH, its label within
+ * 20 characters, its help two lines within 848 px; every page within MD_MAX_ITEMS rows with it; the Hybrid finish row
+ * kept whenever K HYBRID's pack is there; the pick kept across upscalers; md_render of the page at every value */
+static void test_dark_spot_fix(void)
+{
+    static const char *const names[] = {"OFF", "LOW", "MED", "HIGH"};
+    CHECK(MD_IT[IT_HX_DF].nvals == 4, "four levels");
+    for (int i = 0; i < 4; i++)
+        CHECK(!strcmp(MD_IT[IT_HX_DF].vals[i], names[i]), "level %d", i);
+    CHECK(strlen(MD_IT[IT_HX_DF].label) <= 20, "label within 20 characters");
+    check_help(MD_IT[IT_HX_DF].help, "Dark-spot fix");
+    int shown = 0;
+    for (int ups = UPS_OFF; ups < UPS_COUNT; ups++)
+        for (int pro = 0; pro < 2; pro++)
+            for (int top = -1; top <= 0; top++)
+                for (int hyb = 0; hyb < 2; hyb++)
+                    for (int v = 0; v < 4; v++)
+                    {
+                        md_state s = f5d_state(true, false, false, 1, MODE_60_120);
+                        s.render_top = top;
+                        s.pro = s.pro_taa = pro != 0;
+                        s.v[IT_UPSCALER] = ups;
+#if G6_HELIXSR_K_BYOF
+                        s.hxk_hybrid = hyb != 0;
+#endif
+                        s.v[IT_HX_DF] = v;
+                        md_build_pages(s);
+                        for (int p = 0; p < MD_PAGES; p++)
+                            CHECK(g_md_rcount[p] <= MD_MAX_ITEMS, "page %d: %d rows", p, g_md_rcount[p]);
+                        const int r = md_row_of(4, IT_HX_DF);
+                        CHECK(s.v[IT_HX_DF] == v, "the pick is kept");
+#if G6_HELIXSR_K_BYOF
+                        const bool fast = md_ups_family(ups) == 5;
+                        CHECK((md_row_of(4, IT_HXK_FINISH) >= 0) == (hyb != 0 && !fast), "Hybrid finish kept (ups %d)", ups);
+#else
+                        const bool fast = false;
+#endif
+                        if (!md_ups_model_e(ups))
+                        {
+                            CHECK(r < 0, "upscaler %d: no Dark-spot fix row", ups);
+                            continue;
+                        }
+                        const int taa = md_row_of(4, IT_F4TAA);
+                        /* a base PS5 always has it; a Pro in TAA mode with the finish row and the render rows is full */
+                        if (!pro || top < 0 || (!hyb && !fast))
+                            CHECK(r >= 0, "HELIXSR E / E FAST (pro %d top %d hybrid %d): the row", pro, top, hyb);
+                        if (r < 0)
+                            continue;
+                        shown++;
+                        CHECK(taa >= 0 && r == taa + 1, "right after Game TAA");
+                        const md_item &it = g_md_rows[4][r];
+                        CHECK(!it.greyed && it.nvals == 4 && !strcmp(it.vals[v], names[v]), "open, %s", names[v]);
+                        check_help(it.help, "Dark-spot fix row");
+                        md_view view = {};
+                        view.page = 4, view.sel = r;
+                        for (int i = 0; i < g_md_rcount[4]; i++)
+                            view.vals[i] = s.v[g_md_rowid[4][i]];
+                        memset(g_cv, 0, sizeof(g_cv));
+                        md_render(g_cv, view);
+                    }
+    CHECK(shown >= 4 * 6, "the row shown: %d", shown);
+    printf("Dark-spot fix: row after Game TAA with HELIXSR E and E FAST, %d page states rendered\n", shown);
+}
+#endif
 int main(int argc, char **argv)
 {
 #if G6_HELIXSR_K_BYOF
-    static_assert(MD_UPS_PICK == 7 && UPS_HELIXSR_K_HYBRID == UPS_HELIXSR_K + 1);
+    static_assert(MD_UPS_PICK == 7 + G6_HX_FAST && UPS_HELIXSR_K_HYBRID == UPS_HELIXSR_K + 1);
     md_state hybrid = f5d_state(true, false, false, 1, MODE_LOCK60_FG);
     hybrid.render_top = 0;
     hybrid.v[IT_UPSCALER] = UPS_HELIXSR_K_HYBRID;
@@ -3340,10 +3547,14 @@ int main(int argc, char **argv)
     hybrid.v[IT_OUTPUT] = OUT_4K;
     const int rows[] = {IT_UPSCALER, IT_RENDER, IT_F4TAA};
     md_page_set(4, rows, 3, hybrid);
-    CHECK(!strcmp(g_md_rows[4][0].vals[6], "HELIXSR K HYBRID"), "independent hybrid choice");
+    CHECK(!strcmp(g_md_rows[4][0].vals[UPS_HELIXSR_K_HYBRID], "HELIXSR K HYBRID"), "independent hybrid choice");
     CHECK(g_md_rows[4][1].greyed && !g_md_rows[4][2].greyed, "fixed input and live TAA control");
     check_help(MD_UPS_HELP[UPS_HELIXSR_K_HYBRID], "K Hybrid");
     test_hybrid_finish(hybrid);
+#if G6_HX_FAST
+    static_assert(MD_UPS_PICK == 8 && UPS_HELIXSR_FAST == UPS_HELIXSR + 1 && UPS_HELIXSR_K == UPS_HELIXSR_FAST + 1);
+    test_fast_finish(hybrid);
+#endif
     for (int ups = UPS_HELIXSR_K; ups <= UPS_HELIXSR_K_HYBRID; ++ups)
     for (int mask = 0; mask <= 3; ++mask)
     for (int top = 0; top <= 1; ++top)
@@ -3363,6 +3574,9 @@ int main(int argc, char **argv)
     if (argc == 3 && strcmp(argv[1], "--dump") == 0)
         return dump_main(argv[2]);
     test_native_names();
+#if G6_HX_DF && !G6_HELIXSR_BYOF_ONLY
+    test_dark_spot_fix();
+#endif
 #if G6_FSR4_F4 && G6_HELIXSR_BYOF_ONLY
     for (int fg = 0; fg < 2; ++fg)
     {

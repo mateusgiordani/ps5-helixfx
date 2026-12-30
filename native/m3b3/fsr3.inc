@@ -22,6 +22,27 @@
  * setup.sh takes as fsr3_spv.h when G6_FSR4_FG=1). It is MOTION's pyramid level 1 (fsr3_init checks it) */
 #define FSR3_MW FSR3_SPV_MW
 #define FSR3_MH FSR3_SPV_MH
+#define FSR3_LIVE_RW 2560u
+#define FSR3_LIVE_RH 1440u
+static_assert(FSR3_LIVE_RW <= 3u * FSR3_MW && FSR3_LIVE_RH <= 3u * FSR3_MH,
+              "fi_mv_prep covers at most three source texels per axis");
+
+/* is MOTION's early snapshot of frame seq+1 there for this block, at this render size? Host side only: es_build(seq+1)
+ * ran (es_record set the slot's frame and size) after chain seq-1, so the slot is known when chain seq is recorded.
+ * Whether its block then went into the game's stream is not: g_es_last_hit becomes seq+1 only when the game reaches
+ * PSSR (or the TAA apply) in frame seq+1 - after this chain is recorded. That part stays predictive (es_early at the
+ * call site, as MOTION does) and is checked on the GPU: pass 17 / 24 (fi_mv_prep.comp FROM_SNAP) compare MOTION's
+ * slot tag, which only the inserted block writes, and mark the frame STALE when it is not seq+1 (fi_resolve passes the
+ * real frame through). A slot of another size (a stale 1080p one after 1080p -> 1440p) never matches. */
+static bool fsr3_snapshot_matches(uint32_t rw, uint32_t rh, uint32_t slot, uint64_t seq)
+{
+    return rw <= FG_RW && rh <= FG_RH && g_fg_slot_seq[slot] == seq + 1ull &&
+           g_fg_src_w[slot] == rw && g_fg_src_h[slot] == rh &&
+           g_fg_slot_w[slot] == rw && g_fg_slot_h[slot] == rh;
+}
+static uint32_t g_fsr3_snap_miss_run = 0;
+static bool g_fsr3_snap_miss_said = false;
+
 /* pass 17 reads MOTION's snapshot buffer with MOTION's ring as its stride (fi_mv_prep.comp FROM_SNAP) */
 static_assert(FSR3_SPV_SRW == FG_RW && FSR3_SPV_SRH == FG_RH,
               "fsr3_spv.h was built for another MOTION ring (gen_fsr3_spv_h.sh FSR3_SRW / FSR3_SRH)");
@@ -1717,15 +1738,48 @@ static bool fsr3_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32
             return false;
         }
 
-        ps5vk_ps5_set_raw_view(g_mv_views[0], words[0]);
-        ps5vk_ps5_set_raw_view(g_mv_views[1], words[1]);
         uint32_t rw = 0, rh = 0;
-        if (!fg_render_size(words, &rw, &rh)) /* mvfg.inc: outside 256x144..FG_RW x FG_RH -> real frames */
+        bool same_extent = false;
+        if (!fg_render_size_cap(words, &rw, &rh, FSR3_LIVE_RW, FSR3_LIVE_RH, &g_fsr3_size_blocked, "fsr3",
+                                &same_extent))
         {
             g_fsr3_last_seq = ~0ull;
             return false;
         }
-        fg_bad_count(1, "fsr3");
+        /* frame seq+1's motion + depth (owner's Pro, PSSR on, 2026-12-04: FSR3 ghosted around the character): with
+         * PSSR, or the Pro's TAA mode (S4), the live images are reused before this block runs, so pass 17 / 24 read
+         * MOTION's early snapshot of frame seq+1 (es_record, in the game's own stream) at the size kept with it - and
+         * without one the frame goes out real. Elsewhere (base PS5, a Pro's GAME TAA) pass 11 / 21 read the live
+         * images up to 2560x1440 (FSR3_LIVE_RW x RH). */
+        const bool need_snap = fg_snap_only() != 0;
+        const uint32_t next_slot = (uint32_t)((seq + 1ull) % 3ull);
+        const VkDescriptorSet snap_set = x4 ? g_fsr3_set_mv_prep_snap_x4[next_slot] : g_fsr3_set_mv_prep_snap[next_slot];
+        const bool from_snap = g_fsr3_snap_ok && snap_set != VK_NULL_HANDLE && es_early(seq) &&
+                               fsr3_snapshot_matches(rw, rh, next_slot, seq) && fg_early_matches(words, seq, rw, rh);
+        if (!from_snap)
+        {
+            /* S2: a run of these raises the menu's NO EARLY SNAPSHOT and logs "fsr3: PSSR without an early snapshot -
+             * real frames" once (/data/ps5-fg-noearlysnap, or the early snapshot not hooked: FSR3 is real frames then) */
+            fg_snap_note(need_snap, &g_fsr3_snap_miss_run, &g_fsr3_snap_missing, &g_fsr3_snap_miss_said, "fsr3");
+            if (need_snap || !same_extent) // reused live views, or a depth whose active region is not the motion's
+            {
+                g_fsr3_last_seq = ~0ull;
+                return false;
+            }
+            ps5vk_ps5_set_raw_view(g_mv_views[0], words[0]);
+            ps5vk_ps5_set_raw_view(g_mv_views[1], words[1]);
+            static bool said_live = false;
+            if (!said_live && (rw > FG_RW || rh > FG_RH))
+            {
+                said_live = true;
+                flog("/data/ps5-framegen-logs/ps5-worker.txt",
+                     "fsr3: render %ux%u above MOTION ring, live pass %u\n", rw, rh, x4 ? 21u : 11u);
+            }
+        }
+        else
+            fg_snap_note(false, &g_fsr3_snap_miss_run, &g_fsr3_snap_missing, &g_fsr3_snap_miss_said, "fsr3");
+        fg_bad_count(1, "fsr3", (rw >= 2u * FSR3_MW ? rw : 2u * FSR3_MW) *
+                                 (rh >= 2u * FSR3_MH ? rh : 2u * FSR3_MH));
 
         /* (review of #158) one primed block, as before: every dmPrev read in fi_resolve.comp checks the slot's frame tag
          * and falls back to B's depth when it is old, and a second primed block costs a generated frame per restart */
@@ -1802,32 +1856,16 @@ static bool fsr3_record(VkCommandBuffer cmd, uint64_t seq, uint32_t gens, uint32
         if (g_fsr3_croad)
             pc.flags |= 536870912u; /* bit 29: car_road() (TEST 5S, PR #145; fsr3-nocarroad) */
 
-        const uint32_t next_slot = (uint32_t)((seq + 1ull) % 3ull);
         const uint32_t curr_slot = (uint32_t)(seq % 3ull);
         const uint32_t mv_gx = (FSR3_MW + 7u) / 8u, mv_gy = (FSR3_MH + 7u) / 8u;
 
-        /* frame seq+1's motion + depth (owner's Pro, PSSR on, 2026-12-04: FSR3 ghosted around the character and did not
-         * feel like 120; TAA mode was fine). With PSSR the live images this block would read have long been reused by
-         * PSSR and the frames after it, so pass 17 reads MOTION's early snapshot of frame seq+1 instead - copied in the
-         * game's own stream before PSSR (mvfg.inc es_record), the same copy MOTION reads - at the size kept with it.
-         * The Pro's TAA mode has an early snapshot too (es_fallback_insert, after the upscaler's apply), so FSR3 reads it
-         * there as well. Without one for that frame (base PS5, a Pro with PSSR off and no TAA mode, /data/ps5-fg-
-         * noearlysnap) pass 11 reads the live images as before. */
-        const VkDescriptorSet snap_set = x4 ? g_fsr3_set_mv_prep_snap_x4[next_slot] : g_fsr3_set_mv_prep_snap[next_slot];
-        const bool from_snap = g_fsr3_snap_ok && snap_set != VK_NULL_HANDLE && es_early(seq) &&
-                               g_fg_slot_seq[next_slot] == seq + 1ull && g_fg_slot_w[next_slot] != 0u &&
-                               g_fg_slot_h[next_slot] != 0u;
         /* F5d: three generated frames - passes 24 / 21, which clear the third slot and level 1 as well */
         const int mv_pass = from_snap ? (x4 ? FSR3_P_MV_PREP_SNAP_X4 : FSR3_P_MV_PREP_SNAP)
                                       : (x4 ? FSR3_P_MV_PREP_X4 : FSR3_P_MV_PREP);
         const VkDescriptorSet mv_set = from_snap ? snap_set
                                                  : (x4 ? g_fsr3_set_mv_prep_x4[next_slot] : g_fsr3_set_mv_prep[next_slot]);
         if (from_snap)
-        {
-            pc.rw = g_fg_slot_w[next_slot];
-            pc.rh = g_fg_slot_h[next_slot];
             g_fsr3_snap_blocks++;
-        }
         else
             g_fsr3_live_blocks++;
         static int said_src = -1, said_n = 0;

@@ -62,7 +62,7 @@ static void f4v_write_now()
 
 enum { IT_MODE,IT_GEN,IT_F4FG,IT_FGMULT,IT_UPSCALER,IT_COUNT, MX_MAX=2, MD_VP_MAX=2, VP_SLOT_MAX=8,
        MODE_UNLOCKED,MODE_OFF,MODE_60_120,MODE_30_60,MODE_40_120,GEN_FSR3,OUT_1440=0,OUT_4K=1,
-       UPS_HELIXSR_K=4,UPS_HELIXSR_K_HYBRID=5,UPS_HELIXSR=3 };
+       UPS_HELIXSR_K=4,UPS_HELIXSR_K_HYBRID=5,UPS_HELIXSR_FAST=6,UPS_HELIXSR=3 };
 static uint32_t g_menu_values=1,g_menu_values_applied;
 static bool locked,g_menu_admitting,g_ab_pick=true,g_f4q_step_fail,g_mk_mixed,g_hz_offered;
 static int g_ival[IT_COUNT],g_mx_on[MX_MAX],g_mx_n,g_render_size=2,g_out_pick=OUT_4K,g_vp;
@@ -189,7 +189,7 @@ int main()
     g_ival[IT_UPSCALER]=UPS_HELIXSR_K_HYBRID;
     assert(menu_snapshot(false) && g_menu_snapshot.compare);
     serialize(g_menu_snapshot);
-    assert(flags["upscaler-helixsr-k-hybrid"] && !flags["upscaler-helixsr"] && flags["render-720"] && flags["output-4k"]);
+    assert(flags["upscaler-helixsr-k-hybrid"] && !flags["upscaler-helixsr"] && !flags["upscaler-helixsr-fast"] && flags["render-720"] && flags["output-4k"]);
     assert(g_ab_pick && g_menu_values>g_menu_snapshot.generation);
     g_out_pick=OUT_4K;
     int changes=g_menu_change;

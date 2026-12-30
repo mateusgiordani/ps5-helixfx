@@ -13,7 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
     sed -n '/^static bool f4_apply_reset_busy(/,/^}/p' fsr4/fsr4_f4.inc
     tr -d '\r' < loop_label_inline.inc | sed -n '/^struct agc_cb_head$/,/^static int64_t g_nop_delta/p; /^static void inline_chain_into(/,/^}/p'
     sed -n '/^static int32_t menu_pad_hook(/,/^}/p' menu.inc
-    sed -n '/^#define ES_RING /,/^static es_slot g_es_slots/p; /^static volatile uint64_t g_es_next_frame/,/^static es_slot .*g_es_pending/p; /^static volatile bool g_es_live_block/,/^static bool es_live_gpu_done/{ /^static bool es_live_gpu_done/!p; }; /^static uint64_t es_size_hook(/,/^}/p; /^static uint64_t es_write_hook(/,/^}/p' mvfg.inc
+    sed -n '/^static volatile uint64_t g_es_inserted/p; /^#define ES_RING /,/^static es_slot g_es_slots/p; /^static volatile uint64_t g_es_next_frame/,/^static es_slot .*g_es_pending/p; /^static volatile bool g_es_live_block/,/^static bool es_live_gpu_done/{ /^static bool es_live_gpu_done/!p; }; /^static uint64_t es_size_hook(/,/^}/p; /^static uint64_t es_write_hook(/,/^}/p' mvfg.inc
     sed -n '/^static bool lh_install(/,/^}/p; /^static void lh_forget(/,/^}/p' lsfg_hdr.inc
     sed -n '/^static uint64_t g_our_start = 2,/,/^static inline uint64_t game_buf(/{ /^static inline uint64_t game_buf(/!p; }' lsfg_test.cpp
     sed -n '/^static bool tr_reset_busy(/,/^}/p; /^static void tr_freeze_level(/,/^}/p; /^static void tr_spawn_edge(/,/^}/p' trainer.inc

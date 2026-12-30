@@ -22,8 +22,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 /* the vector field (F4s): the same block as fi_mv_prep.comp's - keep the four equal. Field texels in this pass: the
  * 4 cardinal neighbours of max_cardinal_* (+-1) and the exit band's (+-2) are kept as texel counts at 960x540 - the
- * render / field ratio is 2 in both builds (2560 / 1280, 1920 / 960), so they stay +-2 / +-4 render px (4K px: +-3 /
- * +-6 become +-4 / +-8). Every other distance below is in 4K px and does not depend on the field. */
+ * render / field ratio can reach 2.67 at 1440p. These offsets stay in field texels. Other distances
+ * below are in 4K px and do not depend on the field. */
 #ifndef FSR3_MW
 #define FSR3_MW 1280
 #endif

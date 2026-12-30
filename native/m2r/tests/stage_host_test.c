@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
         };
         for (size_t i = 0; i < sizeof(L) / sizeof(L[0]); i++)
             CHECK(L[i].off == L[i].want, "%s at %#zx, stage_shared.h says %#zx", L[i].name, L[i].off, L[i].want);
-        CHECK(sizeof(struct stage_shared) == 256 && STAGE_VA_SHARED + sizeof(struct stage_shared) <= STAGE_VA_PAGE_END,
+        CHECK(sizeof(struct stage_shared) == 256 && STAGE_VA_SHARED + sizeof(struct stage_shared) <= 0xe7c6000u,
               "size %zu", sizeof(struct stage_shared));
     }
 

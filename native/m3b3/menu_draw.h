@@ -59,7 +59,7 @@
 #define MD_TILE_TEXELS 16384u
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
-#define MD_VERSION "V0.10 TEST 2"
+#define MD_VERSION "V1.4.8"
 #endif
 #ifndef G6_FSR3
 #define G6_FSR3 1 /* PC menu_preview.cpp builds without g6_build_config.h */
@@ -68,6 +68,13 @@
 /* ---- the items: each one maps to /data/ps5-fg-* switches (menu.inc). Four pages of them - the main page, Tuning,
  * Game patches and Upscaling, each showing only the rows that apply now (md_build_pages) - and one with the players'
  * own XML patches (built at run time, menu.inc). Circle goes back a page, or closes the menu on the main page. ---- */
+#ifndef G6_HX_FAST /* HELIXSR E FAST: with both BYOF models in the build (setup.sh; fsr4/fsr4_f4.inc says the same) */
+#if G6_HELIXSR_BYOF && G6_HELIXSR_K_BYOF
+#define G6_HX_FAST 1
+#else
+#define G6_HX_FAST 0
+#endif
+#endif
 enum
 {
     IT_PRESET, /* the main page */
@@ -140,6 +147,15 @@ enum
 #if G6_HELIXSR_K_BYOF
     IT_HXK_FINISH, /* upscaling, with HELIXSR K HYBRID's pack: its 1440p to 4K step - EASU / LANCZOS2-AR / CATMULL-ROM /
                     * JINC2-AR / LS1, live (HxkHybridFinish, fsr4/helixsr_k_f4.inc; /data/ps5-fg-hxk-finish-*, -hxk-ls1) */
+#endif
+#if G6_HX_FAST
+    IT_HXE_FINISH, /* upscaling, with HELIXSR E FAST: its 1440p to 4K step - CATMULL-ROM / LANCZOS2-AR / JINC2-AR / EASU /
+                    * LS1, live (fsr4/hx_fast.inc; /data/ps5-fg-hx-fast-finish-*, -hx-fast-ls1). K HYBRID's row and its
+                    * switches are apart: neither pick touches the other */
+#endif
+#if G6_HX_DF
+    IT_HX_DF, /* upscaling, with HELIXSR E and E FAST: the dark-spot fix in front of Model E (720p / 1080p input) - OFF / LOW / MED /
+               * HIGH, live, no reset (fsr4/hx_df.inc; /data/ps5-fg-hx-df-low, -med, -high) */
 #endif
     IT_COUNT
 };
@@ -248,6 +264,10 @@ enum
                * fsr4/fsr4_f4.inc); a press reaches it only in a G6_FSR4_F4 build */
     UPS_FSR4FULL, /* F4c: the same with the teacher chain, FSR4-Lite FP16 (/data/ps5-fg-upscaler-fsr4full) */
     UPS_HELIXSR,  /* BYOF HelixSR Model E (/data/ps5-fg-upscaler-helixsr, loads .hxbin from /data/helixsr) */
+#if G6_HX_FAST
+    UPS_HELIXSR_FAST, /* HELIXSR E FAST: Model E at 1440p, at Output 4K then a finish (/data/ps5-fg-upscaler-helixsr-fast,
+                       * fsr4/hx_fast.inc) */
+#endif
 #if G6_HELIXSR_K_BYOF
     UPS_HELIXSR_K, /* BYOF HelixSR Model K (/data/ps5-fg-upscaler-helixsr-k, loads HXPS5K01 .hxbin) */
     UPS_HELIXSR_K_HYBRID,
@@ -270,7 +290,7 @@ enum
 #ifndef G6_HELIXSR_K_BYOF
 #define G6_HELIXSR_K_BYOF 0 /* Bring-Your-Own-File HelixSR Model K (HXPS5K01 in /data/helixsr) */
 #endif
-#define MD_UPS_PICK (G6_FSR4_F4 ? (G6_HELIXSR_K_BYOF ? 7 : G6_HELIXSR_BYOF ? 5 : 4) : 2)
+#define MD_UPS_PICK (G6_FSR4_F4 ? (G6_HELIXSR_K_BYOF ? 7 + G6_HX_FAST : G6_HELIXSR_BYOF ? 5 : 4) : 2)
 /* the names shown (2026-12-05, the owner's): FSR4-SOLIZ is the student, FSR4 the teacher (2026-12-04: FSR4-SOLIZ
  * LITE / FSR 4.1.2; up to F4h they read FSR4 / FSR4 FULL). Display only: the switches (upscaler-fsr4,
  * upscaler-fsr4full), the status file's ups= values and the logs' chain names (S3_*, P5h_*) and wording are unchanged.
@@ -278,6 +298,9 @@ enum
  * 5-tap Catmull-Rom of its own takes that to 4K (docs/helixsr/final-scale.md). The switches, ups=off and the presets'
  * upscaler=off stay */
 static const char *const MD_UPS_NAMES[UPS_COUNT] = {"ROCKSTAR NATIVE", "GAME TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E",
+#if G6_HX_FAST
+                                                    "HELIXSR E FAST",
+#endif
 #if G6_HELIXSR_K_BYOF
                                                     "HELIXSR K", "HELIXSR K HYBRID",
 #endif
@@ -288,17 +311,38 @@ static const char *const MD_UPS_HELP[UPS_COUNT] = {
     "FSR4-SOLIZ (the small network) over GAME TAA, for\nthe size pairs it has. Any other: GAME TAA shows.",
     "FSR4 (the full network, FP16): more GPU time. Same\npairs as FSR4-SOLIZ. Any other: GAME TAA shows.",
     "DLSS Model E via HelixSR (BYOF). Loads user bundles\nfrom /data/helixsr/*.hxbin. Missing pair: GAME TAA.",
+#if G6_HX_FAST
+    "HELIXSR E at 1440P, then a quick step to 4K: less GPU\ntime than E at 4K. At Output 1440P: the same as E.",
+#endif
 #if G6_HELIXSR_K_BYOF
     "DLSS Model K via HelixSR (BYOF, per resolution).\nLoads HXPS5K01 from /data/helixsr. Missing: GAME TAA.",
     "Model K Hybrid: 720P or 1080P to 1440P, then 4K.\nNeeds a matching Model K pack for 1440P.",
 #endif
     "PSSR, kept on this PS5 Pro (/data/ps5-fg-keep-pssr).\nShown only: it cannot be changed here."};
+/* the chain family an Upscaler value runs (f4_var_tab's family, mode - 1); -1: none */
+static inline int md_ups_family(int ups)
+{
+#if G6_HX_FAST
+    if (ups == UPS_HELIXSR_FAST) return 5;
+#endif
+#if G6_HELIXSR_K_BYOF
+    if (ups == UPS_HELIXSR_K_HYBRID) return 4;
+    if (ups == UPS_HELIXSR_K) return 3;
+#endif
+    return ups == UPS_HELIXSR ? 2 : ups == UPS_FSR4FULL ? 1 : ups == UPS_FSR4 ? 0 : -1;
+}
+/* HELIXSR E's network from HELIXSR E's packs: E, E FAST */
+static inline bool md_ups_model_e(int ups)
+{
+    const int f = md_ups_family(ups);
+    return f == 2 || f == 5;
+}
 #if G6_HELIXSR_K_BYOF
 /* the Hybrid finish row (IT_HXK_FINISH), in HxkHybridFinish's order */
 #define MD_FIN_LS1 4
 static const char *const MD_FIN_HELP[MD_FIN_LS1 + 1] = {
-    "K HYBRID’s 1440P to 4K step. EASU: the default,\ncleanest around bright lights. Applies at once.",
-    "Closer to true 4K than EASU in tests, same GPU time.\nBright lights are less exact. Applies at once.",
+    "K HYBRID’s 1440P to 4K step. EASU looks\ncleanest around bright lights. Applies at once.",
+    "Default. Sharper than EASU at similar GPU cost.\nBright lights are less exact. Applies at once.",
     "The fastest: a third of EASU’s GPU time. Can ring\naround bright edges. Applies at once.",
     "A round filter close to LANCZOS2-AR, a little slower.\nLowest peak ringing. Applies at once.",
     "The most detail, from your ls1.pack: +42 MiB. GAME\nTAA shows for a moment while the chain reloads."};
@@ -307,7 +351,22 @@ static const char *const MD_FIN_REFUSED_HELP = "LS1 could not start: EASU runs. 
 /* any other upscaler: the row greyed, its pick kept for K HYBRID */
 static const char *const MD_FIN_OFF_NAME = "HYBRID K OFF";
 static const char *const MD_FIN_OFF_HELP = "Only for HELIXSR K HYBRID.\nPick HELIXSR K HYBRID above to change finish.";
-/* the row's press: picked LS1 with no pack reads EASU, so a press leaves from there. n: the values offered */
+#if G6_HX_FAST
+/* E FAST's "1440P to 4K" row (IT_HXE_FINISH), in the row's order: the default first */
+static const char *const MD_FAST_FIN_HELP[MD_FIN_LS1 + 1] = {
+    "E FAST’s 1440P to 4K step. CATMULL-ROM: the default\nand the fastest. Applies at once.",
+    "Close to CATMULL-ROM’s picture, 0.5 ms slower on a\nBC-250. Applies at once.",
+    "A round filter, the lowest ringing at bright edges.\nSlower than CATMULL-ROM. Applies at once.",
+    "FSR1’s filter: the cleanest around bright lights,\nsofter text. Applies at once.",
+    "The best text and fences, from your ls1.pack: +42 MiB.\nGAME TAA shows for a moment while the chain reloads."};
+static const char *const MD_FAST_FIN_NOPACK_HELP =
+    "LS1 is picked, but its pack is gone: CATMULL-ROM runs.\nPut ls1.pack back in /data/ps5-lsfg for LS1.";
+static const char *const MD_FAST_FIN_REFUSED_HELP =
+    "LS1 is picked, but it cannot run: CATMULL-ROM runs.\nCheck ls1.pack and free memory, then pick LS1 again.";
+static const char *const MD_FAST_FIN_OFF_NAME = "NOT AT 1440P";
+static const char *const MD_FAST_FIN_OFF_HELP = "Used at Output 4K only. At 1440P E FAST writes the\npicture itself.";
+#endif
+/* a finish row's press: picked LS1 with no pack reads the row's first value, so a press leaves from there. n: the values offered */
 static inline int md_fin_next(int cur, int d, int n)
 {
     if (cur < 0 || cur >= n)
@@ -525,6 +584,13 @@ static const md_item MD_IT[IT_COUNT] = {
 #if G6_HELIXSR_K_BYOF
     {"◈", "Hybrid finish", MD_FIN_LS1 + 1, {"EASU", "LANCZOS2-AR", "CATMULL-ROM", "JINC2-AR", "LS1"}, ""}, /* help: MD_FIN_HELP */
 #endif
+#if G6_HX_FAST
+    {"◈", "1440P to 4K", MD_FIN_LS1 + 1, {"CATMULL-ROM", "LANCZOS2-AR", "JINC2-AR", "EASU", "LS1"}, ""}, /* help: MD_FAST_FIN_HELP */
+#endif
+#if G6_HX_DF
+    {"~", "Dark-spot fix", 4, {"OFF", "LOW", "MED", "HIGH"},
+     "Removes flickering black spots: HELIXSR E and E FAST.\n720P/1080P input only. Live, no reset. HIGH: most."},
+#endif
 };
 static_assert(FAN_NVALS == 6, "the Fan row's values are k_fan_names");
 /* the Render resolution row's values, the highest first: the row starts at the one the game launched with */
@@ -579,10 +645,13 @@ static const char *const MD_COLOR_F4_OFF_HELP =
  * row's names and help (one generated frame a real frame; none in 40 -> 120: two do not fit beside FSR4) */
 /* F6g (owner 12-12): the row reads OFF / ON - its value keeps the layout (1 ON, 2 ON X3, 3 ON X4: the switches, the
  * help below; the Multiplier row raises it for FSR3, menu.inc) and every ON value shows what runs now: [f4fg_mult];
- * 5: MOTION / FSR3 refuse the render (above 1080P beside FSR4, mvfg.inc fg_render_size): no generated frames; 8: the
- * same at a 1440P render while LSFG, which has no such limit, is there to pick */
-static const char *const MD_F4FG_ON_NAMES[9] = {"ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED",
-                                                   "NOT ENOUGH MEMORY", "NEEDS LSFG"};
+ * 5: MOTION / FSR3 refuse the render (mvfg.inc fg_render_size_cap): no generated frames; 8: FSR3 refused while it
+ * needs an early snapshot (PSSR / TAA mode) and LSFG, which has no such limit, is there to pick; 9 (v1.4.6): PSSR /
+ * TAA mode without an early snapshot - real frames only (mvfg.inc fg_snap_note) */
+#define MD_F4FG_MULT_MAX 9
+static const char *const MD_F4FG_ON_NAMES[MD_F4FG_MULT_MAX + 1] = {
+    "ON", "ON", "ON X2", "ON X3", "ON X4", "SET RENDER 1080P", "FG REFUSED", "NOT ENOUGH MEMORY", "NEEDS LSFG",
+    "NO EARLY SNAPSHOT"};
 /* a press: OFF from any ON; from OFF, ON at the layout it had (last_on 1..3), else 1 */
 static inline int md_f4fg_press(int cur, int last_on)
 {
@@ -607,23 +676,39 @@ static inline int md_f4fg_layout(int f4fg, bool fsr3, int mult, bool mode_40_120
 #if G6_HELIXSR_BYOF_ONLY
 static const char *const MD_F4FG_HELP[2][2] = {
     {"Frame gen unavailable this session.\nCheck memory and output resolution.",
-     "Switch ON live with MOTION or FSR3.\nUse a render resolution of 1080P or lower."},
+     "Switch ON live with MOTION or FSR3.\nLive MOTION and FSR3 up to 1440P."},
     {"Frame gen requested but unavailable.\nCheck memory and output resolution.",
      "Switch OFF live to show real frames only.\nThe frame store stays allocated."}};
 #else
 static const char *const MD_F4FG_HELP[2][2] = {
     {"Frame generation beside upscaling (MOTION / FSR3 / LSFG).\nSwitch ON live (~178 MiB lazy pool, no reboot).",
      "Switching OFF live: drains in-flight frames and frees\n~178 MiB back to the kernel immediately."},
-    {"Arming Frame gen live. MOTION / FSR3: 1080P or lower;\nLSFG: any render. ~178 MiB pool, no reboot.",
+    {"Live MOTION and FSR3 up to 1440P.\nLSFG at any render. ~178 MiB pool, no reboot.",
      "Frame gen ON live (Mode 30→60 or UNLOCK FG).\nSwitch OFF live anytime to reclaim ~178 MiB."}};
 #endif
-/* the row at SET RENDER 1080P (MD_F4FG_ON_NAMES[5]) - [0] the Render row can switch, [1] it is greyed (ROCKSTAR
- * NATIVE), [2] no Render row this launch; [3] NEEDS LSFG (MD_F4FG_ON_NAMES[8]) */
-static const char *const MD_F4FG_SIZE_HELP[4] = {
-    "Set Render to 1080P or 720P for frame generation.\nOutput can stay at 4K.",
-    "Pick GAME TAA in Upscaler, then Render 1080P.\nOutput can stay at 4K.",
-    "Launch at PERF 1080P or PERF 720P for frame gen.\nOutput can stay at 4K.",
-    "MOTION / FSR3 cannot run at a 1440P render. LSFG can:\npick it in Generator, or GAME TAA with Render 1080P."};
+/* MOTION and MOTION-X use the same admission. Only offer LSFG when the pack is ready. */
+static const char *const MD_F4FG_SIZE_HELP[3][2] = {
+    {"Live MOTION needs a 16:9 render up to 1440P.\nCheck Render or Launch resolution.",
+     "Live MOTION needs a 16:9 render up to 1440P.\nCheck Render or pick LSFG in Generator."},
+    {"MOTION with PSSR needs a snapshot up to 1080P.\nPick PSSR 35% or GAME TAA in Upscaler.",
+     "MOTION with PSSR needs a snapshot up to 1080P.\nPick PSSR 35%, GAME TAA or LSFG."},
+    {"MOTION in TAA mode needs a snapshot up to 1080P.\nSet Render to 1080P or 720P.",
+     "MOTION in TAA mode needs a snapshot up to 1080P.\nSet Render to 1080P or pick LSFG."}};
+/* FSR3 refused (5 / 8): [0] live FSR3 above 1440P, [1] the same with LSFG to pick; FSR3 reading early snapshots only
+ * (they stop at MOTION's 1080P ring): [2] PSSR, [3] PSSR with LSFG (NEEDS LSFG), [4] TAA mode, [5] TAA mode with LSFG */
+static const char *const MD_F4FG_FSR3_SIZE_HELP[6] = {
+    "Live FSR3 runs up to a 1440P render.\nLower the Render or Launch resolution.",
+    "Live FSR3 runs up to a 1440P render.\nLower the render, or pick LSFG in Generator.",
+    "FSR3 with PSSR reads a snapshot of 1080P or less.\nPick PSSR 35% or GAME TAA in Upscaler.",
+    "FSR3 with PSSR reads a snapshot of 1080P or less.\nPick PSSR 35% or GAME TAA, or LSFG in Generator.",
+    "FSR3 in TAA mode reads a snapshot of 1080P or less.\nSet Render to 1080P or 720P.",
+    "FSR3 in TAA mode reads a snapshot of 1080P or less.\nSet Render 1080P, or pick LSFG in Generator."};
+/* NO EARLY SNAPSHOT (MD_F4FG_ON_NAMES[9]): [0] PSSR, [1] PSSR with LSFG, [2] TAA mode, [3] TAA mode with LSFG */
+static const char *const MD_F4FG_NOSNAP_HELP[4] = {
+    "PSSR without an early snapshot: real frames only.\nPick GAME TAA (or drop /data/ps5-fg-noearlysnap).",
+    "PSSR without an early snapshot: real frames only.\nPick GAME TAA or LSFG (or drop ps5-fg-noearlysnap).",
+    "TAA mode without an early snapshot: real frames only.\nDrop /data/ps5-fg-noearlysnap and relaunch.",
+    "TAA mode without an early snapshot: real frames only.\nPick LSFG (or drop /data/ps5-fg-noearlysnap)."};
 /* F4j: slot 1 (MODE_60_120) is UNLOCK FG 120HZ - no cap, 1 generated after each real frame, its phase following the
  * real frame rate (loop_label_inline.inc f4j_sample, mvfg.inc pc.t0) */
 static const char *const MD_MODE_FG_NAMES[7] = {"40 LOCK 120HZ", "UNLOCK FG 120HZ", "30→60", "UNLOCK 60HZ", "OFF (30)",
@@ -818,6 +903,11 @@ struct md_state
      * one-generator rule - the help and the Multiplier row as before F4W) */
     int gen_run = MD_GEN_RUN_PICK;
     bool gen_lean = false; /* F4W S3: an LSFG session without MOTION - LSFG's helps say real frames, not MOTION */
+    /* v1.4.6: the generator menu_f4fg_mult judged (f4o_menu_run; -1 not given: md_gen_mult), and why FSR3 / MOTION
+     * read early snapshots only: 0 the live images are fine, 1 PSSR, 2 the Pro's TAA mode (mvfg.inc fg_live_unsafe) */
+    int f4fg_gen = -1;
+    int f4fg_snap_only = 0;
+    bool f4fg_lsfg = false; /* LSFG can be picked in the Generator row (menu.inc f4t_offered) */
     /* the VI-Patch page's cross-check (md_vp_builtin_set): the Game patches row (IT_FOV, IT_WSTORY, IT_OVERLAY) whose
      * change switched a VI-Patch pick off, and that row's help saying so; -1 none */
     int vp_note_item = -1;
@@ -828,11 +918,28 @@ struct md_state
     bool ls1_pack = false;    /* the player's ls1.pack is there: the row offers LS1 */
     bool ls1_refused = false; /* LS1 is picked, but its pack or memory did not do: EASU runs */
 #endif
+#if G6_HX_FAST
+    bool fast_ls1_refused = false; /* the same for E FAST's row: Catmull-Rom runs */
+#endif
 };
 /* F4W S2: the generator the Multiplier row follows - the one this session runs; with none (or no rule), the pick */
 static inline int md_gen_mult(const md_state &s)
 {
     return s.gen_run >= 0 ? s.gen_run : s.v[IT_GEN];
+}
+/* v1.4.6: the Frame gen row's help at SET RENDER 1080P (5), NEEDS LSFG (8) and NO EARLY SNAPSHOT (9): what refused,
+ * and only the ways out this build and launch have - LSFG while it is offered (f4fg_lsfg), FSR3 while it is built and
+ * reads the live images (no PSSR / TAA mode) */
+static inline const char *md_f4fg_size_help(const md_state &s)
+{
+    const int gen = s.f4fg_gen >= 0 ? s.f4fg_gen : md_gen_mult(s);
+    const bool lsfg = s.f4fg_lsfg;
+    const int snap = s.f4fg_snap_only == 2 ? 2 : s.f4fg_snap_only != 0 ? 1 : 0;
+    if (s.f4fg_mult == 9)
+        return MD_F4FG_NOSNAP_HELP[(snap == 2 ? 2 : 0) + (lsfg ? 1 : 0)];
+    if (gen == GEN_FSR3)
+        return MD_F4FG_FSR3_SIZE_HELP[2 * snap + (lsfg ? 1 : 0)];
+    return MD_F4FG_SIZE_HELP[snap][lsfg ? 1 : 0];
 }
 /* the Generator row's press in an FSR4 build (menu.inc): MOTION <-> FSR3, LSFG stepped over (it is not beside FSR4);
  * F4t, LSFG offered (/data/ps5-fg-f4t-on): MOTION -> FSR3 -> LSFG and back - FSR3 before LSFG, for passing over LSFG
@@ -940,11 +1047,10 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
         {
             /* F6g: ON, ON X3 and ON X4 all read as what runs now (OFF stays OFF); 5: SET RENDER 1080P */
             for (int j = 1; j < it.nvals && j < MD_MAX_VALS; j++)
-                it.vals[j] = MD_F4FG_ON_NAMES[s.f4fg_mult >= 0 && s.f4fg_mult <= 8 ? s.f4fg_mult : 0];
+                it.vals[j] = MD_F4FG_ON_NAMES[s.f4fg_mult >= 0 && s.f4fg_mult <= MD_F4FG_MULT_MAX ? s.f4fg_mult : 0];
             it.help = s.f4fg_yield            ? MD_F4FG_YIELD_HELP
-                      : v >= 1 && s.f4fg_mult == 8 ? MD_F4FG_SIZE_HELP[3]
+                      : v >= 1 && (s.f4fg_mult == 5 || s.f4fg_mult == 8 || s.f4fg_mult == 9) ? md_f4fg_size_help(s)
                       : v >= 1 && s.f4fg_mult >= 6 ? "Frame generation could not start.\nChange size or free memory to retry."
-                      : v >= 1 && s.f4fg_mult == 5 ? MD_F4FG_SIZE_HELP[s.render_top < 0 ? 2 : s.render_off ? 1 : 0]
                       : v == 3    ? MD_F5_X4_HELP[s.f5_x4                ? 1 /* F5d: ON X4 runs */
                                                    : s.f5_x4_short        ? 2 /* ...did not fit this launch */
                                                    : s.out_now == OUT_4K ? 3 /* ...Output 4K: x2 only */
@@ -1092,15 +1198,29 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
             }
         }
 #endif
-        else if (id == IT_F4TAA)
+#if G6_HX_FAST
+        else if (id == IT_HXE_FINISH) /* on the page with E FAST only (md_build_pages) */
         {
-            const int up = s.v[IT_UPSCALER];
-            it.greyed = !(up == UPS_FSR4 || up == UPS_FSR4FULL || up == UPS_HELIXSR
-#if G6_HELIXSR_K_BYOF
-                          || up == UPS_HELIXSR_K || up == UPS_HELIXSR_K_HYBRID
-#endif
-                         );
+            it.help = MD_FAST_FIN_HELP[v >= 0 && v <= MD_FIN_LS1 ? v : 0];
+            if (!s.ls1_pack)
+            {
+                it.nvals = MD_FIN_LS1;
+                it.vals[MD_FIN_LS1] = it.vals[0];
+                if (v == MD_FIN_LS1)
+                    it.help = MD_FAST_FIN_NOPACK_HELP;
+            }
+            else if (v == MD_FIN_LS1 && s.fast_ls1_refused)
+                it.help = MD_FAST_FIN_REFUSED_HELP;
+            if (s.v[IT_OUTPUT] != OUT_4K) /* the pick is kept for 4K */
+            {
+                it.greyed = true, it.help = MD_FAST_FIN_OFF_HELP;
+                for (int j = 0; j <= MD_FIN_LS1; j++)
+                    it.vals[j] = MD_FAST_FIN_OFF_NAME;
+            }
         }
+#endif
+        else if (id == IT_F4TAA)
+            it.greyed = md_ups_family(s.v[IT_UPSCALER]) < 0;
         else if (id == IT_UPSCALER) /* the ones past MD_UPS_PICK: shown only */
         {
             for (int j = 0; j < MD_MAX_VALS; j++)
@@ -1211,6 +1331,11 @@ static void md_build_pages(const md_state &s)
 #if G6_HX_STABILITY || G6_HELIXSR_BYOF_ONLY
     finish = finish && s.v[IT_UPSCALER] != UPS_HELIXSR;
 #endif
+#if G6_HX_FAST
+    if (s.v[IT_UPSCALER] == UPS_HELIXSR_FAST) /* its own finish row in that place, packs for K or not */
+        up[m++] = IT_HXE_FINISH;
+    else
+#endif
     if (finish)
         up[m++] = IT_HXK_FINISH;
 #endif
@@ -1229,9 +1354,15 @@ static void md_build_pages(const md_state &s)
     static const int f4rows[3] = {IT_F4TAA, IT_F4K_CMP, IT_F4K_FG};
     for (int k = 0; G6_FSR4_F4 && k < 3 && m < MD_MAX_ITEMS; k++)
 #if G6_HX_STABILITY
-        up[m++] = f4rows[k] == IT_F4K_FG && s.v[IT_UPSCALER] == UPS_HELIXSR ? IT_HX_FILTER : f4rows[k];
+        up[m++] = f4rows[k] == IT_F4K_FG && md_ups_model_e(s.v[IT_UPSCALER]) ? IT_HX_FILTER : f4rows[k];
+#elif G6_HX_DF && !G6_HELIXSR_BYOF_ONLY
+    {
+        /* HELIXSR E and E FAST: the Dark-spot fix row right after Game TAA, before the developer captures (as many as fit) */
+        static const int dfrows[3] = {IT_F4TAA, IT_HX_DF, IT_F4K_CMP};
+        up[m++] = md_ups_model_e(s.v[IT_UPSCALER]) ? dfrows[k] : f4rows[k];
+    }
 #elif G6_HELIXSR_BYOF_ONLY
-        up[m++] = f4rows[k] == IT_F4K_FG && !s.f4fg_now && s.v[IT_UPSCALER] == UPS_HELIXSR
+        up[m++] = f4rows[k] == IT_F4K_FG && !s.f4fg_now && md_ups_model_e(s.v[IT_UPSCALER])
                       ? IT_F4JIT : f4rows[k];
 #else
         up[m++] = f4rows[k];
@@ -1927,6 +2058,8 @@ static inline md_rgb md_mix(md_rgb a, md_rgb b, float t)
     return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t};
 }
 /* the canvas being drawn: the menu's (MD_W x MD_H) or the stats overlay's (MS_W x MS_H); one drawing thread */
+// Single menu thread. Keep global coordinates for gradients and coverage.
+static int g_md_y0 = 0, g_md_y1 = MD_H;
 static int g_md_cw = MD_W, g_md_ch = MD_H;
 /* signed distance to a rounded rectangle (centre, half extents, corner radius) */
 static inline float md_sd_rrect(float px, float py, float cx, float cy, float hw, float hh, float r)
@@ -1978,18 +2111,18 @@ static inline void md_over(uint16_t *c, md_rgb k, float a)
 }
 static inline uint16_t *md_px(uint16_t *cv, int x, int y)
 {
-    return cv + ((size_t)y * (size_t)g_md_cw + (size_t)x) * 4u;
+    return cv + ((size_t)(y - g_md_y0) * (size_t)g_md_cw + (size_t)x) * 4u;
 }
 static inline void md_box(int &x0, int &y0, int &x1, int &y1)
 {
     if (x0 < 0)
         x0 = 0;
-    if (y0 < 0)
-        y0 = 0;
+    if (y0 < g_md_y0)
+        y0 = g_md_y0;
     if (x1 > g_md_cw)
         x1 = g_md_cw;
-    if (y1 > g_md_ch)
-        y1 = g_md_ch;
+    if (y1 > g_md_y1)
+        y1 = g_md_y1;
 }
 
 /* ---- text ---- */
@@ -2064,11 +2197,11 @@ enum
 static float g_md_text_a = 1.f; /* text opacity (md_stext's shadow) */
 static void md_glyph_blit(uint16_t *cv, const mf_glyph *g, int ox, int oy, md_rgb k, int style)
 {
-    for (int j = 0; j < g->h; j++)
+    const int top = oy + g->yoff;
+    const int start = top < g_md_y0 ? g_md_y0 - top : 0;
+    for (int j = start; j < g->h && top + j < g_md_y1; j++)
     {
-        const int y = oy + g->yoff + j;
-        if (y < 0 || y >= g_md_ch)
-            continue;
+        const int y = top + j;
         md_rgb kk = k;
         if (style == MD_TITLE_GRAD)
             kk = md_mix(MD_WHITE, MD_VICE ? md_rgb{255, 194, 230} : md_rgb{255, 170, 235},
@@ -2102,11 +2235,11 @@ static float md_text(uint16_t *cv, int font, float x, float y, const char *s, md
 }
 static void md_image(uint16_t *cv, const mf_image &im, int x, int y, md_rgb k, float amul)
 {
-    for (int j = 0; j < im.h; j++)
+    const int top = y + im.yoff;
+    const int start = top < g_md_y0 ? g_md_y0 - top : 0;
+    for (int j = start; j < im.h && top + j < g_md_y1; j++)
     {
-        const int py = y + im.yoff + j;
-        if (py < 0 || py >= g_md_ch)
-            continue;
+        const int py = top + j;
         for (int i = 0; i < im.w; i++)
         {
             const int px = x + im.xoff + i;
@@ -2234,7 +2367,8 @@ static void md_vice_blade(uint16_t *cv, float ox, float oy, float s, float mx, c
         const float lo = md_min(a, bb), hi = md_max(a, bb);
         for (int j = (int)lo; j <= (int)hi; j++)
         {
-            if (j < 0 || j >= vlim)
+            const int y = b.vert ? i : j;
+            if (j < 0 || j >= vlim || y < g_md_y0 || y >= g_md_y1)
                 continue;
             const float cov = md_min((float)j + 1.f, hi) - md_max((float)j, lo);
             md_over(b.vert ? md_px(cv, j, i) : md_px(cv, i, j), k, cov);
@@ -2265,9 +2399,13 @@ static void md_vice_scene(uint16_t *cv)
     for (int i = 0; i < 7; i++) /* a texel, and half as much right of it and under it */
     {
         const int x = k_star[i][0], y = k_star[i][1];
-        md_over(md_px(cv, x, y), MD_WHITE, (float)k_star[i][2] / 100.f);
-        md_over(md_px(cv, x + 1, y), MD_WHITE, (float)k_star[i][2] / 200.f);
-        md_over(md_px(cv, x, y + 1), MD_WHITE, (float)k_star[i][2] / 200.f);
+        if (y >= g_md_y0 && y < g_md_y1)
+        {
+            md_over(md_px(cv, x, y), MD_WHITE, (float)k_star[i][2] / 100.f);
+            md_over(md_px(cv, x + 1, y), MD_WHITE, (float)k_star[i][2] / 200.f);
+        }
+        if (y + 1 >= g_md_y0 && y + 1 < g_md_y1)
+            md_over(md_px(cv, x, y + 1), MD_WHITE, (float)k_star[i][2] / 200.f);
     }
     const float sx = MD_W - MD_INSET - 158, hz = (float)MD_HZ;
     md_vice_sun(cv, sx, hz - 12.f, 112.f, hz);
@@ -2277,12 +2415,53 @@ static void md_vice_scene(uint16_t *cv)
 #endif
 
 /* ---- the menu ---- */
-static void md_render(uint16_t *cv, const md_view &v)
+// The page builders reuse their strings. Copy just the displayed values and selected help under the pad lock.
+struct md_snapshot
+{
+    md_item rows[MD_MAX_ITEMS];
+    char icons[MD_MAX_ITEMS][32], labels[MD_MAX_ITEMS][128], values[MD_MAX_ITEMS][128];
+    char help[1024], title[sizeof(g_md_vp_title[0])];
+    int count;
+};
+static void md_capture(md_snapshot &out, const md_view &v)
+{
+    const md_item *src = md_page_items(v.page, &out.count);
+    if (out.count > MD_MAX_ITEMS)
+        out.count = MD_MAX_ITEMS;
+    snprintf(out.title, sizeof(out.title), "%s", g_md_vp_title[g_md_vp_tset & 1]);
+    for (int i = 0; i < out.count; ++i)
+    {
+        md_item &r = out.rows[i];
+        r = src[i];
+        snprintf(out.icons[i], sizeof(out.icons[i]), "%s", r.icon);
+        snprintf(out.labels[i], sizeof(out.labels[i]), "%s", r.label);
+        r.icon = out.icons[i];
+        r.label = out.labels[i];
+        if (i == v.sel && r.help)
+        {
+            snprintf(out.help, sizeof(out.help), "%s", r.help);
+            r.help = out.help;
+        }
+        int k = v.vals[i];
+        if (k < 0 || k > r.nvals || k >= MD_MAX_VALS || (k == r.nvals && (!r.vals[k] || !*r.vals[k])))
+            k = 0;
+        if (r.nvals < MD_MAX_VALS && k != r.nvals)
+            r.vals[r.nvals] = nullptr;
+        if (r.nvals && r.vals[k])
+        {
+            snprintf(out.values[i], sizeof(out.values[i]), "%s", r.vals[k]);
+            r.vals[k] = out.values[i];
+        }
+    }
+}
+
+static void md_render(uint16_t *cv, const md_view &v, int y0 = 0, int height = MD_H, const md_snapshot *snap = nullptr)
 {
     /* the panel, in one pass from transparent: outer glow, translucent body, top sheen, gradient border */
     g_md_cw = MD_W, g_md_ch = MD_H;
+    g_md_y0 = y0, g_md_y1 = y0 + height;
     const float cx = MD_W / 2.f, cy = MD_H / 2.f, hw = MD_W / 2.f - MD_INSET, hh = MD_H / 2.f - MD_INSET;
-    for (int y = 0; y < MD_H; y++)
+    for (int y = g_md_y0; y < g_md_y1; y++)
     {
         const float py = (float)y + 0.5f;
         const md_rgb body = md_body(py);
@@ -2332,7 +2511,8 @@ static void md_render(uint16_t *cv, const md_view &v)
     /* header: title, subtitle, sparkle */
     const float L = MD_L;
 #if MD_VICE /* the scene behind the texts; the fork's name over a hot pink shadow 3 px down right */
-    md_vice_scene(cv);
+    if (g_md_y0 <= MD_HZ)
+        md_vice_scene(cv);
     md_text(cv, MF_TITLE, L + 3, MD_INSET + 37, "HELIXFX", md_rgb{255, 46, 136}, 3.f);
     md_text(cv, MF_TITLE, L, MD_INSET + 34, "HELIXFX", MD_WHITE, 3.f, MD_TITLE_GRAD);
 #else
@@ -2344,12 +2524,12 @@ static void md_render(uint16_t *cv, const md_view &v)
             : v.page == MD_LK ? "LOOK & WORLD"
             : v.page >= MD_GG && v.page < MD_GG + MD_GG_NPAGES ? MD_GG_TITLES[v.page - MD_GG]
             : v.page == MD_VP                      ? "VI-PATCH"
-            : v.page == MD_VPG                     ? g_md_vp_title[g_md_vp_tset & 1]
+            : v.page == MD_VPG                     ? (snap ? snap->title : g_md_vp_title[g_md_vp_tset & 1])
             : v.page == 4                          ? "UPSCALING"
             : v.page == 3 ? "XML PATCHES" /* VI-Patch above the generic list (THIET-KE-VIPATCH-MENU.md 1.1) */
             : v.page == 2 ? "GAME PATCHES"
             : v.page == 1 ? "TUNING"
-                          : G6_FSR4_F4 ? "HELIXSR  ·  FSR4  ·  FG"
+                          : G6_FSR4_F4 ? "HELIXSR · FSR4 · FG  " MD_VERSION
                                        : "PS5-MVFG  ·  " MD_VERSION,
             MD_VICE ? md_rgb{111, 243, 255} : MD_MAG, 7.f); /* Vice: the logo's cyan (hot pink: 4.7:1 on the sky) */
     const int sx = MD_W - MD_INSET - 150, sy = MD_INSET + 26;
@@ -2383,8 +2563,8 @@ static void md_render(uint16_t *cv, const md_view &v)
 #endif
 
     /* the rows (nine fit at 72 px a row, eight at 80, seven at 90, six at the mock-up's 98) */
-    int count = 0;
-    const md_item *items = md_page_items(v.page, &count);
+    int count = snap ? snap->count : 0;
+    const md_item *items = snap ? snap->rows : md_page_items(v.page, &count);
     if (count > MD_MAX_ITEMS)
         count = MD_MAX_ITEMS;
     const float row_h = count > 9 ? 64.f : count > 8 ? 72.f : count > 7 ? 80.f : count > 6 ? 90.f : (float)MD_ROW_H;
@@ -3593,10 +3773,11 @@ static float md_stext(uint16_t *cv, float x, float y, const char *s, md_rgb k)
     g_md_text_a = 1.f;
     return md_text(cv, MF_STAT, x, y, s, k, 1.f);
 }
-static void md_render_stats(uint16_t *cv, const md_stats_view &v)
+static void md_render_stats(uint16_t *cv, const md_stats_view &v, int y0 = 0, int height = MS_H)
 {
     g_md_cw = MS_W, g_md_ch = MS_H;
-    memset(cv, 0, (size_t)MS_W * MS_H * 8u);
+    g_md_y0 = y0, g_md_y1 = y0 + height;
+    memset(cv, 0, (size_t)MS_W * height * 8u);
     const md_rgb LABEL = {176, 182, 204}, VAL = {242, 244, 250};
     const float x0 = 24.f, gap = 9.f, line = 34.f; /* a small margin from the screen's corner */
     char s[32];
@@ -3723,7 +3904,11 @@ static int mb_size(char *b, size_t n, unsigned w, unsigned h)
  * ups=off reads NATIVE here (v1.4.3b): the game's own path */
 static bool mb_ups(char *b, size_t n, const md_stats_view &v)
 {
-    static const char *const names[] = {"NATIVE", "TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E", "HELIXSR K", "K HYBRID"};
+    static const char *const names[] = {"NATIVE", "TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E",
+#if G6_HX_FAST
+                                        "E FAST",
+#endif
+                                        "HELIXSR K", "K HYBRID"};
     b[0] = 0;
     const char *name = v.ups >= 0 && v.ups < MD_UPS_PICK ? names[v.ups] : nullptr;
     const bool have_in = v.rin_w && v.rin_h, have_out = v.rout_w && v.rout_h;
@@ -3771,6 +3956,7 @@ static void mb_text(uint16_t *cv, float x, float y, const char *s, md_rgb k)
 static int md_render_bar(uint16_t *cv, const md_stats_view &v)
 {
     g_md_cw = MB_W, g_md_ch = MB_H;
+    g_md_y0 = 0, g_md_y1 = MB_H;
     memset(cv, 0, (size_t)MB_W * MB_H * 8u);
     /* 1. the values (a field without one is left out, as format_value returning false) */
     const md_rgb WHITE = {255, 255, 255};
