@@ -828,7 +828,7 @@ static void test_subtitles(void)
         one(MD_GG_TITLES[k]);
 #endif
     printf("widest subtitle: ends at x %.1f of 747 (\"%s\")\n", widest, widest_s);
-    CHECK(!strcmp(MD_VERSION, G6_EXTRAS ? "V1.4.9" : "V1.4.9 SLIM"), "the header names the build: %s", MD_VERSION);
+    CHECK(!strcmp(MD_VERSION, G6_EXTRAS ? "V1.5.0" : "V1.5.0 SLIM"), "the header names the build: %s", MD_VERSION);
 }
 
 static uint16_t g_cv[(size_t)MD_W * MD_H * 4u];

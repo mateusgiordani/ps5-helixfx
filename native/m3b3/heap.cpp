@@ -107,9 +107,9 @@ static void heap_write(const char *b, size_t n, bool priority = false)
         if (first) {
             char header[128];
 #if defined(G6_EXTRAS) && !G6_EXTRAS
-            char *o = put_s(header, "HelixFX 1.4.9 Slim session pid=");
+            char *o = put_s(header, "HelixFX 1.5.0 Slim session pid=");
 #else
-            char *o = put_s(header, "HelixFX 1.4.9 session pid=");
+            char *o = put_s(header, "HelixFX 1.5.0 session pid=");
 #endif
             o = put_u(o, getpid());
             o = put_s(o, " offsets relative to heap_write\n");

@@ -85,9 +85,9 @@ int m3b3c_main(void);
 #define ONE_NAME_V "30->60, Lossless Scaling (the module of m3b3c.elf 9ee710a7)"
 #else
 #if defined(G6_EXTRAS) && !G6_EXTRAS
-#define ONE_NAME_V "HelixFX 1.4.9 Slim, 40->120, motion-vector frame generation"
+#define ONE_NAME_V "HelixFX 1.5.0 Slim, 40->120, motion-vector frame generation"
 #else
-#define ONE_NAME_V "HelixFX 1.4.9, 40->120, motion-vector frame generation"
+#define ONE_NAME_V "HelixFX 1.5.0, 40->120, motion-vector frame generation"
 #endif
 #endif
 /* v1.4.9: SLIM (G6_EXTRAS=0: no Trainer / Look & World / weather / Series S/X / Game graphics) or FULL, in the

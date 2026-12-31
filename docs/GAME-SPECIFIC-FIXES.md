@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md#documentation--navigation-index) · [Modes and measurements](MODELS-AND-MODES.md) · [Technical notes](technical.md)
 
-These notes cover the v1.4.8 rendering and frame-generation paths for GTA VI, PPSA38500 01.002.001. Menu labels come from [menu_draw.h](../native/m3b3/menu_draw.h). Switch names below omit `/data/ps5-fg-`. Prefer the [menu](../native/m3b3/menu.inc) when a row exists.
+These notes cover the rendering and frame-generation paths of v1.4.8, v1.4.9 and v1.5.0, including the optional [F4W Guard](#v15-f4w-guard), for GTA VI, PPSA38500 01.002.001. Menu labels come from [menu_draw.h](../native/m3b3/menu_draw.h). Switch names below omit `/data/ps5-fg-`. Prefer the [menu](../native/m3b3/menu.inc) when a row exists.
 
 | What you see | Start here |
 |---|---|
@@ -59,9 +59,36 @@ Changing Render, Output or the native comparison while FG still reads old surfac
 2. [F4 retirement and admission](../native/m3b3/fsr4/fsr4_f4.inc) cancel unsubmitted builds, wait for submitted work, reclaim deferred memory and sample free kernel memory. The 4K reset gate requires 64 MiB free. It can stage a smaller render first or wait. This is separate from the 80 MiB game headroom used in pool admission. A large enough contiguous block must also exist.
 3. The render hook posts the reset at a frame boundary. Unexpected display registration changes delay resets. FG waits for 30 stable flips afterward. A stalled drain can abandon an unposted request after 30 seconds. Check the applied sizes before trying again.
 
-A brief TAA picture or real-only interval can be intentional. [Published reset tests and limits](helixsr/README.md) distinguish host stress tests from live samples. Three clean RC1 sessions cannot guarantee every transition.
+A brief TAA picture or real-only interval can be intentional. [Published reset tests and limits](helixsr/README.md) distinguish host stress tests from live samples. Three clean v1.4.8 sessions cannot guarantee every transition.
+
+## v1.5 F4W Guard
+
+**Optional and off by default** in v1.5.0 (Slim) and v1.4.9 (Full). F4W Guard tries to repair the character and opaque, still HUD or phone areas in LSFG 3.1 and 4.0 frames.
+
+- **Turn it on:** create `/data/ps5-fg-f4w-guard` before LSFG is built. Remove it to return to the default on the next build. The `noguard` switch disables protection.
+- **Memory:** 0 MiB when off. Building it takes a **64 MiB** pool. In our 1080p → 4K sessions, free memory ended about 128 MiB lower with it on, so leave extra room.
+- **Render size:** up to 1920×1080. Larger frames skip the guard until the render fits.
+
+| Base PS5, LSFG 3.1, E FAST 1080p → 4K | LSFG ms | Real FPS | Guarded blocks | Rejected at 1080p |
+|---|---:|---:|---:|---:|
+| Guard off | 1.71 | 38.38 | – | – |
+| Guard on, same session | 3.05 (**+1.34**) | 36.61 | 2,121 | 0 |
+| Guard on, separate launch | 3.14 | 36.90 | 1,991 | 0 |
+
+Both guarded sessions started at 1440p. The 94 and 176 blocks rejected there were all larger than 1080p, as designed. These counters show that the guard ran, not that a given pixel was repaired. LSFG 4.0 has not been timed with the guard.
+
+**HUD and phone repair is not proven on a console yet.** The game's exact UI masks stayed off (`uimask=0`) in these sessions. The evidence below comes from synthetic scenes.
+
+| BC-250 test, 1080p → 4K | Result |
+|---|---|
+| With paired masks | All damaged opaque phone pixels and stationary scrolling-screen bezel pixels were repaired. No translucent text was recovered. The clean night frame was unchanged. |
+| Without confirmed pairing | The still opaque phone recovered. The stationary bezel around the scrolling screen remained warped. |
+
+**If the phone bends**, check whether paired masks are valid. A detected UI layer alone is insufficient. The paired path requires opaque pixels in both masks. **Translucent phone text is not restored in this version.** Work on it is planned for v1.5.1. [Finish choices](MODELS-AND-MODES.md#v15-finish-choices) address upscaling detail separately.
 
 ## HUD and character protection
+
+The following paths apply with the optional [F4W Guard](#v15-f4w-guard) off.
 
 Use **Tuning → UI masks → DEBUG** to inspect coverage where supported. ON uses the game's UI layer when valid. OFF falls back to HUD rules (DETECT, ALWAYS or SOFT). **Character guard** protects the player separately. **Scene changes → REAL** avoids interpolating across cuts. BLEND can keep cadence at the cost of mixing unrelated frames.
 

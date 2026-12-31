@@ -65,9 +65,9 @@
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
 #if G6_EXTRAS
-#define MD_VERSION "V1.4.9"
+#define MD_VERSION "V1.5.0"
 #else
-#define MD_VERSION "V1.4.9 SLIM"
+#define MD_VERSION "V1.5.0 SLIM"
 #endif
 #endif
 /* the main page's subtitle in the FSR4 build. It must end left of the sun (x 747): with SLIM the full list would end at
