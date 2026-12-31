@@ -505,6 +505,7 @@ static void ul_start_native(void)
     sw_set("/data/ps5-fg-upscaler-helixsr-k", false);
     sw_set("/data/ps5-fg-upscaler-helixsr-k-hybrid", false);
 #endif
+    sw_set("/data/ps5-fg-upscaler-prism5-fsr31", false); /* Prism5's FSR 3.1.6 (fsr4/prism5_fsr31.inc) */
     sw_set(UL_FLAG_TAA, false);
     sw_set("/data/ps5-fg-upscaler-fsr4", false); /* F4 (fsr4/fsr4_f4.inc): FSR4 rides on GAME TAA, off with it */
     sw_set("/data/ps5-fg-upscaler-fsr4full", false); /* F4c: FSR4 FULL too */

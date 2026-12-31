@@ -99,6 +99,13 @@ static void launch(void) {
 }
 /* is this exact line (up to its note) in settings.txt? "mvfg" = on, "#mvfg" = off */
 static int listed(const char *first) {
+#if !G6_EXTRAS
+    char legacy[] = "trainer\nlook\npatch-weather\npatch-gamegfx\npatch-gfxprobe\nlsfg4\n";
+    int bad = 0;
+    char first_bad[64];
+    CHECK(st_parse(legacy, strlen(legacy), st_new, &bad, first_bad, sizeof(first_bad)) == 1 && !bad &&
+          !strcmp(st_new[0].name, "lsfg4"), "old settings retain LSFG4 and ignore removed switches");
+#endif
     size_t len = 0;
     char *b = slurp(in_dir("settings.txt"), &len);
     if (!b)
@@ -167,11 +174,16 @@ static void test_first_run(void) {
           "first run: settings.txt and settings.applied written, the same bytes");
     CHECK(listed("mvfg") && listed("patch-noblur"), "first run: what is on is listed as on");
     CHECK(listed("#lsfg") && listed("#patch-fps-40") && listed("#testpad"), "first run: known switches listed as off");
+#if G6_EXTRAS
     /* the ViceTuner port: its game patches come from game_patches.h, listed off by default */
     CHECK(listed("#patch-fov-70") && listed("#patch-fov-90") && listed("#patch-qualitylock") && listed("#patch-lodlock"),
           "first run: Field of view 70 / 90, Quality lock and LOD lock listed as off");
     CHECK(listed("#look") && st_not_switch("tr-season") && st_not_switch("tr-weather") && st_not_switch("look.txt"),
           "the look tick's switch listed; the Trainer's picks and look.txt are not switches");
+#else
+    CHECK(!listed("#look") && !listed("#trainer") && !listed("#patch-weather") && !listed("#patch-fov-70") &&
+          !listed("#patch-gfxtab") && !listed("#patch-gamegfx"), "slim settings omit dropped switches");
+#endif
     CHECK(!listed("loader.txt") && !listed("armed.pid") && !listed("autoarm") && !listed("guard") && !listed("presets") &&
               !listed("patches") && !listed("#patches"),
           "first run: logs, locks, markers and data folders are not switches");

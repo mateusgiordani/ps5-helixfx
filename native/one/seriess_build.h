@@ -227,22 +227,7 @@ static inline uint32_t ss_hook_target(const uint8_t *h) {
  * at 0xe7c7f00..07; `c6 05 <rel32> 00` = movb $0, 0xe7c7f00(%rip) reads as 0xe7c7eff) - console, 10/12. OLD's used range
  * ends at 0xe7c7eb4, well below 0xe7c7f00 - 4. */
 #define SS_OLD_USED_END (SS_OLD + 4u * (uint32_t)SS_NROWS)
-/* F4z3 (3.4a): the same test over any list of [lo, hi) ranges; each feature checks only its own words */
-static inline int ss_words_hit_rng(uint32_t va, const uint8_t *b, uint32_t len, const uint32_t (*rng)[2], int n) {
-    for (int k = 0; k < n; k++) {
-        const uint64_t lo = rng[k][0], hi = rng[k][1];
-        if ((uint64_t)va < hi && (uint64_t)va + len > lo) /* writes into them */
-            return 1;
-        for (uint32_t i = 0; i + 4u <= len; i++) {
-            int32_t rel;
-            memcpy(&rel, b + i, 4);
-            const uint64_t to = (uint32_t)((int64_t)va + i + 4 + rel);
-            if (to + 8u > lo && to < hi)
-                return 1;
-        }
-    }
-    return 0;
-}
+#include "patch_ranges.h"
 static const uint32_t SS_RNG_V2[2][2] = {{SS_OLD, SS_OLD_USED_END}, {SS_WORDS_B, SS_WORDS_B + SS_WORDS_B_LEN}};
 static const uint32_t SS_RNG_V3[3][2] = {
     {SS3_OLD, SS3_OLD_USED_END}, {SS3_MASK, SS3_MASK + 16u}, {SS_WORDS_B, SS_WORDS_B + SS_WORDS_B_LEN}};

@@ -2009,7 +2009,11 @@ static bool f4fg_lsfg_done(uint64_t submitted)
 #endif
 #include "fsr4_rstat.inc" /* the OnionHEN overlay's DRAWS and GPU TIME, measured in the game (stat-unit design) */
 #include "fsr4_f4v.inc" /* F4v: the remote screenshot - the display buffer just flipped, saved by mvview's writer */
+#if G6_EXTRAS
 #include "gfxset.inc" /* F4z: the game's graphics settings (the payload's probe) and an A/B record per change */
+#else
+static inline void gs_frame_interval(uint64_t, uint64_t) {}
+#endif
 #endif
 
 static void inline_counters_append(void)

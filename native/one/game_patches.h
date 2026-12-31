@@ -368,6 +368,10 @@ static const uint8_t gp_n14_0[] = {0x01};
 static const struct gp_line gp_l14[] = {
     {0x069743b2, 1, gp_o14_0, gp_n14_0},
 };
+#ifndef G6_EXTRAS
+#define G6_EXTRAS 1
+#endif
+#if G6_EXTRAS
 static const uint8_t gp_o15_0[] = {0x55, 0x41, 0x57};
 static const uint8_t gp_n15_0[] = {0x31, 0xc0, 0xc3};
 static const uint8_t gp_o15_1[] = {0x48, 0x8b, 0x74, 0xd6, 0x08, 0x48, 0x8d, 0x3c, 0xbf, 0x31, 0xd2, 0x44, 0x0f, 0xb7, 0x4c, 0xfe, 0x10, 0x41, 0xf7, 0xf1, 0x41, 0x89, 0x57, 0x08, 0x4c, 0x8b, 0x44, 0xfe, 0x08, 0x48, 0x8b, 0x3d, 0x63, 0xfc, 0x2a, 0x0c, 0x41, 0x8b, 0x04, 0x90, 0x48, 0x8d, 0x34, 0x80, 0x8d, 0x42, 0xff};
@@ -712,6 +716,7 @@ static const struct gp_line gp_l30[] = {
     {0x0663a359, 8, gp_o30_11, gp_n30_11},
     {0x0663a367, 8, gp_o30_12, gp_n30_12},
 };
+#endif
 static const struct gp_patch GP_PATCHES[] = {
     {"fps-unlock", "60 FPS", 3, gp_l0},
     {"fps-full", "Full refresh (60 Hz: 60 cap, 120 Hz: uncapped)", 6, gp_l1},
@@ -728,6 +733,7 @@ static const struct gp_patch GP_PATCHES[] = {
     {"fx-lifetime", "L3+R3 effect image lifetimes (render below output)", 2, gp_l12},
     {"skipintro", "Skip intro logos", 2, gp_l13},
     {"closefix", "Close game fix", 1, gp_l14},
+#if G6_EXTRAS
     {"weather", "Dynamic weather", 3, gp_l15},
     {"weather-story", "Story Mode Weather Fix", 2, gp_l16},
     {"fov-70", "Field of view 70 %", 7, gp_l17},
@@ -744,7 +750,8 @@ static const struct gp_patch GP_PATCHES[] = {
     {"nolensflare", "No lens flare", 3, gp_l28},
     {"qualitylock", "Quality lock (no shadow cuts in action)", 23, gp_l29},
     {"lodlock", "LOD lock (no draw-distance cuts at speed)", 13, gp_l30},
+#endif
 };
-#define GP_COUNT 31
+#define GP_COUNT ((int)(sizeof(GP_PATCHES) / sizeof(GP_PATCHES[0])))
 #define GP_LINE_MAX 506 /* the longest line, bytes */
 #define GP_NLINES_MAX 44 /* the most lines of one patch */

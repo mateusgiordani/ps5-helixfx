@@ -8,6 +8,9 @@
  *   - none switched on: placed as before, said so.
  *   bash native/one/tests/run_cave_psp_test.sh */
 #define _GNU_SOURCE
+#ifndef G6_EXTRAS
+#define G6_EXTRAS 1
+#endif
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -82,10 +85,12 @@ static char g_vp[300]; /* VI-Patch's files (user_patches.inc): nothing of them i
 #include "../fingerprint.h"
 #include "../game_patches.h"
 #include "../user_patches.inc"
+#if G6_EXTRAS
 static int gt_wanted(void) { return 0; } /* gfxtab.inc / gfxprobe.inc: their switches, off here (cave.inc asks, F4z2) */
 static int gpb_wanted(void) { return 0; }
 static int gp_model(int64_t *mib) { *mib = 12800; return 1; } /* F4z3: cave.inc asks whether the Series X key test wants its net */
 static int ss_keyx_wanted(int model) { (void)model; return 0; }
+#endif
 #include "../cave.inc"
 
 static int g_fail;
@@ -147,12 +152,14 @@ static void check_clear(uint32_t va, uint32_t len, const char *what) {
     for (int k = 0; k < 3; k++)
         CHECK(!overlaps(g_cl[k].va, g_cl[k].len, va - CL_MARGIN, len + 2 * CL_MARGIN), "%s at %#x clear of %s",
               g_cl[k].name, g_cl[k].va, what);
+#if G6_EXTRAS
     if (g_gt_va)
         CHECK(!overlaps(g_gt_va, GT_LEN, va - CL_MARGIN, len + 2 * CL_MARGIN), "the tab at %#x clear of %s", g_gt_va,
               what);
     if (g_gpb_va)
         CHECK(!overlaps(g_gpb_va, GPB_LEN, va - CL_MARGIN, len + 2 * CL_MARGIN), "the probe at %#x clear of %s",
               g_gpb_va, what);
+#endif
 }
 
 #define BIG_VA 0x8f69300u /* the padding's first 4 KiB */
@@ -181,8 +188,8 @@ int main(void) {
     { /* the pieces' sizes cave.inc hands the room gate and the VI-Patch list, in vp_room.h's order */
         uint32_t sz[VP_NPIECES];
         one_cave_sizes(sz);
-        CHECK(sz[VP_P_HOOK] == 3877u && sz[VP_P_LOADER] == 2068u && sz[VP_P_COUNTERS] == 53u && sz[VP_P_TAB] == 303u &&
-                  sz[VP_P_PROBE] == 36u && sz[VP_P_SERIESS] == 181u && sz[VP_P_KEYNET] == 51u,
+        CHECK(sz[VP_P_HOOK] == 3877u && sz[VP_P_LOADER] == 2068u && sz[VP_P_COUNTERS] == 53u && sz[VP_P_TAB] == G6_EXTRAS * 303u &&
+                  sz[VP_P_PROBE] == G6_EXTRAS * 36u && sz[VP_P_SERIESS] == G6_EXTRAS * 181u && sz[VP_P_KEYNET] == G6_EXTRAS * 51u,
               "one_cave_sizes: %u %u %u %u %u %u %u", sz[0], sz[1], sz[2], sz[3], sz[4], sz[5], sz[6]);
     }
     static char xml[64 * 1024];

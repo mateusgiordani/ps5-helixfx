@@ -125,7 +125,11 @@ cp "$M3/dispatch_spv.h" /tmp/dispatch_spv.h
 cp "$M3/dispatch_img_spv.h" /tmp/dispatch_img_spv.h   # probes/c0-images (gen_img_spv_h.py)
 cp "$M3/golden_c0.h" /tmp/golden_c0.h                 # the golden c0 stage (gen_golden_h.py)
 cp "$M3/replica_spv.h" /tmp/replica_spv.h             # the mipmaps mini-replica (replica/gen_replica_spv_h.py)
+G6_EXTRAS=${G6_EXTRAS:-1}
+case "$G6_EXTRAS" in 0|1) ;; *) echo "G6_EXTRAS must be 0 or 1" >&2; exit 2 ;; esac
 echo "#define G6_ZEROCOPY $G6_ZEROCOPY" > /tmp/g6_build_config.h
+sed -i "1i#define G6_EXTRAS $G6_EXTRAS" /tmp/heap.cpp
+echo "#define G6_EXTRAS $G6_EXTRAS" >> /tmp/g6_build_config.h
 # G6_BRINGUP_ONLY=1: module loads + brings up LSFG (76 pipelines) + marker, then returns WITHOUT arming
 # the frame loop - the 13.00 foundation test (run under m2inj-add0, which keeps the picture).
 echo "#define G6_BRINGUP_ONLY ${G6_BRINGUP_ONLY:-0}" >> /tmp/g6_build_config.h
@@ -158,9 +162,15 @@ echo "#define G6_HELIXSR_BYOF $G6_HELIXSR_BYOF" >> /tmp/g6_build_config.h
 echo "#define G6_HELIXSR_BYOF_ONLY $G6_HELIXSR_BYOF_ONLY" >> /tmp/g6_build_config.h
 echo "#define G6_HELIXSR_K_BYOF $G6_HELIXSR_K_BYOF" >> /tmp/g6_build_config.h
 # HELIXSR E FAST (fsr4/hx_fast.inc): Model E's 1440p packs with K Hybrid's finish passes, so both parts must be built
+echo "#define G6_NATIVE_TAB ${G6_NATIVE_TAB:-0}" >> /tmp/g6_build_config.h
 G6_HX_FAST=0
 if [ "$G6_HELIXSR_BYOF" = 1 ] && [ "$G6_HELIXSR_K_BYOF" = 1 ]; then G6_HX_FAST=1; fi
 echo "#define G6_HX_FAST $G6_HX_FAST" >> /tmp/g6_build_config.h
+# Prism5's FSR 3.1.6 (fsr4/prism5_fsr31.inc): defaults to E FAST's build setting.
+# Canonical builds embed compressed shaders. Runtime off skips Prism5 pipeline compilation and pool allocation.
+G6_PRISM5_FSR31=${G6_PRISM5_FSR31:-$G6_HX_FAST}
+if [ "$G6_HX_FAST" != 1 ]; then G6_PRISM5_FSR31=0; fi
+echo "#define G6_PRISM5_FSR31 $G6_PRISM5_FSR31" >> /tmp/g6_build_config.h
 # the dark-spot fix in front of HelixSR Model E (fsr4/hx_df.inc, hx_df.comp): on with BYOF unless G6_HX_DF=0; never with
 # the stability test below (both would own Model E's colour input)
 G6_HX_DF=${G6_HX_DF:-$G6_HELIXSR_BYOF}
@@ -192,8 +202,10 @@ if [ "${G6_FSR4_F4:-0}" = 1 ]; then
   cp "$M3/fsr4/ab_compare.h" /tmp/ab_compare.h  # the warm hold, the compare button, the one-reset hold (host-tested)
   cp "$M3/fsr4/f5_pick.h" /tmp/f5_pick.h  # F5: Frame gen's memory tier beside FSR4, the generated frames a block carries (host-tested)
   cp "$M3/fsr4/f4o_pick.h" /tmp/f4o_pick.h  # F4o: one generator at a time - free the one the row left, then build (host-tested)
-  cp "$M3/gfxset.inc" /tmp/gfxset.inc  # F4z: the game's graphics settings (the payload's probe) + A/B records, after fsr4_f4v.inc
-  cp "$M3/gfxset_rows.h" /tmp/gfxset_rows.h  # ... its 108 rows (native/tools/gen_gfxset.py)
+  if [ "$G6_EXTRAS" = 1 ]; then
+    cp "$M3/gfxset.inc" /tmp/gfxset.inc  # F4z: the game's graphics settings (the payload's probe) + A/B records, after fsr4_f4v.inc
+    cp "$M3/gfxset_rows.h" /tmp/gfxset_rows.h  # ... its 108 rows (native/tools/gen_gfxset.py)
+  fi
   cp "$M3/fsr4/rstat_pm4.h" /tmp/rstat_pm4.h  # ... the frame's chain walk (host-tested)
   cp "$M3/fsr4/rstat_gpu.h" /tmp/rstat_gpu.h  # ... GPU TIME from the timestamps, the status keys (host-tested)
   if [ "$G6_HELIXSR_BYOF_ONLY" = 1 ]; then
@@ -234,6 +246,7 @@ PY
       cp "$M3/fsr4/helixsr_k_f4.inc" /tmp/helixsr_k_f4.inc
       cp "$M3/fsr4/hxk_easu_spv.h" "$M3/fsr4/hxk_spatial_spv.h" /tmp/
       cp "$M3/fsr4/hx_finish.inc" /tmp/hx_finish.inc  # 1440p to 4K, for K Hybrid and E FAST
+      cp "$M3/fsr4/prism5_fsr31.inc" "$M3/fsr4/prism5_fsr31_spv.h" /tmp/  # Prism5's FSR 3.1.6 (G6_PRISM5_FSR31)
       cp "$M3/fsr4/hxk_ls1_spv.h" "$M3/fsr4/ls1_byof.h" /tmp/
       glslangValidator -V --target-env vulkan1.1 --vn hxk_par_copy_spv "$M3/fsr4/hxk_par_copy.comp" -o /tmp/hxk_par_copy_spv.h || exit 1
     fi
@@ -254,6 +267,7 @@ if [ "${G6_FSR4_F1:-0}" = 1 ]; then
   cp "$M3/fsr4/fsr4_f1_data.h" /tmp/fsr4_f1_data.h
   cp "$M3/fsr4/fsr4_f2.inc" /tmp/fsr4_f2.inc  # F2/F3, included by fsr4_f1.inc
 fi
+cp "$M3/f4w_guard.h" "$M3/f4w_guard.inc" /tmp/
 cp "$M3/mvfg.inc" /tmp/mvfg.inc           # motion-vector frame generation (included only with G6_MVFG=1)
 if [ "$G6_FSR3" = 1 ]; then
   # F4s (G6_FSR4_FG=1): the passes for a 960x540 vector field, fsr3_spv_f4s.h (gen_fsr3_spv_h.sh with FSR3_MW=960
@@ -276,26 +290,34 @@ if [ "$G6_FSR3" = 1 ]; then
   cp "$M3/fsr3.inc" /tmp/fsr3.inc
   python3 "$M3/pack_spv.py" "$M3/$fsr3_hdr" /tmp/fsr3_spv.h
 fi
+cp "$M3/menu_commit.inc" /tmp/menu_commit.inc
 cp "$M3/menu.inc" /tmp/menu.inc           # the in-game menu (included by the inline loop)
+cp "$M3/menu_preset.h" /tmp/menu_preset.h
 cp "$M3/menu_draw.h" /tmp/menu_draw.h     # its look + compositing (no console code; menu_preview.py runs it on a PC)
+cp "$M3/menu_zero_strip.h" /tmp/menu_zero_strip.h # v1.5b: the overlay's opt-in sizes (host-tested)
+cp "$M3/hxtab_sync.h" /tmp/hxtab_sync.h   # v1.5b: the native Settings tab's mailbox, shared with the payload
+cp "$M3/hxtab_menu.inc" /tmp/hxtab_menu.inc # ... and its half in the menu
 cp "$M3/menu_font.h" /tmp/menu_font.h     # its text (gen_menu_font.py from DejaVu Sans)
 cp "$M3/menu_key.h" /tmp/menu_key.h       # the Menu button row: the shortcut's values and pad logic (menu_draw.h; host-tested)
-cp "$M3/menu_tr.h" /tmp/menu_tr.h         # the Trainer page's rows (menu_draw.h)
-cp "$M3/menu_tr.inc" /tmp/menu_tr.inc     # its pad and values (menu.inc)
-cp "$M3/trainer.inc" /tmp/trainer.inc     # the Trainer: clock words, script tick, natives (menu.inc)
-cp "$M3/menu_lk.h" /tmp/menu_lk.h         # the LOOK & WORLD page's rows (menu_draw.h; ViceTuner port)
-cp "$M3/menu_lk.inc" /tmp/menu_lk.inc     # its pad, values and worker half (menu.inc)
-cp "$M3/lookfx.inc" /tmp/lookfx.inc       # the look tick: thunk, lk_apply, the table (menu.inc)
-cp "$M3/vt_look.h" /tmp/vt_look.h         # ViceTuner's looks and table builder (menu_lk.h)
-cp "$NATIVE/one/look_rows.h" /tmp/look_rows.h # the look tick's site and handshake, shared with the payload
-cp "$NATIVE/one/trainer_rows.h" /tmp/trainer_rows.h   # the Trainer's addresses and ids, shared with the payload
-cp "$NATIVE/one/trainer_holds.h" /tmp/trainer_holds.h # round 2: the holds planner (menu_tr.h, trainer.inc; host-tested)
-# F4z2: the Series S rows and the own-choices file, shared with the payload (native/one): flat beside menu_draw.h and
-# gfxset.inc, which take "../one/..." in the tree and the flat name here (__has_include)
-cp "$NATIVE/one/seriess_build.h" /tmp/seriess_build.h
-cp "$NATIVE/one/seriess_rows.h" /tmp/seriess_rows.h   # native/tools/gen_seriess.py
-cp "$NATIVE/one/gamegfx_file.h" /tmp/gamegfx_file.h
-cp "$NATIVE/one/ssk_build.h" /tmp/ssk_build.h   # F4z3: the Series X key test's word (gfxset.inc reads KEYHIT)
+if [ "$G6_EXTRAS" = 1 ]; then
+  cp "$M3/menu_tr.h" /tmp/menu_tr.h         # the Trainer page's rows (menu_draw.h)
+  cp "$M3/menu_tr.inc" /tmp/menu_tr.inc     # its pad and values (menu.inc)
+  cp "$M3/trainer.inc" /tmp/trainer.inc     # the Trainer: clock words, script tick, natives (menu.inc)
+  cp "$M3/menu_lk.h" /tmp/menu_lk.h         # the LOOK & WORLD page's rows (menu_draw.h; ViceTuner port)
+  cp "$M3/menu_lk.inc" /tmp/menu_lk.inc     # its pad, values and worker half (menu.inc)
+  cp "$M3/lookfx.inc" /tmp/lookfx.inc       # the look tick: thunk, lk_apply, the table (menu.inc)
+  cp "$M3/vt_look.h" /tmp/vt_look.h         # ViceTuner's looks and table builder (menu_lk.h)
+  cp "$NATIVE/one/look_rows.h" /tmp/look_rows.h # the look tick's site and handshake, shared with the payload
+  cp "$NATIVE/one/trainer_rows.h" /tmp/trainer_rows.h   # the Trainer's addresses and ids, shared with the payload
+  cp "$NATIVE/one/trainer_holds.h" /tmp/trainer_holds.h # round 2: the holds planner (menu_tr.h, trainer.inc; host-tested)
+  # F4z2: the Series S rows and the own-choices file, shared with the payload (native/one): flat beside menu_draw.h and
+  # gfxset.inc, which take "../one/..." in the tree and the flat name here (__has_include)
+  cp "$NATIVE/one/patch_ranges.h" /tmp/patch_ranges.h
+  cp "$NATIVE/one/seriess_build.h" /tmp/seriess_build.h
+  cp "$NATIVE/one/seriess_rows.h" /tmp/seriess_rows.h   # native/tools/gen_seriess.py
+  cp "$NATIVE/one/gamegfx_file.h" /tmp/gamegfx_file.h
+  cp "$NATIVE/one/ssk_build.h" /tmp/ssk_build.h   # F4z3: the Series X key test's word (gfxset.inc reads KEYHIT)
+fi
 cp "$NATIVE/one/fan_switch.h" /tmp/fan_switch.h   # F5f: the Fan row's values and switches (menu_draw.h; shared with sensors.inc)
 # the VI-Patch page (menu_draw.h md_vp_*): VI-Patch's entries table and the code room check, shared with the payload
 # (native/one/user_patches.inc); vp_room.h takes cave_layout.h beside it

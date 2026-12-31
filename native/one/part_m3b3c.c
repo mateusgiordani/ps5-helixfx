@@ -11,6 +11,12 @@ void one_sandbox_diag(char *buf, size_t cap);
 /* VI-Patch step 2 (ps5fg.c codemem.inc): 1 = the module loader is already in code memory (the first stage read it
  * there), so m3b3c writes nothing into the game's code at the world */
 #define M3B3C_PRELOADED one_codemem_preloaded
+#if G6_NATIVE_TAB
+/* v1.5b: while module_start runs - the module's mailbox answered (ps5fg.c hxtab_live.inc; off without
+ * /data/ps5-fg-native-tab) */
+#define M3B3C_WAIT_POLL one_native_tab_poll
+void one_native_tab_poll(int pid, uintptr_t ldbase, uint64_t size);
+#endif
 #define main m3b3c_main
 int m3b3c_main(void);
 #include "m3b3c.c"

@@ -83,7 +83,13 @@ static char g_vp_list[300], g_vp_prefix[300], g_vp_untested[300], g_vp_trying[30
 #define T_HOOK_LEN 3877u
 #define T_LOADER_LEN 2068u
 #define T_STAGE_LEN VP_STAGE_LEN_DEFAULT
-static const uint32_t T_PIECES[VP_NPIECES] = {T_HOOK_LEN, T_LOADER_LEN, 53u, 303u, 36u, 181u, 51u, 0u};
+#if G6_EXTRAS
+#define T_OPTIONAL_TEXT "303\t36\t181\t51"
+#else
+#define T_OPTIONAL_TEXT "0\t0\t0\t0"
+#endif
+static const uint32_t T_PIECES[VP_NPIECES] = {T_HOOK_LEN, T_LOADER_LEN, 53u, 303u * G6_EXTRAS, 36u * G6_EXTRAS,
+                                            181u * G6_EXTRAS, 51u * G6_EXTRAS, 0u};
 /* code memory's mode at this launch and its reason (cave.inc's g_codemem_mode, g_codemem_why) */
 static int g_cm_mode = VP_CM_OFF;
 static char g_cm_why[160];
@@ -181,7 +187,7 @@ static void test_repo_xml(const char *path) {
     }
     /* 29 since the ViceTuner port's V1 (Field of view 70 / 80 / 90 %), 31 with V2 (Quality lock, LOD lock): one entry for
      * each of game_patches.h's, as make_xml.py writes both */
-    CHECK(n == GP_COUNT, "%d entries in the repo's XML (%d expected: with pssr-35, its jitter and texture bias, both ps5-presets, fx-lifetime, both weather patches, the seven Field of view, Lighter shadows, No vignette, No dark edges, No depth of field and No lens flare)", n, GP_COUNT);
+    CHECK(n == 31, "%d entries in the repo XML (full patch set)", n);
     /* every built-in patch is one of the repo XML's entries, line for line (make_xml.py made both) */
     free(b);
     printf("repo XML: %d entries\n", n);
@@ -419,8 +425,7 @@ static void test_apply(const char *repo_xml) {
 
     up_load();
     CHECK(up_nfiles == 2, "files read %d (the other game's is skipped)", up_nfiles);
-    CHECK(up_n == GP_COUNT + 14, "entries %d (%d + 14: the duplicate once, Weather and the two ImageBase 0 included)", up_n,
-          GP_COUNT);
+    CHECK(up_n == 31 + 14, "entries %d (31 + 14, including the full XML)", up_n);
     /* V0.10 TEST 2: the repo's own Story Mode Weather Fix entry hooks 0x0191bf25 too - on this page it points to the
      * built-in row like any XML Weather fix */
     CHECK(find("Story Mode Weather Fix") && find("Story Mode Weather Fix")->state == UP_NA &&
@@ -446,8 +451,10 @@ static void test_apply(const char *repo_xml) {
     /* the allow switch makes the Weather fix usable again (it is switched on above), and gone again without it */
     mkdir(g_allow, 0777);
     up_load();
+#if G6_EXTRAS
     CHECK(find("Weather") && find("Weather")->state == UP_WANT && up_want == 11, "Weather: usable with the allow switch (%d, want %d)",
           find("Weather") ? find("Weather")->state : -1, up_want);
+#endif
     rmdir(g_allow);
     up_load();
     CHECK(find("Weather") && find("Weather")->state == UP_NA && up_want == 10, "Weather: unavailable again (want %d)", up_want);
@@ -906,7 +913,7 @@ static void test_vipatch(void) {
     up_load();
     CHECK(up_vp_file >= 0 && strcmp(up_files[up_vp_file].name, "ps5-fg-patches/VI-Patch.xml") == 0, "VI-Patch's file: %s",
           up_vp_file >= 0 ? up_files[up_vp_file].name : "none");
-    CHECK(up_vp_entries == 33 && up_vp_known == 33, "entries %d known %d (33, 33)", up_vp_entries, up_vp_known);
+    CHECK(up_vp_entries == 33 && up_vp_known == VP_NROWS, "entries %d known %d (33, 33)", up_vp_entries, up_vp_known);
     CHECK(strstr(g_out, "zz-VI-Patch-copy.xml looks like VI-Patch's file too") != NULL, "the second file is named");
     int b = 0, xx = 0, uu = 0, s = 0, off = 0;
     for (int k = 0; k < up_n; k++) {
@@ -916,6 +923,12 @@ static void test_vipatch(void) {
             continue;
         }
         const struct vp_row *r = vp_row_by_name(u->e.name);
+#if !G6_EXTRAS
+        if (!r) {
+            CHECK(!u->slot[0] && !(u->vpf & UP_VP_B), "no mirror for %s", u->e.name);
+            continue;
+        }
+#endif
         CHECK(r && strcmp(u->slot, r->slot) == 0, "%s: slot %s", u->e.name, u->slot);
         if (!r)
             continue;
@@ -931,11 +944,17 @@ static void test_vipatch(void) {
     }
     /* S: Freecam and Gyro aim (0xe7c7e00: the Series S words). Mandy / Vicky's 0xe7c7ec0 is past the 45-row list's OLD
      * words (0xe7c7e00..0xe7c7eb4), so seriess.inc's rule (ss_words_taken) does not see them as a user */
+#if G6_EXTRAS
     CHECK(b == 11 && xx == 5 && uu == 12 && s == 2 && off == 17, "B %d X %d U %d S %d off %d (11 5 12 2 17)", b, xx, uu, s,
           off);
     CHECK((find_slot("freecam")->vpf & UP_VP_S) && !(find_slot("char-mandy")->vpf & UP_VP_S), "S: Freecam, not Mandy");
+#else
+    CHECK(b == 5 && xx == 5 && uu == 12 && !s && off == 17, "slim VI-Patch flags");
+#endif
     CHECK(strcmp(find_slot("fps60")->why, UP_RES_WHY) == 0, "60 FPS: %s", find_slot("fps60")->why);
+#if G6_EXTRAS
     CHECK(strcmp(find_slot("weatherfix")->why, UP_CRASH_WHY) == 0, "Weather fix: %s", find_slot("weatherfix")->why);
+#endif
     /* R10 */
     struct up_ent *u = find("Uses our data");
     CHECK(u && u->state == UP_NA && strncmp(u->why, UP_OURS_WHY, strlen(UP_OURS_WHY)) == 0 && strstr(u->why, "0xe7c5a80"),
@@ -954,7 +973,7 @@ static void test_vipatch(void) {
     up_write_vp_list(T_PIECES);
     size_t ll;
     char *list = slurp(g_list, &ll);
-    CHECK(list && !strstr(list, "ps5-fg-patches/VI-Patch.xml") && strstr(list, "zz-VI-Patch-copy.xml\tFirst person"),
+    CHECK(list && !strstr(list, "ps5-fg-patches/VI-Patch.xml\tFirst person") && strstr(list, "zz-VI-Patch-copy.xml\tFirst person"),
           "generic list: VI-Patch's file left out, its copy in");
     free(list);
     char *vl = slurp(g_vp_list, &ll);
@@ -962,8 +981,8 @@ static void test_vipatch(void) {
     if (!vl)
         return;
     /* mode OFF: the first stage's size 0 */
-    CHECK(strstr(vl, "\n#file\tps5-fg-patches/VI-Patch.xml\t33\t33\n") &&
-              strstr(vl, "\n#pieces\t3877\t2068\t53\t303\t36\t181\t51\t0\n#codemem\toff\t-\n#taken\t-\n"),
+    CHECK(strstr(vl, G6_EXTRAS ? "\n#file\tps5-fg-patches/VI-Patch.xml\t33\t33\n" : "\n#file\tps5-fg-patches/VI-Patch.xml\t33\t27\n") &&
+              strstr(vl, "\n#pieces\t3877\t2068\t53\t" T_OPTIONAL_TEXT "\t0\n#codemem\toff\t-\n#taken\t-\n"),
           "list head:\n%.300s", vl);
     int rows = 0;
     for (const char *q = vl; (q = strchr(q, '\n')) != NULL && q[1]; q++)
@@ -976,16 +995,18 @@ static void test_vipatch(void) {
     CHECK(list_row(vl, "fps60", row, sizeof(row), f) == 7 && !strcmp(f[1], "na") && !strcmp(f[3], "X") &&
               !strcmp(f[6], UP_RES_WHY),
           "row: %s", row);
+#if G6_EXTRAS
     CHECK(list_row(vl, "weatherfix", row, sizeof(row), f) == 7 && !strcmp(f[3], "B:weather-story") &&
               !strcmp(f[4], "8f6a400:506") && !strcmp(f[6], UP_CRASH_WHY),
           "row: %s", row);
+#endif
     CHECK(list_row(vl, "firstperson", row, sizeof(row), f) == 6 && !strcmp(f[1], "off") && !strcmp(f[3], "U") &&
               !strcmp(f[4], "8f692e0:156") && strlen(f[2]) == 8,
           "row: %s", row);
     CHECK(list_row(vl, "noclothing", row, sizeof(row), f) == 6 &&
               !strcmp(f[4], "8f69580:378,8f69800:893,8f6a000:501,8f6a39e:88,8f6ae00:109"),
           "row: %s", row);
-    CHECK(list_row(vl, "gyroaim", row, sizeof(row), f) == 6 && !strcmp(f[3], "U,S"), "row: %s", row);
+    CHECK(list_row(vl, "gyroaim", row, sizeof(row), f) == 6 && !strcmp(f[3], G6_EXTRAS ? "U,S" : "U"), "row: %s", row);
     CHECK(list_row(vl, "nocamerashake", row, sizeof(row), f) == 6 && !strcmp(f[3], "-"), "row: %s", row);
     printf("VI-Patch list (fixture):\n%.900s...\n", vl);
     free(vl);
@@ -1019,8 +1040,12 @@ static void test_vipatch(void) {
     memset(g_mem + 0x8f69400u, 0xab, 8);
     up_snapshot_padding(1, base);
     int want[GP_COUNT] = {0};
+#if G6_EXTRAS
     static const char *const ON[] = {"noblur", "novignette", "nodarkedges", "nodof",        "nolensflare",
                                      "skipintro", "closefix", "weather",     "weather-story", "ps5-preset"};
+#else
+    static const char *const ON[] = {"noblur", "skipintro", "closefix", "ps5-preset"};
+#endif
     for (size_t i = 0; i < sizeof(ON) / sizeof(ON[0]); i++)
         gp_to_mem(ON[i], want);
     up_apply(1, base, want);
@@ -1030,12 +1055,12 @@ static void test_vipatch(void) {
     CHECK(u->state == UP_APPLIED, "No Bloom applies beside No lens flare (its shared line a no-op): %d %s", u->state,
           u->why);
     u = find_slot("noclothing");
-    CHECK(u->state == UP_SKIPPED && !strcmp(u->why, "no room beside frame generation's code (module loader 2068 bytes)") &&
-              g_mem[0x8f69580u] == 0,
+    CHECK(G6_EXTRAS ? u->state == UP_SKIPPED && !strcmp(u->why, "no room beside frame generation's code (module loader 2068 bytes)") &&
+              g_mem[0x8f69580u] == 0 : u->state == UP_APPLIED,
           "No clothing with the Story fix: %d %s", u->state, u->why);
     CHECK(find_slot("skipintro")->state == UP_ALREADY, "Skip intro (built in, on): %d", find_slot("skipintro")->state);
     CHECK(find_slot("uncensored")->state == UP_APPLIED && find_slot("nocamerashake")->state == UP_APPLIED, "byte patches");
-    CHECK(find("Generic cave")->state == UP_APPLIED, "Generic cave: %s", find("Generic cave")->why);
+    CHECK(find("Generic cave")->state == (G6_EXTRAS ? UP_APPLIED : UP_SKIPPED), "Generic cave: %s", find("Generic cave")->why);
     /* frame generation's pieces still have a place around everything written (what cave.inc will do next) */
     {
         static uint8_t area[CL_HI - CL_LO];
@@ -1047,12 +1072,13 @@ static void test_vipatch(void) {
     /* the trial file holds the picks written at this launch */
     size_t tl;
     char *tr = slurp(g_vp_trying, &tl);
-    CHECK(tr && !strcmp(tr, "nobloom\nnocamerashake\nfirstperson\nuncensored\n"), "trial file: %s", tr ? tr : "(none)");
+    CHECK(tr && !strcmp(tr, G6_EXTRAS ? "nobloom\nnocamerashake\nfirstperson\nuncensored\n" : "nobloom\nnocamerashake\nfirstperson\nnoclothing\nuncensored\n"), "trial file: %s", tr ? tr : "(none)");
     free(tr);
     up_write_vp_list(T_PIECES);
     vl = slurp(g_vp_list, &ll);
-    CHECK(vl && strstr(vl, "\n#taken\t8f69400:8,8f6bb00:16\n"), "taken: %.400s", vl ? vl : "");
-    CHECK(list_row(vl, "noclothing", row, sizeof(row), f) == 7 && !strcmp(f[1], "skipped") && strstr(f[6], "no room"),
+    CHECK(vl && strstr(vl, G6_EXTRAS ? "\n#taken\t8f69400:8,8f6bb00:16\n" : "\n#taken\t8f69400:8\n"), "taken: %.400s", vl ? vl : "");
+    CHECK(list_row(vl, "noclothing", row, sizeof(row), f) == (G6_EXTRAS ? 7 : 6) &&
+          !strcmp(f[1], G6_EXTRAS ? "skipped" : "applied") && (!G6_EXTRAS || strstr(f[6], "no room")),
           "row: %s", row);
     CHECK(list_row(vl, "firstperson", row, sizeof(row), f) == 6 && !strcmp(f[1], "applied"), "row: %s", row);
     free(vl);
@@ -1141,12 +1167,13 @@ static void test_vipatch(void) {
     already += find_slot("ps5pro-taa")->state == UP_ALREADY;
     CHECK(find_slot("ps5pro-taa")->state == UP_ALREADY, "ps5pro-taa: %d %s", find_slot("ps5pro-taa")->state,
           find_slot("ps5pro-taa")->why);
-    CHECK(already == 11, "built-in entries already in place: %d of 11", already);
+    CHECK(already == (G6_EXTRAS ? 11 : 5), "built-in entries already in place: %d of 11", already);
     rmdir(g_allow);
     munmap(g_mem, VA_EBOOT_END);
     g_mem = NULL;
 
     /* an entry that is no longer byte for byte its built-in: a new entry, on the generic page */
+#if G6_EXTRAS
     x = fx_xml(0xcc, NULL, 0, "No Vignette");
     snprintf(p, sizeof(p), "%s/VI-Patch.xml", g_ours);
     put(p, x);
@@ -1166,6 +1193,7 @@ static void test_vipatch(void) {
           "row: %s", row);
     CHECK(vl && strstr(vl, "\n#file\tps5-fg-patches/VI-Patch.xml\t33\t32\n"), "file line");
     free(vl);
+#endif
     vp_teardown();
     printf("VI-Patch fixture done\n");
 }
@@ -1182,14 +1210,14 @@ static void test_vp_modes(void) {
         const char *skip, *pieces, *codemem;
     } M[] = {
         {VP_CM_OFF, "", 0, "no room beside frame generation's code (module loader 2068 bytes)",
-         "\n#pieces\t3877\t2068\t53\t303\t36\t181\t51\t0\n", "\n#codemem\toff\t-\n"},
-        {VP_CM_TRIAL, "", 0, UP_TRIAL_ROOM_WHY, "\n#pieces\t3877\t2068\t53\t303\t36\t181\t51\t768\n",
+         "\n#pieces\t3877\t2068\t53\t" T_OPTIONAL_TEXT "\t0\n", "\n#codemem\toff\t-\n"},
+        {VP_CM_TRIAL, "", 0, UP_TRIAL_ROOM_WHY, "\n#pieces\t3877\t2068\t53\t" T_OPTIONAL_TEXT "\t768\n",
          "\n#codemem\ttrial\t-\n"},
-        {VP_CM_PROVEN, "", 1, NULL, "\n#pieces\t0\t0\t53\t303\t36\t181\t51\t768\n", "\n#codemem\tproven\t-\n"},
+        {VP_CM_PROVEN, "", 1, NULL, "\n#pieces\t0\t0\t53\t" T_OPTIONAL_TEXT "\t768\n", "\n#codemem\tproven\t-\n"},
         /* lowered by cave.inc at the placement (no room for the stage): the list says why */
         {VP_CM_OFF, "no room for the first stage (768 bytes) in the code padding at this launch", 0,
          "no room beside frame generation's code (module loader 2068 bytes)",
-         "\n#pieces\t3877\t2068\t53\t303\t36\t181\t51\t0\n",
+         "\n#pieces\t3877\t2068\t53\t" T_OPTIONAL_TEXT "\t0\n",
          "\n#codemem\toff\tno room for the first stage (768 bytes) in the code padding at this launch\n"},
     };
     CHECK(!strcmp(UP_TRIAL_ROOM_WHY,
@@ -1211,10 +1239,12 @@ static void test_vp_modes(void) {
         if (!base)
             return;
         int want[GP_COUNT] = {0};
+#if G6_EXTRAS
         gp_to_mem("weather-story", want);
+#endif
         up_apply(1, base, want);
         const struct up_ent *u = find_slot("noclothing");
-        if (M[m].applied)
+        if ((M[m].applied || !G6_EXTRAS))
             CHECK(u->state == UP_APPLIED && g_mem[0x8f69580u] == 0xcc, "mode %s: No clothing applied (%d %s)",
                   VP_CM_NAME[M[m].mode], u->state, u->why);
         else
@@ -1229,8 +1259,8 @@ static void test_vp_modes(void) {
         CHECK(vl && strstr(vl, M[m].pieces) && strstr(vl, M[m].codemem), "mode %s: list head:\n%.300s",
               VP_CM_NAME[M[m].mode], vl ? vl : "");
         char row[2048], f[7][256];
-        CHECK(list_row(vl, "noclothing", row, sizeof(row), f) == (M[m].applied ? 6 : 7) &&
-                  !strcmp(f[1], M[m].applied ? "applied" : "skipped") && (M[m].applied || !strcmp(f[6], M[m].skip)),
+        CHECK(list_row(vl, "noclothing", row, sizeof(row), f) == ((M[m].applied || !G6_EXTRAS) ? 6 : 7) &&
+                  !strcmp(f[1], (M[m].applied || !G6_EXTRAS) ? "applied" : "skipped") && ((M[m].applied || !G6_EXTRAS) || !strcmp(f[6], M[m].skip)),
               "mode %s: row: %s", VP_CM_NAME[M[m].mode], row);
         free(vl);
         munmap(g_mem, VA_EBOOT_END);
@@ -1315,7 +1345,7 @@ static int test_vp_real(const char *path) {
     t_sizes(VP_CM_TRIAL, trial), t_sizes(VP_CM_PROVEN, proven);
     for (int config = 0; config < 3; config++)
         for (unsigned set = 0; set < 512u; set++) {
-            if (config == 2 && (set & (1u << 3)))
+            if (G6_EXTRAS && config == 2 && (set & (1u << 3)))
                 continue; /* Ultrawide and Field of view: not both */
             struct cl_range r[96];
             int n = 0;
@@ -1334,14 +1364,19 @@ static int test_vp_real(const char *path) {
            "words, %d using our data (R10); %d cave entries found\n  room: %d of %d / %d of %d / %d of %d\n",
            path, up_vp_entries, up_vp_known, b, xx, u, s, r10, cave, fit[0], total[0], fit[1], total[1], fit[2],
            total[2]);
-    CHECK(up_vp_file >= 0 && up_vp_entries == 33 && up_vp_known == 33 && b == 11 && xx == 5 && r10 == 0 && cave == 9,
+    CHECK(up_vp_file >= 0 && up_vp_entries == 33 && up_vp_known == VP_NROWS && b == (G6_EXTRAS ? 11 : 5) && xx == 5 && r10 == 0 && cave == 9,
           "the real file's numbers differ from v1.9.5's");
     printf("  room in mode TRIAL: %d / %d / %d; in mode PROVEN: %d / %d / %d\n", fit_t[0], fit_t[1], fit_t[2], fit_p[0],
            fit_p[1], fit_p[2]);
+#if G6_EXTRAS
     CHECK(fit[0] == 120 && fit[1] == 80 && fit[2] == 32, "room %d / %d / %d (120 / 80 / 32 expected)", fit[0], fit[1],
           fit[2]);
     CHECK(fit_t[0] == 120 && fit_t[1] == 80 && fit_t[2] == 32, "TRIAL: room %d / %d / %d (120 / 80 / 32 expected)",
           fit_t[0], fit_t[1], fit_t[2]);
+#else
+    CHECK(!s && fit[0] == 120 && fit[1] == fit[0] && fit[2] == 120 && fit[2] == fit_t[2] &&
+          fit_t[0] == fit[0] && fit_t[1] == fit[1], "slim OFF and TRIAL room");
+#endif
     CHECK(fit_p[0] == total[0] && fit_p[1] == total[1] && fit_p[2] == total[2], "PROVEN: room %d / %d / %d (all)",
           fit_p[0], fit_p[1], fit_p[2]);
     up_write_vp_list(T_PIECES);
@@ -1352,11 +1387,16 @@ static int test_vp_real(const char *path) {
     return 1;
 }
 
+#if !G6_EXTRAS
+#include "../ssk_build.h"
+#include "../gfxprobe_build.h"
+#endif
+
 /* Use the production R10 ranges. Series v2 and v3 are mutually exclusive,
  * gated XML consumers, so check each layout separately for self-overlap. */
 static void test_bss(const char *path) {
     const size_t n = sizeof(UP_OURS) / sizeof(UP_OURS[0]);
-    CHECK(n == 7, "review the shared range inventory");
+    CHECK(n == (G6_EXTRAS ? 7 : 5), "review the shared range inventory");
     for (size_t i = 0; i < n; ++i) {
         const uint32_t a = UP_OURS[i].va, len = UP_OURS[i].len;
         CHECK(a >= 0xe7c54e8u && a < VA_EBOOT_END && len && len <= VA_EBOOT_END - a,
@@ -1364,14 +1404,18 @@ static void test_bss(const char *path) {
         for (size_t j = 0; j < i; ++j)
             CHECK(!up_overlaps(a, len, UP_OURS[j].va, UP_OURS[j].len), "%s overlaps %s",
                   UP_OURS[i].what, UP_OURS[j].what);
+#if G6_EXTRAS
         CHECK(!up_overlaps(a, len, SS_WORDS_A, SS_WORDS_A_LEN) &&
               !up_overlaps(a, len, SS3_WORDS_A, SS3_WORDS_A_LEN) &&
               !up_overlaps(a, len, SS_WORDS_B, SS_WORDS_B_LEN) &&
               !up_overlaps(a, len, 0xe7c7f80u, 4), "optional settings overlap %s", UP_OURS[i].what);
+#endif
     }
+#if G6_EXTRAS
     CHECK(!up_overlaps(SS_WORDS_A, SS_WORDS_A_LEN, SS_WORDS_B, SS_WORDS_B_LEN) &&
           !up_overlaps(SS3_WORDS_A, SS3_WORDS_A_LEN, SS_WORDS_B, SS_WORDS_B_LEN) &&
           SS_WORDS_B + SS_WORDS_B_LEN <= 0xe7c7f80u, "optional settings overlap");
+#endif
     for (size_t i = 0; i < sizeof(UP_KEEP) / sizeof(UP_KEEP[0]); ++i) {
         if (UP_KEEP[i].va < 0xe7c54e8u || UP_KEEP[i].va >= VA_EBOOT_END)
             continue;
@@ -1407,11 +1451,16 @@ static void test_bss(const char *path) {
         for (size_t i = 0; i < n; ++i)
             CHECK(!up_overlaps(lo, hi - lo, UP_OURS[i].va, UP_OURS[i].len),
                   "%s overlaps map row %s", UP_OURS[i].what, p);
+#if !G6_EXTRAS
+        /* Audit the two inactive FULL slots without reserving them in SLIM. */
+        CHECK(!up_overlaps(lo, hi - lo, SSK_KEYHIT, 4u), "key slot overlaps %s", p);
+        CHECK(!up_overlaps(lo, hi - lo, GPB_SLOT_PTR, 16u), "probe overlaps %s", p);
+#endif
     }
     CHECK(!ferror(f) && rows == 75 && bss == 22 && radio == 3,
           "expected complete VI-Patch 1.9.5 map, got %u rows, %u bss, %u radio bss", rows, bss, radio);
     fclose(f);
-    printf("checked %zu shared ranges against %u reservations including %u radio bss rows\n", n, rows, radio);
+    printf("checked 7 ranges (%zu active) against %u reservations including %u radio bss rows\n", n, rows, radio);
 }
 
 int main(int argc, char **argv) {

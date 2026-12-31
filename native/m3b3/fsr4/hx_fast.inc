@@ -8,6 +8,8 @@
 #define HX_FAST_FLAG "/data/ps5-fg-upscaler-helixsr-fast"
 /* the menu's "1440P to 4K" row, one switch at the most; none: Catmull-Rom, which also runs for a refused pick */
 #define HX_FAST_LANCZOS_FLAG "/data/ps5-fg-hx-fast-finish-lanczos"
+#define HX_FAST_BILINEAR_FLAG "/data/ps5-fg-hx-fast-finish-bilinear"
+#define HX_FAST_SHARP_FLAG "/data/ps5-fg-hx-fast-finish-cr-sharp"
 #define HX_FAST_JINC_FLAG "/data/ps5-fg-hx-fast-finish-jinc"
 #define HX_FAST_EASU_FLAG "/data/ps5-fg-hx-fast-finish-easu"
 #define HX_FAST_LS1_FLAG "/data/ps5-fg-hx-fast-ls1"
@@ -24,10 +26,12 @@ static int hx_fast_finish_pick(void)
 {
     if (sw_on(HX_FAST_LS1_FLAG))
         return hx_fast_ls1_pick() ? HX_FIN_LS1 : HX_FIN_CATMULL_ROM;
-    return sw_on(HX_FAST_LANCZOS_FLAG) ? HX_FIN_LANCZOS2_AR
-           : sw_on(HX_FAST_JINC_FLAG)  ? HX_FIN_JINC2_AR
-           : sw_on(HX_FAST_EASU_FLAG)  ? HX_FIN_EASU
-                                       : HX_FIN_CATMULL_ROM;
+    return sw_on(HX_FAST_BILINEAR_FLAG)  ? HX_FIN_BILINEAR
+           : sw_on(HX_FAST_SHARP_FLAG)   ? HX_FIN_CR_SHARP
+           : sw_on(HX_FAST_LANCZOS_FLAG) ? HX_FIN_LANCZOS2_AR
+           : sw_on(HX_FAST_JINC_FLAG)    ? HX_FIN_JINC2_AR
+           : sw_on(HX_FAST_EASU_FLAG)    ? HX_FIN_EASU
+                                         : HX_FIN_CATMULL_ROM;
 }
 /* f4_defer, then f4_poll */
 static void hx_fast_poll(void)

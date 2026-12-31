@@ -28,6 +28,9 @@
  * module's own direct-memory heap gets no chunks late in the game (2026-11-30: 79 tries, 0 chunks); direct memory at the
  * first opening is only the fallback. */
 #include "menu_draw.h"
+#if G6_NATIVE_TAB
+#include "menu_zero_strip.h" /* v1.5b, opt-in: a 1.1 MiB strip or no overlay at all */
+#endif
 #include "ab_compare.h" /* fsr4/ab_compare.h (setup.sh puts it here): the compare button, the Upscaler row's wait */
 #define G6_HAS_MENU 1 /* lsfg_test.cpp: give the menu its memory at bring-up */
 
@@ -52,6 +55,11 @@ static_assert(MK_L1 == MB_L1 && MK_R1 == MB_R1 && MK_TOUCHPAD == MB_TOUCHPAD && 
 
 static volatile int g_ival[IT_COUNT] = {}; /* every row's value (menu_draw.h IT_*) */
 static volatile bool g_menu_open = false;
+#if G6_NATIVE_TAB
+static int g_mzs = MZS_BASE;
+static bool g_mzs_retry;
+static int menu_mode() { return __atomic_load_n(&g_mzs, __ATOMIC_ACQUIRE); } /* the overlay's size (mzs_mode), decided at bring-up (menu_alloc_vma) */
+#endif
 static volatile int g_menu_page = 0;
 static volatile int g_menu_sel = 0;
 static volatile uint32_t g_menu_change = 1; /* bumped on every visible change (the menu is drawn again) */
@@ -143,7 +151,11 @@ static void flag_set(const char *name, bool on)
 }
 static bool menu_stats_on(void)
 {
+#if G6_NATIVE_TAB
+    return (g_ival[IT_OVERLAY] & OVL_STATS) != 0 && menu_mode() != MZS_ZERO;
+#else
     return (g_ival[IT_OVERLAY] & OVL_STATS) != 0;
+#endif
 }
 /* THE STATUS BANNER (2026-12-03): one or two short lines in the top-right corner (top left until 2026-12-04), in a picture the stats overlay's size,
  * shown whether the overlay is on or not. It says what frame generation is doing when the player has to wait:
@@ -157,7 +169,11 @@ static volatile uint32_t g_note_seq = 0;
 static bool menu_note_on(void)
 {
     const uint64_t t0 = __atomic_load_n(&g_note_t0, __ATOMIC_ACQUIRE);
+#if G6_NATIVE_TAB
+    return t0 != 0 && menu_mode() != MZS_ZERO && TSC_NS(t0, tsc()) < __atomic_load_n(&g_note_ns, __ATOMIC_ACQUIRE);
+#else
     return t0 != 0 && TSC_NS(t0, tsc()) < __atomic_load_n(&g_note_ns, __ATOMIC_ACQUIRE);
+#endif
 }
 static void menu_note(const char *l1, const char *l2, unsigned ms)
 {
@@ -408,16 +424,9 @@ static void vp_load(void)
 /* ---- presets ---- */
 #define MP_BUILTIN 4
 #define MP_USER_MAX 10
-#define MP_MAXNAMES 8
-#define MP_AUTO_VAL -2 /* a player's "key=auto": what AUTO picks on this console */
+#include "menu_preset.h"
 #define MP_DIR "/data/ps5-fg-presets"
 #define MP_LIST "/data/ps5-framegen-logs/ps5-fg-preset-list.txt"
-struct mp_preset
-{
-    char name[16];      /* as the row shows it: capitals, digits, spaces, - . % */
-    char file[48];      /* a player's: its file in MP_DIR */
-    int8_t v[IT_COUNT]; /* -1: the row is left as it is */
-};
 static mp_preset g_mp[MP_BUILTIN + MP_USER_MAX];
 static volatile int g_mp_n = MP_BUILTIN;
 static volatile int g_mp_pick = -1; /* the preset picked last: shown while the rows match it (presets can be alike) */
@@ -427,42 +436,6 @@ static char g_mp_help[2][400];
 static int g_mp_help_i = 0;
 static char g_mp_save_help[240] =
     "Saves these settings as a .txt file in /data/ps5-fg-\npresets/: it joins the Preset row. Share it with others.";
-/* the keys of a preset file, and the values each one takes (in the row's order) */
-struct mp_key
-{
-    const char *key;
-    int id;
-    const char *names[MP_MAXNAMES];
-};
-static const mp_key MP_KEYS[] = {
-#if G6_HELIXSR_K_BYOF
-    {"upscaler", IT_UPSCALER, {"off", "taa", "fsr4", "fsr4full", "helixsr",
-#if G6_HX_FAST
-                               "helixsr-fast",
-#endif
-                               "helixsr-k", "helixsr-k-hybrid"}},
-    {"hybrid-finish", IT_HXK_FINISH, {"easu", "lanczos2-ar", "catmull-rom", "jinc2-ar", "ls1"}},
-#endif
-#if G6_HX_FAST
-    {"fast-finish", IT_HXE_FINISH, {"catmull-rom", "lanczos2-ar", "jinc2-ar", "easu", "ls1"}},
-#endif
-#if G6_HX_DF
-    {"dark-spot-fix", IT_HX_DF, {"off", "low", "med", "high", nullptr, nullptr}},
-#endif
-    {"mode", IT_MODE, {"40-120", "60-120", "30-60", "unlocked", "off", "lock60-fg"}},
-    {"generator", IT_GEN, {"motion", "lsfg", "fsr3", "motion-x", "lsfg4", nullptr}},
-    {"sharpness", IT_RCAS, {"off", "low", "med", "high", nullptr, nullptr}},
-    {"color", IT_COLOR, {"off", "subtle", "vivid", "cinema", nullptr, nullptr}},
-    {"blur", IT_BLUR, {"on", "off", nullptr, nullptr, nullptr, nullptr}},
-    {"hud", IT_HUD, {"detect", "always", "soft", nullptr, nullptr, nullptr}},
-    {"uimask", IT_UIMASK, {"on", "off", "show", nullptr, nullptr, nullptr}},
-    {"scenes", IT_SCENE, {"real", "blend", nullptr, nullptr, nullptr, nullptr}},
-    {"guard", IT_GUARD, {"on", "off", nullptr, nullptr, nullptr, nullptr}},
-    {"flow", IT_FLOW, {"auto", "50", "75", "100", nullptr, nullptr}},
-    {"antilag", IT_ANTILAG, {"off", "on", nullptr, nullptr, nullptr, nullptr}},
-};
-#define MP_NKEYS ((int)(sizeof(MP_KEYS) / sizeof(MP_KEYS[0])))
-
 /* the built-in presets, worked out for this console, screen and output (memory only) */
 static void mp_builtin(int k, mp_preset &p)
 {
@@ -965,6 +938,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
         *render_help = r;
     }
 }
+#if G6_EXTRAS
 /* ---- F4z2 part B: what the Game graphics pages know (menu_draw.h md_gg, md_build_gg_pages) ----
  * The switches the menu writes (Game graphics, Graphics preset) are rows' values like any other; the own choices live
  * here and go to /data/ps5-fg-game-graphics.txt (gamegfx_file.h) from the menu's own thread, off the frame path. The
@@ -1175,6 +1149,7 @@ static void mgg_write_pending(void)
     g_gg_done = want;
     __atomic_store_n(&g_gg_writing, 0, __ATOMIC_RELEASE);
 }
+#endif
 
 #if G6_FSR4_F4
 /* F6g: what the Frame gen row shows while ON - the status line's gens (fsr4_f4.inc) + 1; 0 with none generated now.
@@ -1322,45 +1297,23 @@ static void menu_refresh(void)
 #endif
     /* the VI-Patch page: the built-in rows' code on now (its room), a Game patches row whose change switched a pick
      * off (its help says so), R7 on the Game graphics page */
+#if G6_EXTRAS
     g_vp.bmask = md_vp_bmask_of(g_ival[IT_WSTORY], g_ival[IT_FOV], g_ival[IT_OVERLAY]);
+#else
+    g_vp.bmask = md_vp_bmask_of(0, 0, g_ival[IT_OVERLAY]);
+#endif
     s.vp_note_item = g_vp.note_item;
     s.vp_note_help = g_vp.note_item >= 0 ? g_vp.note[g_vp.note_set & 1] : nullptr;
+#if G6_EXTRAS
     g_gg.vp_s_label = md_vp_series_s(g_vp);
+#endif
     md_build_pages(s);
+#if G6_EXTRAS
     md_build_gg_pages(g_gg); /* F4z2 part B: pages 5-9 */
+#endif
     g_menu_change++;
 }
 
-/* a preset's name as the row can show it: capitals, digits, spaces, - . % (the pill's letters) */
-static void mp_set_name(mp_preset &p, const char *src, size_t len)
-{
-    size_t o = 0;
-    bool space = true;
-    for (size_t i = 0; i < len && src[i] && o < sizeof(p.name) - 1; i++)
-    {
-        char c = src[i];
-        if (c >= 'a' && c <= 'z')
-            c = (char)(c - 32);
-        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '%'))
-            c = ' ';
-        if (c == ' ' && space)
-            continue;
-        space = c == ' ';
-        p.name[o++] = c;
-    }
-    while (o && p.name[o - 1] == ' ')
-        o--;
-    p.name[o] = 0;
-}
-static char *mp_trim(char *s)
-{
-    while (*s == ' ' || *s == '\t' || *s == '\r')
-        s++;
-    size_t n = strlen(s);
-    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r'))
-        s[--n] = 0;
-    return s;
-}
 /* one of the players' presets (the worker): true when it sets anything */
 static bool mp_parse(const char *file, mp_preset &p)
 {
@@ -1371,81 +1324,7 @@ static bool mp_parse(const char *file, mp_preset &p)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "presets: %s cannot be opened\n", path);
         return false;
     }
-    memset(p.v, -1, sizeof(p.v));
-    snprintf(p.file, sizeof(p.file), "%s", file);
-    const char *dot = strrchr(file, '.');
-    mp_set_name(p, file, dot ? (size_t)(dot - file) : strlen(file));
-    int set = 0, line_no = 0;
-    char *next = nullptr;
-    for (char *line = buf; line && *line; line = next)
-    {
-        next = strchr(line, '\n');
-        if (next)
-            *next++ = 0;
-        line_no++;
-        char *t = mp_trim(line);
-        char *eq = strchr(t, '=');
-        if (!*t || *t == '#' || !eq)
-            continue;
-        *eq = 0;
-        char *hash = strchr(eq + 1, '#'); /* a comment after the value */
-        if (hash)
-            *hash = 0;
-        char *key = mp_trim(t), *val = mp_trim(eq + 1);
-        for (char *c = key; *c; c++)
-            *c = (char)(*c >= 'A' && *c <= 'Z' ? *c + 32 : *c);
-        if (strcmp(key, "name") == 0)
-        {
-            mp_set_name(p, val, strlen(val));
-            continue;
-        }
-        char lv[32];
-        size_t o = 0;
-        for (const char *c = val; *c && o < sizeof(lv) - 1; c++)
-        {
-            if ((uint8_t)c[0] == 0xe2 && (uint8_t)c[1] == 0x86 && (uint8_t)c[2] == 0x92) /* "→" */
-            {
-                lv[o++] = '-', c += 2;
-                continue;
-            }
-            if (*c != '%' && *c != ' ')
-                lv[o++] = (char)(*c >= 'A' && *c <= 'Z' ? *c + 32 : *c);
-        }
-        lv[o] = 0;
-        int ki = -1, vi = -1;
-        for (int k = 0; k < MP_NKEYS && ki < 0; k++)
-            if (strcmp(key, MP_KEYS[k].key) == 0 || (strcmp(key, "colour") == 0 && MP_KEYS[k].id == IT_COLOR))
-                ki = k;
-        if (ki >= 0)
-        {
-            for (int j = 0; j < MP_MAXNAMES && vi < 0; j++)
-                if (MP_KEYS[ki].names[j] && strcmp(lv, MP_KEYS[ki].names[j]) == 0)
-                    vi = j;
-            if (vi < 0 && strcmp(lv, "auto") == 0)
-                vi = MP_AUTO_VAL;
-            if (vi < 0 && MP_KEYS[ki].id == IT_GEN && strcmp(lv, "hybrid") == 0)
-                vi = GEN_FSR3; /* the hybrid is gone (2026-12-03): its presets run FSR3 */
-            if (vi < 0 && MP_KEYS[ki].id == IT_UIMASK && strcmp(lv, "debug") == 0)
-                vi = UIM_SHOW; /* v1.3: accept uimask=debug alias alongside show */
-            if (vi < 0 && MP_KEYS[ki].id == IT_UPSCALER && strcmp(lv, "native") == 0)
-                vi = UPS_OFF; /* v1.4.3b: the row's name; "off" is what is written, so older builds read it too */
-        }
-        const int id = ki >= 0 ? MP_KEYS[ki].id : -1;
-        if (id == IT_UPSCALER && vi == MP_AUTO_VAL) vi = -1;
-        if (id >= 0 && vi >= MD_IT[id].nvals) /* FSR3 / HYBRID in a build without FSR3 */
-            vi = -1;
-        if (id < 0 || vi == -1)
-        {
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "presets: %s line %d: \"%s=%s\" not known - left out\n", file, line_no, key,
-                 val);
-            continue;
-        }
-        p.v[id] = (int8_t)vi;
-        set++;
-    }
-    if (!p.name[0])
-        snprintf(p.name, sizeof(p.name), "PRESET");
-    return set > 0;
+    return mp_parse_text(file, buf, p);
 }
 /* the players' presets, from the list the payload wrote at launch (the worker) */
 static void mp_load_user(void)
@@ -1625,6 +1504,7 @@ static bool menu_hz_wanted(void)
     return m == MODE_OTHER ? flag_on("patch-120hz") : m == MODE_40_120 || m == MODE_60_120;
 }
 /* the rows' values from the switches as they are (at launch, and each time the menu opens: menu_poll) */
+#if G6_EXTRAS
 /* V1 (THIET-KE-VICETUNER-PORT.md 3.1): the Field of view row, live. The pick last written to the live word (or read at
  * the start); fov_live (the worker, after the switches) writes a changed pick to the view code's live word when the
  * code went in at launch (md_fov_live), else the pick waits for the next launch as before */
@@ -1658,6 +1538,7 @@ static void fov_live(void)
              MD_FOV_VA_LIVE, word, pick ? "" : " (OFF: as shipped; no view code at the next launch)");
     }
 }
+#endif
 #if G6_FSR4_F4 && G6_FSR4_LSFG
 static bool f4t_v2_verified();
 #endif
@@ -1705,6 +1586,7 @@ static void menu_read_values(void)
     g_ival[IT_OVERLAY] = (flag_on("stats") ? OVL_STATS : 0) | (flag_on("patch-fpscounter") ? OVL_GAME : 0);
     g_ival[IT_BLUR] = flag_on("patch-noblur") && !flag_on("patch-noblur-off") ? BLUR_OFF : BLUR_ON;
     g_ival[IT_SKIPINTRO] = flag_on("patch-skipintro") ? 1 : 0;
+#if G6_EXTRAS
     g_ival[IT_WEATHER] = flag_on("patch-weather") ? 1 : 0;
     g_ival[IT_WSTORY] = flag_on("patch-weather-story") ? 1 : 0;
     g_ival[IT_GFXTAB] = flag_on("patch-gfxtab") ? 1 : 0; /* F4z: gfxtab.inc, next launch */
@@ -1721,6 +1603,7 @@ static void menu_read_values(void)
     }
     if (g_fov_live_pick < 0)
         g_fov_live_pick = g_ival[IT_FOV]; /* the pick the game launched with: fov_live writes only a change */
+#endif
     g_ival[IT_TAAMODE] = flag_on("patch-ps5-preset-taa") ? 1 : 0;
     g_ival[IT_RES] = flag_on("profile-perf") ? 3 : flag_on("profile-fast") ? 2 : flag_on("profile-balanced") ? 1 : 0;
 #if G6_FSR4_F4
@@ -1743,12 +1626,14 @@ static void menu_read_values(void)
 #if G6_HELIXSR_K_BYOF
     menu_k_native_4k = flag_on("hxk-native-4k");
     /* the order hxk_finish_pick reads them in; the pick stays LS1 while its pack is away (menu_draw.h shows EASU) */
-    g_ival[IT_HXK_FINISH] = flag_on("hxk-ls1")              ? 4
+    g_ival[IT_HXK_FINISH] = flag_on("hxk-ls1")              ? MD_FIN_LS1
+                            : flag_on("hxk-finish-bilinear") ? 4
+                            : (flag_on("hxk-finish-cr-sharp") || flag_on("hxk-cr-sharp")) ? 5
                             : flag_on("hxk-finish-lanczos") ? 1
                             : flag_on("hxk-finish-catmull") ? 2
                             : flag_on("hxk-finish-jinc")    ? 3
                             : flag_on("hxk-finish-easu")    ? 0
-                                                            : 1;
+                                                            : 5;
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k-hybrid"))
         g_ival[IT_UPSCALER] = UPS_HELIXSR_K_HYBRID;
     if (g_ival[IT_UPSCALER] == UPS_TAA && flag_on("upscaler-helixsr-k"))
@@ -1777,7 +1662,9 @@ static void menu_read_values(void)
     g_ival[IT_F4JIT] = flag_on("fsr4-jit-game") ? 1 : flag_on("fsr4-jit-x") ? 2 : flag_on("fsr4-jit-y") ? 3 : 0;
 #if G6_HX_FAST
     /* the order hx_fast_finish_pick reads them in; none: CATMULL-ROM. LS1 stays picked while its pack is away */
-    g_ival[IT_HXE_FINISH] = flag_on("hx-fast-ls1")              ? 4
+    g_ival[IT_HXE_FINISH] = flag_on("hx-fast-ls1")              ? MD_FIN_LS1
+                            : flag_on("hx-fast-finish-bilinear") ? 4
+                            : flag_on("hx-fast-finish-cr-sharp") ? 5
                             : flag_on("hx-fast-finish-lanczos") ? 1
                             : flag_on("hx-fast-finish-jinc")    ? 2
                             : flag_on("hx-fast-finish-easu")    ? 3
@@ -1810,7 +1697,11 @@ static void menu_read_switches(void)
     menu_lsfg4_available = f4t_v2_verified();
 #endif
     menu_read_values();
+#if G6_EXTRAS
     g_vp.bmask = md_vp_bmask_of(g_ival[IT_WSTORY], g_ival[IT_FOV], g_ival[IT_OVERLAY]);
+#else
+    g_vp.bmask = md_vp_bmask_of(0, 0, g_ival[IT_OVERLAY]);
+#endif
     mp_load_user();
 }
 /* the worker: one line when the Menu button's pick is read at launch, or changes */
@@ -1830,8 +1721,12 @@ static int g_f4fg_prev = -1; /* seeded by menu_boot_sync() so boot never trigger
 struct menu_selection
 {
     int values[IT_COUNT], render, output;
-    int xml[MX_MAX], preset;
-    bool graphics, compare, fixed_k, output_live;
+    int xml[MX_MAX];
+#if G6_EXTRAS
+    int preset;
+    bool graphics;
+#endif
+    bool compare, fixed_k, output_live;
     uint32_t generation;
     struct vp_write { char name[VP_SLOT_MAX + 8]; bool on; } vp[MD_VP_MAX * 2 + 1];
     int count;
@@ -1898,8 +1793,10 @@ static bool menu_snapshot(bool force)
     g_mk_mixed = false;
     for (int i = 0; i < IT_COUNT; ++i) pick.values[i] = g_ival[i];
     for (int i = 0; i < g_mx_n; ++i) pick.xml[i] = g_mx_on[i];
+#if G6_EXTRAS
     pick.graphics = g_gg.on;
     pick.preset = g_gg.preset;
+#endif
     pick.render = g_render_size;
     pick.output = g_out_pick;
 #if G6_FSR4_F4
@@ -1999,6 +1896,7 @@ static void menu_write_switches(const menu_selection &pick)
     flag_set("patch-noblur-off", g_ival[IT_BLUR] == BLUR_ON);
     flag_set("patch-noblur", g_ival[IT_BLUR] == BLUR_OFF); /* what builds before F4z read */
     flag_set("patch-skipintro", g_ival[IT_SKIPINTRO] == 1);
+#if G6_EXTRAS
     flag_set("patch-weather", g_ival[IT_WEATHER] == 1);
     flag_set("patch-weather-story", g_ival[IT_WSTORY] == 1);
     flag_set("patch-gfxtab", g_ival[IT_GFXTAB] == 1);
@@ -2023,6 +1921,7 @@ static void menu_write_switches(const menu_selection &pick)
         snprintf(n, sizeof(n), "patch-fov-%d", MD_FOV_PCT[k]);
         flag_set(n, g_ival[IT_FOV] == k);
     }
+#endif
     flag_set("patch-ps5-preset-taa", g_ival[IT_TAAMODE] == 1); /* TAA mode on a Pro (native/one/patches.inc) */
     {
         /* the VI-Patch page: vp-<slot> per pick (a new entry's xml-<id>), an old xml-<id> pick moved to its slot, and
@@ -2090,16 +1989,21 @@ static void menu_write_switches(const menu_selection &pick)
     menu_render_write(pick.render, pick.output, pick.fixed_k, pick.output_live); /* live: upscale_live.inc asks for the game's reset */
 #if G6_HELIXSR_K_BYOF
     flag_set("hxk-finish-easu", g_ival[IT_HXK_FINISH] == 0);
+    flag_set("hxk-cr-sharp", false); /* normalize the short alias to the canonical finish switch */
     flag_set("hxk-finish-lanczos", g_ival[IT_HXK_FINISH] == 1); /* live: hxk_finish_poll (fsr4/helixsr_k_f4.inc) */
     flag_set("hxk-finish-catmull", g_ival[IT_HXK_FINISH] == 2);
     flag_set("hxk-finish-jinc", g_ival[IT_HXK_FINISH] == 3);
-    flag_set("hxk-ls1", g_ival[IT_HXK_FINISH] == 4);
+    flag_set("hxk-finish-cr-sharp", g_ival[IT_HXK_FINISH] == 5);
+    flag_set("hxk-finish-bilinear", g_ival[IT_HXK_FINISH] == 4);
+    flag_set("hxk-ls1", g_ival[IT_HXK_FINISH] == MD_FIN_LS1);
 #endif
 #if G6_HX_FAST
     flag_set("hx-fast-finish-lanczos", g_ival[IT_HXE_FINISH] == 1); /* live: hx_fast_poll (fsr4/hx_fast.inc) */
     flag_set("hx-fast-finish-jinc", g_ival[IT_HXE_FINISH] == 2);
     flag_set("hx-fast-finish-easu", g_ival[IT_HXE_FINISH] == 3);
-    flag_set("hx-fast-ls1", g_ival[IT_HXE_FINISH] == 4);
+    flag_set("hx-fast-finish-cr-sharp", g_ival[IT_HXE_FINISH] == 5);
+    flag_set("hx-fast-finish-bilinear", g_ival[IT_HXE_FINISH] == 4);
+    flag_set("hx-fast-ls1", g_ival[IT_HXE_FINISH] == MD_FIN_LS1);
 #endif
 #if G6_HX_DF
     flag_set("hx-df-low", g_ival[IT_HX_DF] == 1); /* live: hx_df_poll (fsr4/hx_df.inc), exclusive */
@@ -2173,10 +2077,12 @@ static void menu_hz_bringup(int32_t handle)
     }
 }
 
+#if G6_EXTRAS
 #include "trainer.inc" /* the Trainer: the clock words, the script tick, the natives (THIET-KE-TRAINER.md) */
 #include "menu_tr.inc" /* ... and its page's pad and values */
 #include "lookfx.inc"  /* the look tick (ViceTuner port V3): the thunk, lk_apply, the published table */
 #include "menu_lk.inc" /* the LOOK & WORLD page (ViceTuner port): its pad, values and worker half */
+#endif
 
 /* ---- the game's scePadReadState, through us ---- */
 typedef int32_t (*pad_read_fn)(int32_t, void *);
@@ -2199,6 +2105,13 @@ static bool menu_gap_kept(uint64_t last, uint64_t now)
     const uint64_t pick = g_menu_pick_t;
     return (pick && pick <= now && TSC_NS(pick, now) < 4000000000ull) || menu_ups_state() == 1;
 }
+#if G6_NATIVE_TAB
+static void menu_commit(int id, int next, uint64_t now)
+{
+#include "menu_commit.inc"
+}
+#include "hxtab_menu.inc" /* v1.5b, opt-in: the native Settings tab's mailbox */
+#endif
 static void menu_input(uint32_t b, uint64_t now)
 {
     /* a press: down now while the button was up. The game reads the pad once a game frame, and in the city it delivers
@@ -2233,6 +2146,16 @@ static void menu_input(uint32_t b, uint64_t now)
     }
     g_mpad_prev = b;
     const int key = g_ival[IT_MENUKEY]; /* the Menu button's pick, at every read: a change applies at once */
+#if G6_NATIVE_TAB
+    if (menu_mode() != MZS_BASE) /* no picture for the menu: the native tab has the settings */
+    {
+        // After automatic retries, a fresh shortcut press can request another burst.
+        if (mk_idle(g_mk, key, b) && (pressed & mk_combo(key)) && hxs_grant(&g_hxs) != HXS_G_READY)
+            __atomic_store_n(&g_mzs_retry, true, __ATOMIC_RELEASE);
+        g_mk_mask = false;
+        return;
+    }
+#endif
     const uint64_t last = g_menu_last_show;
     const bool live = last && (now < last || TSC_NS(last, now) < 300000000ull);
     if (!live && !menu_gap_kept(last, now)) /* our loop is not on screen (stopped, or not a layout the menu fits) */
@@ -2294,9 +2217,11 @@ static void menu_input(uint32_t b, uint64_t now)
     const md_item *items = md_page_items(page, &count);
     if (count < 1)
     {
+#if G6_EXTRAS
         int to_p = 0, to_r = 0; /* an empty Trainer page still has Circle (menu_tr.h tr_nav) */
         if (MD_TR_IS_SUB(page) && tr_nav(g_tr_back, page, 0, false, (pressed & MB_CIRCLE) != 0, false, &to_p, &to_r) > 0)
             g_menu_page = to_p, g_menu_sel = to_r, g_menu_change++;
+#endif
         return;
     }
     if (g_menu_sel >= count) /* the rows of a page can change (the generator, HDR, page 3's list) */
@@ -2310,6 +2235,7 @@ static void menu_input(uint32_t b, uint64_t now)
         g_menu_page = p, g_menu_sel = row > 0 ? row : 0;
         g_menu_change++;
     };
+#if G6_EXTRAS
     /* the Trainer's moves (menu_tr.h tr_nav, THIET-KE-TRAINER2.md 3.1): Triangle from any page but its own four, Circle
      * on TRAINER back where Triangle was pressed, Circle on its four pages back to TRAINER, Cross on TRAINER's rows
      * 0..3 into their pages; Triangle on the four pages does nothing */
@@ -2322,11 +2248,14 @@ static void menu_input(uint32_t b, uint64_t now)
         if (n)
             return;
     }
+#endif
     if (pressed & MB_CIRCLE) /* back a page, or close */
     {
         int back_row = -1;
         const int vback = md_vp_back(g_vp, page, &back_row); /* the VI-Patch page: 13 -> 12 -> 3, at the row it came from */
+#if G6_EXTRAS
         const int back = vback >= 0 ? -1 : md_gg_back(page, &back_row); /* F4z2: 5 -> Upscaling, 6..9 -> 5 */
+#endif
         if (vback == 3)
         {
             mx_build_rows(); /* page 3's rows again (the VI-Patch page used the same ones) */
@@ -2334,6 +2263,7 @@ static void menu_input(uint32_t b, uint64_t now)
         }
         else if (vback >= 0)
             go_to(vback, back_row);
+#if G6_EXTRAS
         else if (back >= 0)
             go_to(back, back_row);
         else if (page == MD_LK) /* -> Tuning's Look & world row */
@@ -2341,6 +2271,7 @@ static void menu_input(uint32_t b, uint64_t now)
             const int p = lk_back(&back_row);
             go_to(p, back_row);
         }
+#endif
         else if (page == 3)
             go_to(2, md_row_of(2, IT_XML));
         else if (page == 4)
@@ -2353,11 +2284,13 @@ static void menu_input(uint32_t b, uint64_t now)
             g_menu_open = false, g_menu_change++;
         return;
     }
+#if G6_EXTRAS
     if (page == MD_TR || MD_TR_IS_SUB(page)) /* the Trainer and its four pages (menu_tr.inc) */
     {
         tr_pad(page, s, pressed);
         return;
     }
+#endif
     if (page == 3) /* your XML patches; row 0 opens the VI-Patch page */
     {
         if (s == 0 && (pressed & (MB_CROSS | MB_RIGHT)))
@@ -2373,7 +2306,7 @@ static void menu_input(uint32_t b, uint64_t now)
     if (page == MD_VP || page == MD_VPG) /* the VI-Patch page (menu_draw.h md_vp_press) */
     {
         const int d = (pressed & (MB_RIGHT | MB_CROSS)) ? 1 : (pressed & MB_LEFT) ? -1 : 0;
-        int fov = g_ival[IT_FOV], to_page = page, to_sel = s;
+        int fov = G6_EXTRAS ? g_ival[IT_FOV] : 0, to_page = page, to_sel = s;
         const int a = md_vp_press(g_vp, page, s, d, &fov, &to_page, &to_sel);
         if (a == MD_VPP_VIEW)
             go_to(to_page, to_sel);
@@ -2381,7 +2314,9 @@ static void menu_input(uint32_t b, uint64_t now)
             g_menu_sel = to_sel, g_menu_change++;
         else if (a == MD_VPP_PICK)
         {
+#if G6_EXTRAS
             g_ival[IT_FOV] = fov; /* R2: an Ultrawide value set Field of view OFF */
+#endif
             g_menu_sel = to_sel;
             g_menu_values++;
             g_menu_pick_t = now;
@@ -2389,6 +2324,7 @@ static void menu_input(uint32_t b, uint64_t now)
         }
         return;
     }
+#if G6_EXTRAS
     if (page == MD_LK) /* LOOK & WORLD (menu_lk.inc) */
     {
         lk_pad(s, pressed);
@@ -2415,6 +2351,7 @@ static void menu_input(uint32_t b, uint64_t now)
         }
         return;
     }
+#endif
     const int id = g_md_rowid[page][s];
     if (!items[s].nvals) /* the action rows */
     {
@@ -2425,10 +2362,12 @@ static void menu_input(uint32_t b, uint64_t now)
             go_to(2, 0);
         else if (id == IT_UPSCALE && go)
             go_to(4, 0);
+#if G6_EXTRAS
         else if (id == IT_GAMEGFX && go) /* F4z2 part B */
             go_to(MD_GG, 0);
         else if (id == IT_LOOKWORLD && go) /* ViceTuner port V2 */
             go_to(MD_LK, 0);
+#endif
         else if (id == IT_XML && go)
         {
             g_mx_off = 0;
@@ -2516,92 +2455,11 @@ static void menu_input(uint32_t b, uint64_t now)
     )
         next = md_fin_next(cur, d, n);
 #endif
-#if G6_FSR4_F4
-    const int ups_was = g_ival[IT_UPSCALER], render_was = g_render_size, out_was = g_out_pick;
-    if (id == IT_UPSCALER)
-        g_ups_press_t = now; /* before g_menu_values: the worker waits for the row to settle */
+#if G6_NATIVE_TAB
+    menu_commit(id, next, now);
+#else
+#include "menu_commit.inc"
 #endif
-    if (id == IT_PRESET)
-        mp_apply(next);
-    else
-        g_ival[id] = next;
-#if G6_FSR4_F4
-    /* v1.2.1/v1.3.1: MOTION & MOTION-X run exclusively in LOCK 60 FG (x2); leaving LOCK 60 FG or picking x3/x4 auto-switches to FSR3. */
-    if (id == IT_MODE)
-    {
-        if (next == MODE_LOCK60_FG)
-        {
-            // Preserve the selected generator, including LSFG and FSR3.
-            g_ival[IT_FGMULT] = 1; /* X2 */
-            if (g_ival[IT_F4FG] < 1)
-                g_ival[IT_F4FG] = md_f4fg_press(0, g_f4fg_last_on);
-        }
-        else if (md_is_motion_family(g_ival[IT_GEN]))
-        {
-            g_ival[IT_GEN] = GEN_FSR3;
-        }
-    }
-    else if (id == IT_PRESET)
-    {
-        if (g_ival[IT_MODE] == MODE_LOCK60_FG)
-        {
-            if (md_is_motion_family(g_ival[IT_GEN]))
-                g_ival[IT_FGMULT] = 1; /* X2 */
-            if (g_ival[IT_F4FG] < 1)
-                g_ival[IT_F4FG] = md_f4fg_press(0, g_f4fg_last_on);
-        }
-        else if (md_is_motion_family(g_ival[IT_GEN]))
-        {
-            g_ival[IT_GEN] = GEN_FSR3;
-        }
-    }
-    else if (id == IT_FGMULT && (next == 2 || next == 3) && md_is_motion_family(g_ival[IT_GEN]))
-    {
-        g_ival[IT_GEN] = GEN_FSR3;
-        if (g_ival[IT_MODE] == MODE_LOCK60_FG)
-            g_ival[IT_MODE] = MODE_60_120;
-    }
-#endif
-    /* one weather patch at a time (native/one/patches.inc applies only the story fix when both are on): Dynamic weather
-     * picks from every cycle with no forecast, the Story Mode Weather Fix sets the chapter's season */
-    if (id == IT_WEATHER && next == 1)
-        g_ival[IT_WSTORY] = 0;
-    else if (id == IT_WSTORY && next == 1)
-        g_ival[IT_WEATHER] = 0;
-    /* the VI-Patch page's cross-checks: Field of view takes Ultrawide's place (R2); built-in code that leaves frame
-     * generation no room switches the largest VI-Patch pick in the way OFF (the last pick wins) - the row's help says so */
-    if (id == IT_FOV || id == IT_WSTORY || id == IT_WEATHER || id == IT_OVERLAY)
-        md_vp_builtin_set(g_vp, id, md_vp_bmask_of(g_ival[IT_WSTORY], g_ival[IT_FOV], g_ival[IT_OVERLAY]));
-    if (id == IT_RENDER && g_render_top_shown >= 0) /* the size picked, from the row as it was shown */
-    {
-#if G6_HELIXSR_K_BYOF
-        if (menu_k_shown >= 0)
-            g_render_size = md_k_input(menu_k_shown, next);
-        else
-#endif
-            g_render_size = g_render_top_shown + next < 3 ? g_render_top_shown + next : 2;
-    }
-    else if (id == IT_OUTPUT)
-    {
-        g_out_pick = next == OUT_4K ? OUT_4K : OUT_1440;
-#if G6_FSR4_F4 && G6_FSR4_FG
-        if (g_out_pick == OUT_4K && g_ival[IT_F4FG] && g_render_size == 0)
-            g_render_size = 1;
-#endif
-    }
-#if G6_FSR4_F4
-    if (id == IT_OUTPUT || g_ival[IT_UPSCALER] != ups_was || g_out_pick != out_was)
-    {
-        ++g_output_generation;
-        __atomic_store_n(&g_f4q_step_fail, false, __ATOMIC_RELEASE);
-    }
-    if (ab_compare_on(g_ab) && (id == IT_UPSCALER || id == IT_RENDER || id == IT_OUTPUT ||
-                                g_ival[IT_UPSCALER] != ups_was || g_render_size != render_was || g_out_pick != out_was))
-        g_ab_pick = true; /* before g_menu_values (menu_compare_picked); a preset can change them too */
-#endif
-    g_menu_values++;
-    g_menu_pick_t = now; /* the menu stays open through the gap this pick may cause (menu_gap_kept) */
-    menu_refresh();
 }
 /* this handle's buttons in, all handles' buttons out (those read in the last 0.1 s) */
 static uint32_t menu_pad_merge(int32_t handle, uint32_t b, uint64_t now)
@@ -2648,7 +2506,9 @@ static int32_t menu_pad_hook(int32_t handle, void *data)
         d[52] = 0;                        /* ScePadData.touchData.touchNum: no touches */
         g_menu_masked++;
     }
+#if G6_EXTRAS
     tr_spawn_caller(); /* the Trainer's Spawn (THIET-KE-TRAINER2.md 2.7): the game's vehicle cheat, on this thread */
+#endif
     return rc;
 }
 
@@ -2668,6 +2528,9 @@ struct menu_pic
 static menu_pic g_mpic = {nullptr, {}, {}, {}, -1, -1, {}}; /* the menu */
 static menu_pic g_spic = {nullptr, {}, {}, {}, -1, -1, {}}; /* the stats overlay: F4z's bar, or the corner one */
 static menu_pic g_bpic = {nullptr, {}, {}, {}, -1, -1, {}}; /* the status banner (its own picture, the corner overlay's size) */
+#if G6_NATIVE_TAB
+static menu_pic g_tpic = {nullptr, {}, {}, {}, -1, -1, {}}; /* v1.5b: the strip (MZS_STRIP), in place of all three */
+#endif
 static volatile int g_mstat_real = -1, g_mstat_gen = -1; /* fps for the status chips and the overlay; -1 measuring */
 static volatile uint32_t g_mstat_seq = 0;
 static uint64_t g_mstat_t = 0, g_mstat_real0 = 0, g_mstat_gen0 = 0;
@@ -2767,6 +2630,19 @@ static void menu_carve(void *mem)
     }
     __atomic_store_n(&g_mmem_ready, true, __ATOMIC_RELEASE); /* last: the menu thread starts from it */
 }
+#if G6_NATIVE_TAB
+/* v1.5b: the strip's canvas and two pictures (menu_zero_strip.h) */
+static void menu_carve_strip(void *mem)
+{
+    uint8_t *p = (uint8_t *)(((uintptr_t)mem + 63u) & ~(uintptr_t)63u);
+    g_tpic.cv = (uint16_t *)p, p += MZS_CV_BYTES;
+    for (int i = 0; i < 2; i++)
+        g_tpic.col[i] = (uint32_t *)p, p += MZS_COL_BYTES;
+    for (int i = 0; i < 2; i++)
+        g_tpic.alpha[i] = p, p += MZS_ALPHA_BYTES;
+    __atomic_store_n(&g_mmem_ready, true, __ATOMIC_RELEASE);
+}
+#endif
 /* bring-up (lsfg_test.cpp, its own thread, right after mvfg_init - the allocator is externally synchronized): the
  * memory from the driver's pool, CPU-mapped like LSFG's frame images (which show() reads at full speed) */
 #if G6_FSR4_F4 && G6_FSR4_FG
@@ -2781,31 +2657,80 @@ static void menu_alloc_vma(VmaAllocator allocator)
     aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
     aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
 #if G6_FSR4_F4 && G6_FSR4_FG
-    /* dedicate the 17.25 MiB request plus alignment instead of opening a 64 MiB pool block */
     g_menu_own_block = f4_menu_own_block();
     if (g_menu_own_block)
         aci.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 #endif
     VkBuffer buffer = VK_NULL_HANDLE;
     VmaAllocation alloc = VK_NULL_HANDLE;
+#if G6_NATIVE_TAB
+    if (flag_on("native-tab")) /* v1.5b: off unless asked for */
+    {
+        const bool zero = flag_on("menu-zero"), strip = flag_on("menu-strip");
+        const bool ready = hxn_open(mzs_wanted(true, zero, strip, g_menu_own_block));
+        const int chosen = mzs_pick(true, zero, strip, g_menu_own_block, ready);
+        mpad_lock();
+        if (chosen != MZS_BASE)
+        {
+            g_menu_open = false;
+            g_mk_mask = false;
+            g_mk = {};
+        }
+        __atomic_store_n(&g_mzs, chosen, __ATOMIC_RELEASE);
+        mpad_unlock();
+        __atomic_store_n(&g_hxs.decision, 1u + (uint32_t)chosen, __ATOMIC_RELEASE);
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "native tab: %s (reason %u); overlay asked %s, runs %s%s\n",
+             ready ? "READY" : hxs_grant(&g_hxs) == HXS_G_NONE ? "no answer yet" : "not installed", __atomic_load_n(&g_hxs.reason, __ATOMIC_ACQUIRE),
+             zero ? "ZERO" : strip ? "STRIP" : "BASE", mzs_name(chosen),
+             (zero || strip) && !g_menu_own_block ? " (this launch's generator uses the overlay's block)" : "");
+    }
+    const int mode = menu_mode();
+    if (mode == MZS_ZERO)
+    {
+        __atomic_store_n(&g_mmem_vma_done, true, __ATOMIC_RELEASE);
+        return;
+    }
+    bci.size = mzs_bytes(mode, MENU_MEM_BYTES);
+#endif
     VmaAllocationInfo info = {};
     const VkResult r = allocator ? vmaCreateBuffer(allocator, &bci, &aci, &buffer, &alloc, &info) : VK_ERROR_UNKNOWN;
     if (r == VK_SUCCESS && info.pMappedData)
-        menu_carve(info.pMappedData);
+    {
+#if G6_NATIVE_TAB
+        if (mode == MZS_STRIP)
+            menu_carve_strip(info.pMappedData);
+        else
+#endif
+            menu_carve(info.pMappedData);
+    }
     else if (r == VK_SUCCESS)
         vmaDestroyBuffer(allocator, buffer, alloc);
     __atomic_store_n(&g_mmem_vma_done, true, __ATOMIC_RELEASE);
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: %llu KiB from the driver's pool%s -> %d (mapped %p)\n",
-         (unsigned long long)(MENU_MEM_BYTES >> 10), g_menu_own_block ? ", in a block of its own" : "", (int)r,
+#if G6_NATIVE_TAB
+         (unsigned long long)(bci.size >> 10),
+#else
+         (unsigned long long)(MENU_MEM_BYTES >> 10),
+#endif
+         g_menu_own_block ? ", in a block of its own" : "", (int)r,
          info.pMappedData);
 }
 /* the menu thread, only if bring-up had no memory for it: direct memory */
 static bool menu_alloc(void)
 {
+#if G6_NATIVE_TAB
+    const int mode = menu_mode();
+    const size_t bytes = mzs_bytes(mode, MENU_MEM_BYTES);
+    void *mem = bytes ? aligned_alloc(64, (bytes + 63u) & ~(size_t)63u) : nullptr;
+    if (!mem)
+        return false;
+    mode == MZS_STRIP ? menu_carve_strip(mem) : menu_carve(mem);
+#else
     void *mem = aligned_alloc(64, MENU_MEM_BYTES);
     if (!mem)
         return false;
     menu_carve(mem);
+#endif
     return true;
 }
 
@@ -3151,6 +3076,78 @@ static int menu_bar_kind(void)
     return k;
 }
 
+#if G6_NATIVE_TAB
+/* v1.5b, the menu thread: the strip drawn again when its text, its numbers or the format changed */
+static void menu_strip_draw(bool stats, bool note, bool hdr)
+{
+    static uint32_t drawn_stat = 0, drawn_note = 0;
+    static int drawn_as = -1;
+    static uint64_t drawn_t = 0;
+    const uint64_t now = tsc();
+    const int as = (note ? 2 : stats ? 1 : 0) + (hdr ? 4 : 0);
+    if (__atomic_load_n(&g_tpic.front, __ATOMIC_SEQ_CST) >= 0 && as == drawn_as &&
+        (note ? g_note_seq == drawn_note : g_mstat_seq == drawn_stat && TSC_NS(drawn_t, now) < 1000000000ull))
+        return;
+    drawn_stat = g_mstat_seq, drawn_note = g_note_seq, drawn_as = as, drawn_t = now;
+    md_stats_view v = {};
+    if (note)
+        v.rows = false, v.note1 = g_note[0], v.note2 = g_note[1];
+    else
+        stats_sample(v);
+    mzs_draw(g_tpic.cv, v);
+    const int back = pic_back(g_tpic);
+    md_convert_to(g_tpic.cv, g_tpic.col[back], g_tpic.alpha[back], hdr, MZS_W, MZS_H,
+                  [](uint32_t x, uint32_t y) { return y * MZS_W + x; });
+    pic_publish(g_tpic, back, hdr, note ? 2 : 1);
+    g_srenders++;
+}
+/* v1.5b, the menu thread: the loader took the tab back - the software menu again, from the heap before acknowledgement.
+ * The strip's memory stays: only bring-up may use the driver's allocator */
+static void menu_overlay_restore(void)
+{
+    if (!__atomic_load_n(&g_mmem_vma_done, __ATOMIC_ACQUIRE) ||
+        menu_mode() == MZS_BASE || hxs_grant(&g_hxs) == HXS_G_READY)
+        return;
+    // Three immediate attempts, then two delayed retries. A new shortcut press
+    // restarts recovery without masking input or acknowledging an unusable BASE.
+    static uint64_t last_failure;
+    static unsigned failures;
+    if (last_failure && TSC_NS(last_failure, tsc()) < 1000000000ull)
+        return;
+    if (failures >= 3)
+    {
+        if (!__atomic_exchange_n(&g_mzs_retry, false, __ATOMIC_ACQ_REL))
+            return;
+        failures = 0;
+    }
+    void *mem = nullptr;
+    for (int i = 0; i < (failures ? 1 : 3) && !mem; ++i)
+    {
+        if (i) usleep(20000);
+        mem = aligned_alloc(64, MENU_MEM_BYTES);
+    }
+    if (!mem)
+    {
+        ++failures;
+        last_failure = tsc();
+        menu_note("MENU LOW MEMORY", failures < 3 ? "RETRYING" : "USE MENU SHORTCUT TO RETRY", 5000);
+        return;
+    }
+    last_failure = failures = 0;
+    __atomic_store_n(&g_mzs_retry, false, __ATOMIC_RELEASE);
+    pic_hide(g_tpic);
+    while (__atomic_load_n(&g_tpic.reading, __ATOMIC_SEQ_CST) >= 0)
+        usleep(200);
+    g_malloc_failed = false;
+    menu_carve(mem);
+    mpad_lock();
+    __atomic_store_n(&g_mzs, (int)MZS_BASE, __ATOMIC_RELEASE);
+    mpad_unlock();
+    __atomic_store_n(&g_hxs.decision, 1u + MZS_BASE, __ATOMIC_RELEASE);
+    flog("/data/ps5-framegen-logs/ps5-worker.txt", "native tab: software menu restored\n");
+}
+
+#endif
 static void *menu_thread(void *arg)
 {
     (void)arg;
@@ -3159,7 +3156,12 @@ static void *menu_thread(void *arg)
     uint64_t s_drawn_t = 0;
     for (;;)
     {
+#if G6_NATIVE_TAB
+        menu_overlay_restore();
+#endif
+#if G6_EXTRAS
         mgg_write_pending(); /* F4z2 part B: the Game graphics own choices -> their file (here: off the frame path) */
+#endif
         /* the status banner: what to say now (v1.2: silent at boot when FG is OFF or auto-settling) */
         {
             static int said_on = 0, ul_was = 0;
@@ -3252,6 +3254,10 @@ static void *menu_thread(void *arg)
             pic_hide(g_spic), s_drawn_hdr = -1;
         if (!note)
             pic_hide(g_bpic), b_drawn_hdr = -1;
+#if G6_NATIVE_TAB
+        if (!stats && !note)
+            pic_hide(g_tpic);
+#endif
         if (!open && !stats && !note)
         {
             usleep(20000);
@@ -3280,6 +3286,14 @@ static void *menu_thread(void *arg)
             }
         }
         const bool hdr = menu_hdr_now();
+#if G6_NATIVE_TAB
+        if (menu_mode() != MZS_BASE)
+        {
+            menu_strip_draw(stats, note, hdr);
+            usleep(4000);
+            continue;
+        }
+#endif
         /* the stats overlay: once a second (new fps, new readings), or when the format changes */
         const uint32_t st = g_mstat_seq;
         const uint64_t now = tsc();
@@ -3328,11 +3342,16 @@ static void *menu_thread(void *arg)
             for (int i = 0; i < count && i < MD_MAX_ITEMS; i++)
             {
                 const int id = v.page != 3 ? g_md_rowid[v.page][i] : -1;
-                v.vals[i] = v.page == MD_TR || MD_TR_IS_SUB(v.page) ? tr_row_val(v.page, i)
-                            : v.page == MD_LK  ? lk_view_val(i)
-                            : v.page == 3      ? mx_row_val(i)
+                v.vals[i] =
+#if G6_EXTRAS
+                v.page == MD_TR || MD_TR_IS_SUB(v.page) ? tr_row_val(v.page, i)
+                            : v.page == MD_LK  ? lk_view_val(i) :
+#endif
+                            v.page == 3 ? mx_row_val(i)
                             : v.page == MD_VP || v.page == MD_VPG ? g_md_vprow[i].val /* md_vp_build */
+#if G6_EXTRAS
                             : v.page >= MD_GG ? g_md_gg_val[v.page][i] /* F4z2: md_build_gg_pages */
+#endif
                             : id >= 0 && id < IT_COUNT ? g_ival[id]
                                                        : 0;
             }
@@ -3365,6 +3384,27 @@ static bool g_shot_clean;
 static bool f4v_wants_copy(void);
 #endif
 
+#if G6_NATIVE_TAB
+/* v1.5b, MZS_STRIP: the plain copy, then the strip's texels over it. The layer's bit is what the strip holds */
+static void menu_strip_copy(void *dst, const void *src, size_t bytes, bool gpu_src, bool hdr, bool clean)
+{
+    frame_copy(dst, src, bytes, gpu_src);
+    uint32_t layers = 0;
+    if (!clean && (menu_stats_on() || menu_note_on()))
+    {
+        const int f = pic_claim(g_tpic);
+        if (f >= 0 && g_tpic.hdr[f] == hdr)
+        {
+            mzs_blend((uint32_t *)dst, (const uint32_t *)src, g_tpic.col[f], g_tpic.alpha[f], hdr);
+            layers = g_tpic.kind[f] == 2 ? 4u : 2u;
+            g_mblends++;
+        }
+        pic_release(g_tpic);
+    }
+    g_menu_last_layers = layers;
+}
+
+#endif
 static void menu_frame_copy(void *dst, const void *src, size_t bytes, bool gpu_src)
 {
     if (bytes != MENU_FRAME_BYTES)
@@ -3393,6 +3433,14 @@ static void menu_frame_copy(void *dst, const void *src, size_t bytes, bool gpu_s
     const bool clean = __atomic_load_n(&g_shot_clean, __ATOMIC_ACQUIRE) && f4v_wants_copy();
 #else
     const bool clean = false;
+#endif
+#if G6_NATIVE_TAB
+    if (menu_mode() == MZS_STRIP)
+    {
+        if (menu_claimed) pic_release(g_mpic);
+        menu_strip_copy(dst, src, bytes, gpu_src, hdr, clean);
+        return;
+    }
 #endif
     const bool stats_on = menu_stats_on() && !clean;
     if (stats_on)
@@ -3485,8 +3533,13 @@ static void menu_boot_sync(void)
     if (g_menu_boot_synced)
         return;
     g_menu_boot_synced = true;
+    /* v1.4.9 (S3): which build runs, for the report (SLIM = G6_EXTRAS 0) */
+    flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: build %s\n",
+         G6_EXTRAS ? "FULL (extras: Trainer, Look & World, weather, Series S/X, Game graphics)" : "SLIM (no extras)");
+#if G6_EXTRAS
     tr_publish(); /* the Trainer (trainer.inc): its tick's addresses for the payload, the slots, the page's rows */
     lk_load();    /* LOOK & WORLD (menu_lk.inc): its values from the switches, the page's rows */
+#endif
     const int64_t dms = sceKernelGetDirectMemorySize();
     g_menu_dms_mib = dms >> 20;
     g_menu_model = dms < (INT64_C(8) << 30) ? 0 : dms < (INT64_C(13056) << 20) ? 1 : 2; /* as native/one/patches.inc */
@@ -3513,13 +3566,16 @@ static void menu_boot_sync(void)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: the Pro's TAA mode - GAME TAA and the 720p render switched on\n");
     }
 #endif
+#if G6_EXTRAS
     mgg_start(); /* F4z2 part B: this launch's switches, before the menu writes any, and the own choices' file */
+#endif
     menu_read_switches();
 #if G6_FSR4_F4
     g_menu_snapshot.values[IT_GEN] = g_ival[IT_GEN];
     g_f4fg_prev = g_ival[IT_F4FG]; /* seed so boot never fires live OFF->ON auto-promotion */
 #endif
     mk_log("at launch");
+#if G6_EXTRAS
     mgg_read_live(g_gg.live);
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
          "menu: game graphics: %s (at this launch %s), preset %d, the piece %s (passes %u, %d of %d game values known, "
@@ -3530,6 +3586,7 @@ static void menu_boot_sync(void)
          g_gg.live.ver == 3 ? SS3_NROWS : SS_NROWS, g_gg.live.tab_ok ? "read" : "not read", g_gg.lightgfx ? "on" : "off",
          g_gg.gfxtab ? "on" : "off", __builtin_popcountll(g_gg.pick_set.w[0]) + __builtin_popcountll(g_gg.pick_set.w[1]),
          g_gg.file_big ? " (the file is over 32 KiB: not used)" : "");
+#endif
     g_menu_facts_hdr = menu_hdr_now(), g_menu_facts_120 = menu_screen_120();
     /* a new install (2026-12-03): the payload found no settings on this console and asks for the AUTO preset - what
      * this menu recommends for this console and screen (a Pro on a 120 Hz screen: 40 -> 120) - once
@@ -3600,8 +3657,13 @@ static void menu_install(void)
 /* the worker (poll_live_switches, twice a second): write changed values to the switches; log opening / closing */
 static void menu_poll(void)
 {
+#if G6_EXTRAS
     tr_poll(); /* the Trainer (trainer.inc): the clock words, the tick's commands and log, its page */
     lk_poll(); /* LOOK & WORLD (menu_lk.inc): its switches */
+#endif
+#if G6_NATIVE_TAB
+    hxn_poll(); /* v1.5b: the native tab's edits (nothing without /data/ps5-fg-native-tab) */
+#endif
     const bool open = g_menu_open;
     if (!g_menu_pad_logged && g_menu_install_t && TSC_NS(g_menu_install_t, tsc()) > 20000000000ull)
     {
@@ -3633,7 +3695,9 @@ static void menu_poll(void)
                 menu_read_values();
                 menu_refresh();
             }
+#if G6_EXTRAS
             lk_on_open();
+#endif
             mpad_unlock();
             if (reread)
                 mk_log("from the /data switches (changed outside the menu)");
@@ -3660,9 +3724,11 @@ static void menu_poll(void)
         else
             flog("/data/ps5-framegen-logs/ps5-worker.txt", "refresh: already %.2f Hz - kept, not measured again\n", hz);
     }
+#if G6_EXTRAS
     mgg_poll(); /* F4z2 part B: the piece's words, the game's and the current values (drawn again when they change) */
     if (g_mthread_rc != 0)
         mgg_write_pending(); /* no menu thread: the own choices' file from here */
+#endif
     /* the presets follow the output (HDR on / off, the screen's 120 Hz found), and a preset saved; the Render
      * resolution row appears once its hook is in (the upscaler is hooked after the worker started) */
     const bool hdr = menu_hdr_now(), s120 = menu_screen_120();
@@ -3724,8 +3790,11 @@ static void menu_poll(void)
 #endif
     __atomic_store_n(&g_menu_values_applied, pick.generation, __ATOMIC_RELEASE);
     mk_log("picked in the menu, at once");
+#if G6_EXTRAS
     fov_live(); /* V1: the Field of view, at once while the view code is in */
+#endif
     const int pr = pick.values[IT_PRESET];
+#if G6_EXTRAS
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
          "menu: switches written (preset %s | mode %d generator %d sharpness %d color %d | hud %d uimask %d scenes %d "
          "guard %d flow %d lsfghdr %d antilag %d | overlay %d noblur %d skipintro %d weather %d wstory %d fov %d resolution %d "
@@ -3739,4 +3808,10 @@ static void menu_poll(void)
          pick.values[IT_WSTORY], pick.values[IT_FOV], pick.values[IT_RES], pick.values[IT_GFXTAB],
          pick.values[IT_UPSCALER], pick.output, pick.render, mx_count_on(), g_mx_n, md_vp_picked(g_vp), md_vp_changes(g_vp),
          g_gg.on ? 1 : 0, g_gg.preset);
+#else
+    flog("/data/ps5-framegen-logs/ps5-worker.txt",
+         "menu: switches written (preset %s | mode %d generator %d | upscaler %d output %d render %d | XML %d of %d | VI-Patch %d)\n",
+         pr >= 0 && pr < g_mp_n ? g_mp[pr].name : "CUSTOM / STOCK", pick.values[IT_MODE], pick.values[IT_GEN],
+         pick.values[IT_UPSCALER], pick.output, pick.render, mx_count_on(), g_mx_n, md_vp_picked(g_vp));
+#endif
 }

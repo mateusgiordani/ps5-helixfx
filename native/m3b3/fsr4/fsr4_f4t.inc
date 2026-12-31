@@ -554,6 +554,13 @@ static void f4t_views(void)
             (unsigned long long)g_f4t.oaddr, ow[0], ow[1], ow[2], ow[3],
             g_f4t.views_ok ? "YES" : "NO (no view, no mapping, not 2 MiB aligned, or no mvview slots) - SDR only");
 }
+#include "f4w_guard.inc"
+/* the build's crash marker goes only when nothing of the build is left to compile, the F4W guard included */
+static void f4t_building_done(void)
+{
+    if (rmdir(F4T_BUILDING) != 0)
+        (void)unlink(F4T_BUILDING);
+}
 static void f4t_build(void)
 {
     g_f4t.build = -1;
@@ -667,8 +674,6 @@ static void f4t_build(void)
     uint64_t k2 = 0;
     f4fg_free(&big, &k2);
     g_f4t.leak = f4t_leak(k0, k2);
-    if (rmdir(F4T_BUILDING) != 0)
-        (void)unlink(F4T_BUILDING);
     if (attached || pack_bytes)
     {
         uint32_t fw = 0, fh = 0;
@@ -686,11 +691,21 @@ static void f4t_build(void)
     }
     if (!placed)
     {
+        f4t_building_done();
         f4s_log("F4t: LSFG unavailable - %s (%s)%s\n", f4t_instead(), err.empty() ? "placed NO" : err.c_str(),
                 g_f4t.no_room ? "; the row says: no room, restart the game" : "");
         return;
     }
     f4t_views();
+    // The present thread may have selected its snapshot mode before
+    // f4_defer picked a generator. Arm only the existing fallback hook here.
+    if (g_fg_nomotion && g_es_cmds_ok && !g_es_hooked && sw_on(F4WG_SWITCH) && !sw_on(F4WG_NOGUARD)) {
+        const auto act = *(volatile uint64_t *)(uintptr_t)MV_ACTIVE_ADDR;
+        if (mv_plausible(act) && *(volatile uint64_t *)(uintptr_t)act == MV_VT_FALLBACK)
+            es_install();
+    }
+    f4wg_init();
+    f4t_building_done();
     g_f4t.build = 1;
     g_f4o.used[1] = ~0ull; /* F4o: no LSFG block of this build yet */
     g_f4t.last_seq = ~0ull;
@@ -937,6 +952,31 @@ static bool f4t_lsfg_block(VkCommandBuffer cmd, uint64_t seq, int gen, bool skip
         f4s_mark(cmd, F4S_MARK_RES, active);
         made = active && g_backend->RecordDietGeneration(cmd, n);
     }
+    if (f4wg_ready())
+    {
+        // Dispatch snapshots descriptors. Keep the two slots leased until
+        // after Guard, but reinterpret all three images as packed bytes.
+        if (target == 1u) {
+            uint32_t pw[8], ow[8];
+            lh_words(g_f4t.paddr,56u,pw);
+            lh_words(g_f4t.oaddr,56u,ow);
+            ps5vk_ps5_set_raw_view(g_f4t.pview,pw);
+            ps5vk_ps5_set_raw_view(g_f4t.oview,ow);
+            ps5vk_ps5_set_raw_view(g_f4q_gview,g_f4q_gw);
+        }
+        // Ten guard dispatches, P copy and optional capture. Driver:
+        // <=102 register/dispatch words + 19 drain words each. Check
+        // uncompressed size so correctness never depends on v2 compaction.
+        const unsigned prefix = ps5vk_ps5_build_inline(cmd,g_f4s_rec.scratch,INLINE_MAX_WORDS,
+                                                        nullptr,0,(uint32_t *)g_chain_marker,0);
+        if (prefix >= F4S_END_WORDS && prefix <= INLINE_MAX_WORDS - F4S_TS_ROOM - 12u * 128u)
+            f4wg_record(cmd,seq,gen == F4S_GEN_LSFG_LIVE && made,reset,stale,cut,hdr);
+        else {
+            f4wg_history = {};
+            if (gen == F4S_GEN_LSFG_LIVE && made && !stale && !cut)
+                f4wg_reject(F4WG_WHY_DCB);
+        }
+    }
     if (target == 1u)
     {
         f4t_slots_give();
@@ -1013,21 +1053,36 @@ static void f4t_minute(double secs)
 {
     if (g_f4t.build != 1)
         return;
+    char counts[192], guard[288] = "";
+    if (f4wg_ready())
+        snprintf(guard, sizeof(guard), " | guard_applied=%llu guard_rejected=%llu since its build (%s)",
+                 (unsigned long long)f4wg_tally.applied, (unsigned long long)f4wg_tally.rejected, f4wg_counts(counts));
     f4s_log("F4t: memory (the last %.0f s): chain %u images + %u buffers %.1f MiB in type %u, its pool %.1f MiB unused; "
-            "kernel free %.1f MiB | blocks %llu, generated %llu, resets %llu, held back (stale / cut) %llu%s\n",
+            "kernel free %.1f MiB | blocks %llu, generated %llu, resets %llu, held back (stale / cut) %llu%s%s\n",
             secs, g_f4t.made_img, g_f4t.made_buf, f4s_mib(g_f4t.made_bytes), g_f4t.type,
             f4s_mib(f4s_pool_free(g_f4t_pool)), f4s_mib(f4q_kfree()),
             (unsigned long long)g_f4t.blocks, (unsigned long long)g_f4t.generated, (unsigned long long)g_f4t.resets,
-            (unsigned long long)g_f4t.held_back, g_f4t.slots_bad ? " | OFF: raw-view slots or graph drains invalid" : "");
+            (unsigned long long)g_f4t.held_back, g_f4t.slots_bad ? " | OFF: raw-view slots or graph drains invalid" : "",
+            guard);
 }
 /* the shown LSFG blocks' ms of the last minute (f4s_bg_line) */
 static void f4t_bg_line(const f4s_bg &G, double secs)
 {
     const uint32_t n = G.n < 2048u ? G.n : 2048u;
+    char guard[112] = "";
+    if (f4wg_ready())
+    {
+        const unsigned samples = G.nseg[5];
+        if (samples)
+            snprintf(guard, sizeof(guard), " guard (p7 %.2f, p9 %.2f, p11 %.2f) n=%u",
+                     G.seg[5] / samples, G.seg[6] / samples, G.seg[2] / samples, samples);
+        else
+            snprintf(guard, sizeof(guard), " guard (no valid samples)");
+    }
     f4s_log("F4t: FG block ms (LSFG, the last %.0f s, %u active blocks): %.2f avg / %.2f min / %.2f p95 (shared %.2f, "
-            "generation %.2f, copy %.2f) | words avg %llu\n",
+            "generation %.2f, copy %.2f)%s | words avg %llu\n",
             secs, G.n, f4s_avg(G.sum, G.n), G.minv, f4s_p95(G.v, n), f4s_avg(G.f, G.nsplit), f4s_avg(G.r, G.nsplit),
-            f4s_avg(G.c, G.ncopy), (unsigned long long)(G.n ? G.words / G.n : 0));
+            f4s_avg(G.c, G.ncopy), guard, (unsigned long long)(G.n ? G.words / G.n : 0));
 }
 /* lsfg-ms.txt: the LSFG window's active blocks, one ms a line, beside the frozen frame (or in a folder of its own) */
 static void f4t_write_ms(const f4s_win &L)

@@ -162,11 +162,10 @@ static uint64_t g_fsr3_last_seq = ~0ull;
 static uint64_t g_fsr3_blocks = 0, g_fsr3_gen_blocks = 0, g_fsr3_switches = 0;
 
 static VkPipeline g_fsr3_pipe[FSR3_PASSES] = {};
-/* fi_resolve specialised as MOTION's PASS 6 (mvfg.inc g_fg_pipe6_spec): K_KNOWN = the flag bits fixed when the pipeline is
- * made, K_VALUE = their values - the shipped defaults with the exact UI masks on, no debug and no opt-out. Bits left to the
- * push: 0 (SW 10-bit), 9 (active), 10 (cut), 14 (UI motion). A block whose flags differ in any known bit (a live switch, a
- * passthrough block, no optical flow, no masks yet) takes the general pipeline, as every block did before. Passes 15 / 16 /
- * 25 -> [0] / [1] / [2]; live kill switch /data/ps5-fg-fsr3-nospec */
+/* F4s fixes all flags for active, fresh UI blocks. A block whose flags differ takes the general pipeline. That includes
+ * bit 14: with /data/ps5-fg-nouimotion, or without UI motion's sets (g_fsr3_set_uimo), it is clear and every block
+ * resolves on the general pipeline, correct but slower. Fixing it keeps the gain for the default, UI motion on.
+ * B10 and legacy builds keep their masks. */
 static constexpr uint32_t FSR3_SPEC_ON = 4u | 32u | 4096u | 32768u | 262144u | 2097152u | 134217728u | 268435456u |
                                          536870912u | 0x80000000u;
 static constexpr uint32_t FSR3_SPEC_OFF = 2u | 8u | 16u | 64u | 256u | 2048u | 8192u | 131072u | 524288u | 4194304u |
@@ -174,6 +173,7 @@ static constexpr uint32_t FSR3_SPEC_OFF = 2u | 8u | 16u | 64u | 256u | 2048u | 8
 static constexpr uint32_t FSR3_SPEC_KNOWN = FSR3_SPEC_ON | FSR3_SPEC_OFF | 128u; /* bit 7: HDR output */
 static_assert((FSR3_SPEC_ON & (FSR3_SPEC_OFF | 128u)) == 0u, "a specialised flag bit is either on or off");
 static VkPipeline g_fsr3_spec[3] = {};
+static uint32_t g_fsr3_spec_mask[3] = {}, g_fsr3_spec_bits[3] = {};
 static bool g_fsr3_nospec = false;
 static uint32_t g_fsr3_spec_logged = 0;
 static int fsr3_spec_slot(int pass)
@@ -468,7 +468,15 @@ static bool fsr3_pass(VkDevice device, int pass, const VkDescriptorType *types, 
         return false;
     VkShaderModule module = VK_NULL_HANDLE;
 #ifdef FSR3_SPV_PACKED
-    if (!spv_create_module(device, g_fsr3_spv_packed[pass], g_fsr3_spv_words[pass], &module))
+    // Only direct prep was timed. Snapshot and x4 stay Wave64.
+    bool prep32 = FSR3_F4S && pass == FSR3_P_MV_PREP && sw_on("/data/ps5-fg-fsr3-prep32");
+    if (prep32 && !spv_create_module(device, g_fsr3_spv_packed[pass], g_fsr3_spv_words[pass], &module, spv_wave_policy::SPV_WAVE_FORCE32))
+    {
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: direct prep Wave32 module FAILED, trying Wave64\n");
+        prep32 = false;
+        module = VK_NULL_HANDLE;
+    }
+    if (!module && !spv_create_module(device, g_fsr3_spv_packed[pass], g_fsr3_spv_words[pass], &module))
         return false;
 #else
     VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -483,29 +491,94 @@ static bool fsr3_pass(VkDevice device, int pass, const VkDescriptorType *types, 
     ci.stage.module = module;
     ci.stage.pName = "main";
     ci.layout = g_fsr3_playout[pass];
-    const VkResult rc = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g_fsr3_pipe[pass]);
+    VkResult rc = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g_fsr3_pipe[pass]);
+#ifdef FSR3_SPV_PACKED
+    if (prep32 && rc != VK_SUCCESS)
+    {
+        // The opt-in must never cost FSR3 itself: build pass 11 again as shipped.
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: direct prep Wave32 pipeline FAILED (rc %d), trying Wave64\n",
+             (int)rc);
+        prep32 = false;
+        vkDestroyShaderModule(device, module, nullptr);
+        module = VK_NULL_HANDLE;
+        g_fsr3_pipe[pass] = VK_NULL_HANDLE;
+        if (!spv_create_module(device, g_fsr3_spv_packed[pass], g_fsr3_spv_words[pass], &module))
+            return false;
+        ci.stage.module = module;
+        rc = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &g_fsr3_pipe[pass]);
+    }
+    if (pass == FSR3_P_MV_PREP && rc == VK_SUCCESS)
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: direct prep Wave%d\n", prep32 ? 32 : 64);
+#endif
     const int slot = fsr3_spec_slot(pass);
     if (slot >= 0 && rc == VK_SUCCESS)
     {
         static_assert(sizeof(VkSpecializationMapEntry) == 16, "the specialization map's ABI: 16-byte entries");
         const VkSpecializationMapEntry map[2] = {{0u, 0u, 4u}, {1u, 4u, 4u}};
-        const uint32_t data[2] = {FSR3_SPEC_KNOWN, fsr3_spec_value(slot)};
+        uint32_t data[2] = {FSR3_SPEC_KNOWN, fsr3_spec_value(slot)};
+        bool wave32 = false;
+        const char *variant = "masked";
+#if FSR3_F4S && defined(FSR3_SPV_PACKED)
+        if (slot < 2)
+        {
+            const bool sw = slot == 1;
+            // F4s never resolves hardware HDR (fsr3_record clears g_fsr3_hw_hdr):
+            // pass 15 only sees SDR blocks, whatever the display is at build time.
+            const bool hdr = sw;
+            variant = sw ? "SW HDR" : "SDR";
+            data[0] = ~0u;
+            data[1] = FSR3_SPEC_ON | 512u | 16384u | (hdr ? 128u : 0u) | (sw ? 1u : 0u);
+            // The general pipeline is already compiled Wave64. Reuse its module
+            // for exact Wave64 if the optional tagged module cannot be made.
+            VkShaderModule tagged = VK_NULL_HANDLE;
+            if (sw && spv_create_module(device, g_fsr3_spv_packed[pass], g_fsr3_spv_words[pass], &tagged, spv_wave_policy::SPV_WAVE_FORCE32))
+            {
+                vkDestroyShaderModule(device, module, nullptr);
+                ci.stage.module = module = tagged;
+                wave32 = true;
+            }
+        }
+#endif
+        g_fsr3_spec_mask[slot] = data[0];
+        g_fsr3_spec_bits[slot] = data[1];
         const VkSpecializationInfo spec = {2u, map, sizeof(data), data};
         ci.stage.pSpecializationInfo = &spec;
         if (g_fsr3_spec[slot])
             vkDestroyPipeline(device, g_fsr3_spec[slot], nullptr);
         g_fsr3_spec[slot] = VK_NULL_HANDLE;
         VkPipeline sp = VK_NULL_HANDLE;
-        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &sp) == VK_SUCCESS)
-            g_fsr3_spec[slot] = sp;
+        VkResult src = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &sp);
+#if FSR3_F4S && defined(FSR3_SPV_PACKED)
+        if (wave32 && src != VK_SUCCESS)
+        {
+            // Exact Wave64 before general. The Wave64 module was given back above,
+            // so that only one copy is held while a pipeline compiles: make it again.
+            flog("/data/ps5-framegen-logs/ps5-worker.txt",
+                 "fsr3: pass %d specialised %s Wave32 FAILED (rc %d), trying Wave64\n", pass, variant, (int)src);
+            wave32 = false;
+            vkDestroyShaderModule(device, module, nullptr);
+            module = VK_NULL_HANDLE;
+            sp = VK_NULL_HANDLE;
+            if (spv_create_module(device, g_fsr3_spv_packed[pass], g_fsr3_spv_words[pass], &module))
+            {
+                ci.stage.module = module;
+                src = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &sp);
+            }
+        }
+#endif
+        if (src != VK_SUCCESS)
+            sp = VK_NULL_HANDLE;
+        g_fsr3_spec[slot] = sp;
         ci.stage.pSpecializationInfo = nullptr;
-        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: pass %d specialised pipeline: %s\n", pass,
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: pass %d specialised %s Wave%d flags=%08x: %s\n",
+             pass, variant, wave32 ? 32 : 64, data[1],
              sp ? "ok" : "FAILED (the general one resolves)");
     }
 #if FSR3_F4S
     /* F4o: the pipeline holds its compiled code - the module (a copy of the SPIR-V on the module's heap) is not needed
      * any more; a session that builds FSR3 again would otherwise keep every build's */
-    vkDestroyShaderModule(device, module, nullptr);
+    if (module)
+        vkDestroyShaderModule(device, module, nullptr);
 #endif
     if (rc != VK_SUCCESS)
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: pipeline pass %d FAILED (rc %d)\n", pass, (int)rc);
@@ -1525,7 +1598,7 @@ static VkPipeline fsr3_pipe_for(int pass, const fsr3_push &pc)
 {
     const int slot = fsr3_spec_slot(pass);
     if (slot < 0 || g_fsr3_spec[slot] == VK_NULL_HANDLE || __atomic_load_n(&g_fsr3_nospec, __ATOMIC_ACQUIRE) ||
-        (pc.flags & FSR3_SPEC_KNOWN) != fsr3_spec_value(slot) ||
+        (pc.flags & g_fsr3_spec_mask[slot]) != g_fsr3_spec_bits[slot] ||
         (uint32_t)__atomic_load_n(&g_fg_uim_pass_rec[(pc.seq - 1u) & 63u], __ATOMIC_ACQUIRE) != pc.seq)
         return g_fsr3_pipe[pass];
     const uint32_t bit = 1u << slot;

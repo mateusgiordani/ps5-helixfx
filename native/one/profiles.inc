@@ -14,6 +14,9 @@
  *     all deleted on the defaults, and testers had been told to delete them while keeping the logs folder.)
  * What happened is in the loader log, and the last applied profile's id in <logs>/ps5-fg-profile.txt.
  * Included by ps5fg.c after patches.inc (gp_model) - FG_PROFILE_ROOT and the two hooks below exist for the host test. */
+#ifndef G6_EXTRAS
+#define G6_EXTRAS 1
+#endif
 #ifndef FG_PROFILE_ROOT
 #define FG_PROFILE_ROOT "/data"
 #endif
@@ -39,11 +42,16 @@ static const char *const FG_SETTINGS[] = {
     "profile-balanced", "profile-fast", "profile-perf",
     "profile-1080", "profile-720", "launch-upscale", /* F4g (FSR4 fork): patches.inc, launch upscale */
     "patch-fps-unlock", "patch-fps-40", "patch-fps-full", "patch-120hz", "patch-noblur", "patch-fpscounter",
-    "patch-gpumem", "patch-skipintro", "patch-closefix", "patch-weather", "patch-fov-110", "patch-fov-120",
+    "patch-gpumem", "patch-skipintro", "patch-closefix",
+#if G6_EXTRAS
+    "patch-weather", "patch-fov-110", "patch-fov-120",
     "patch-fov-130", "patch-fov-140", "patch-fov-70", "patch-fov-80", "patch-fov-90" /* V1 */,
     "patch-qualitylock", "patch-lodlock" /* V2 */, "patch-weather-story", "patch-gfxtab", "patch-lightgfx",
     "patch-noblur-off", "patch-seriess", "patch-seriess-low", "patch-seriess-off", "patch-seriess-pro", "patch-gamegfx" /* F4z2 */,
     "patch-seriesx", "patch-gamegfx-full" /* F4z3 */,
+#else
+    "patch-noblur-off",
+#endif
     "fan-70", "fan-65", "fan-60", "fan-55", "fan-50" /* F5f: the Fan row (fan_switch.h) */,
     "f5-nodyn", "f5-pin3", "f5-pin4" /* F5g: the Multiplier row (m3b3/fsr4/f5_pick.h f5_pin_n) */};
 static const struct fg_profile FG_PROFILES[] = {
@@ -102,6 +110,60 @@ static void fg_profile_apply(const struct fg_profile *p, const char *why) {
  * would otherwise apply AUTO over it at its start), and right after one this start applies no automatic profile (an
  * edit that switched every setting off would otherwise look like a clean console and be undone) */
 static int fg_edit_applied = 0;
+#if !G6_EXTRAS
+#include "legacy_extras.h"
+#include <errno.h>
+#include <dirent.h>
+/* ps5fg.c main: moved count or -1 if the migration was incomplete (cleanup.inc fg_migrate_extras) */
+static int fg_migrated = 0;
+/* slim: switches outside FG_SETTINGS that only a configured console has */
+static int fg_slim_configured(void) {
+    if (fg_migrated)
+        return 1;
+    /* the menu's Upscaler / K Hybrid finish / Generator / Multiplier picks and the Pro's PSSR patch picks */
+    static const char *const PREFIX[] = {"upscaler-", "hxk-finish-", "hxk-cr-sharp", "hxk-ls1", "hx-fast-", "hx-df-", "f4-fg", "f4-x3", "f4-x4", "lsfg4",
+                                         "patch-pssr-", "patch-ps5-preset"};
+    int found = 0;
+    DIR *d = opendir(FG_PROFILE_ROOT);
+    if (!d)
+        return 1; /* a failed scan cannot establish a fresh install */
+    {
+        errno = 0;
+        for (struct dirent *e; !found && (e = readdir(d)) != NULL;) {
+            if (strncmp(e->d_name, "ps5-fg-", 7))
+                continue;
+            const char *k = e->d_name + 7;
+            if (fg_legacy_extra(k))
+                found = 1;
+            for (size_t i = 0; !found && i < sizeof(PREFIX) / sizeof(PREFIX[0]); i++)
+                if (!strncmp(k, PREFIX[i], strlen(PREFIX[i])))
+                    found = 1;
+        }
+        if (errno)
+            found = 1;
+        closedir(d);
+    }
+    if (found)
+        return 1;
+    /* a quarantine with anything in it: an earlier slim start moved this console's own entries */
+    const char *q = FG_PROFILE_ROOT "/ps5-framegen-retired";
+    struct stat st;
+    if (lstat(q, &st))
+        return errno != ENOENT;
+    if (!S_ISDIR(st.st_mode) || !(d = opendir(q)))
+        return 1;
+    {
+        errno = 0;
+        for (struct dirent *e; !found && (e = readdir(d)) != NULL;)
+            if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
+                found = 1;
+        if (errno)
+            found = 1;
+        closedir(d);
+    }
+    return found;
+}
+#endif
 static void fg_auto_request_drop(const char *why) {
     const char *const p = FG_PROFILE_ROOT "/ps5-fg-preset-auto";
     struct stat st;
@@ -137,6 +199,24 @@ static void fg_profiles(int model, uint32_t fw) {
                 FG_PROFILES[0].id, FG_PROFILES[FG_PROFILE_N - 1].id);
             return;
         }
+#if !G6_EXTRAS
+    /* v1.4.9 slim: the startup migration moves retired switches (cleanup.inc fg_migrate_extras), so FG_SETTINGS alone
+     * can no longer tell a configured console from a clean one. Any of these means the console was set up - left as it
+     * is, never a profile or an AUTO request over the player's FG / upscaler picks. Not added to FG_SETTINGS: applying
+     * a named profile clears that list. */
+    if (fg_slim_configured()) {
+        if (stat(FG_PROFILE_MARK, &st) != 0) {
+            int fd = open(FG_PROFILE_MARK, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+            if (fd >= 0) {
+                (void)write(fd, "own settings\n", 13);
+                close(fd);
+            }
+        }
+        out("profile: this console has settings of its own (frame generation / upscaler picks, kept owner-review "
+            "switches or migrated entries): left as they are\n");
+        return;
+    }
+#endif
     /* no settings at all: the menu never wrote here - whatever the mark says (the logs folder outlives the switches) */
     if (fg_edit_applied) {
         out("profile: no settings on this console after the settings.txt edit just applied - left as the edit asks, no "

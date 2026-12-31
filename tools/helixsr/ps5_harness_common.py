@@ -73,8 +73,9 @@ SHORTCUTS = {"menukey-hold", "menukey-l3r3", "menukey-l3r3-hold"}
 MENU_SW = SHORTCUTS | set("""
 antilag color-cinema color-subtle color-vivid f4-fg f4-x3 f4-x4 f5-nodyn f5-pin3 f5-pin4 flow100 flow50
 flow75 fsr3 fsr4-exp-f7c fsr4-exp-hold fsr4-exp-step fsr4-jit-game fsr4-jit-x fsr4-jit-y fsr4-run-taa
-fsr4-skip-taa gens0 gens1 gfx-up-armed.txt gfx-up-tripped.txt hudalways huddetect hxk-finish-catmull
-hxk-finish-easu hxk-finish-jinc hxk-finish-lanczos hxk-ls1 hx-fast-finish-easu
+fsr4-skip-taa gens0 gens1 gfx-up-armed.txt gfx-up-tripped.txt hudalways huddetect hxk-finish-bilinear hxk-finish-catmull
+hxk-finish-easu hxk-finish-jinc hxk-finish-lanczos hxk-ls1 hx-fast-finish-bilinear hx-fast-finish-easu
+hxk-cr-sharp hxk-finish-cr-sharp hx-fast-finish-cr-sharp
 hx-fast-finish-jinc hx-fast-finish-lanczos hx-fast-ls1 hybrid launch-upscale lock60-fg lodbias-auto lsfg lsfg-hdr
 lsfg4 mvfg noauto nocut noguard nohudmask nostale nouimask output-4k patch-120hz patch-fps-40
 patch-fps-full patch-fps-unlock patch-fpscounter patch-gamegfx patch-gfxtab patch-noblur

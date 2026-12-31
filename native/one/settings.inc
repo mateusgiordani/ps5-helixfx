@@ -29,10 +29,12 @@
  * data folders (st_not_switch) are never made, removed or listed.
  *
  * ST_ROOT, ST_DIR and ST_XML_LIST exist for the host test (tests/settings_test.c). */
+#include "game_patches.h"
+#if G6_EXTRAS
 #include "gamegfx_file.h" /* F4z2: st_gamegfx_line */
+#endif
 #include <dirent.h>
 
-#include "game_patches.h"
 
 #ifndef ST_ROOT
 #define ST_ROOT "/data"
@@ -134,14 +136,20 @@ static const struct {
     {ST_G_DIAG, "hxk-native-4k", "Enable experimental native Model K 4K at launch"},
     {ST_G_SIZE, "upscaler-helixsr-k", "HelixSR Model K"},
     {ST_G_SIZE, "upscaler-helixsr-k-hybrid", "HelixSR Model K Hybrid (720p/1080p via 1440p to 4K)"},
+    {ST_G_PICTURE, "hxk-finish-bilinear", "Hybrid finish: Bilinear (1440p to 4K, live)"},
     {ST_G_PICTURE, "hxk-finish-easu", "Hybrid finish: EASU (1440p to 4K, live)"},
     {ST_G_PICTURE, "hxk-finish-lanczos", "Hybrid finish: Lanczos2-AR compact (1440p to 4K, live)"},
     {ST_G_PICTURE, "hxk-finish-catmull", "Hybrid finish: 5-tap Catmull-Rom + bilinear alpha (1440p to 4K, live)"},
+    {ST_G_PICTURE, "hxk-finish-cr-sharp", "Hybrid finish: CR-SHARP (default, 1440p to 4K, live)"},
+    {ST_G_PICTURE, "hxk-cr-sharp", "Alias for hxk-finish-cr-sharp"},
     {ST_G_PICTURE, "hxk-finish-jinc", "Hybrid finish: Jinc2-AR compact (1440p to 4K, live)"},
     {ST_G_PICTURE, "hxk-ls1", "Hybrid finish: LS1 Performance BYOF pack (/data/ps5-lsfg/ls1.pack)"},
     {ST_G_SIZE, "upscaler-helixsr-fast", "HelixSR E FAST (Model E at 1440p; at Output 4K then a 1440p to 4K step)"},
+    {ST_G_SIZE, "upscaler-prism5-fsr31", "TEST: Prism5's FSR 3.1.6 (with GAME TAA; every other upscaler wins over it)"},
     {ST_G_PICTURE, "hx-fast-finish-lanczos", "E FAST 1440P to 4K: Lanczos2-AR (live; no switch: Catmull-Rom)"},
+    {ST_G_PICTURE, "hx-fast-finish-cr-sharp", "E FAST finish: CR-SHARP (1440p to 4K, live)"},
     {ST_G_PICTURE, "hx-fast-finish-jinc", "E FAST 1440P to 4K: Jinc2-AR (live)"},
+    {ST_G_PICTURE, "hx-fast-finish-bilinear", "E FAST finish: Bilinear (1440p to 4K, live)"},
     {ST_G_PICTURE, "hx-fast-finish-easu", "E FAST 1440P to 4K: EASU (live)"},
     {ST_G_PICTURE, "hx-fast-ls1", "E FAST 1440P to 4K: LS1 Performance BYOF pack (/data/ps5-lsfg/ls1.pack)"},
     {ST_G_PICTURE, "hx-df-low", "HelixSR E Dark-spot fix: low (720p/1080p input, live, no reset)"},
@@ -169,6 +177,7 @@ static const struct {
     {ST_G_PATCH, "patch-120hz", "120 Hz output (the menu's Mode)"},
     {ST_G_PATCH, "patch-closefix-off", "leaves out \"Close game fix\" (on by default)"},
     {ST_G_PATCH, "patch-noblur-off", "Keep game settings even if patch-noblur is selected"},
+#if G6_EXTRAS
     {ST_G_PATCH, "patch-novignette-off", "Keep game settings even if patch-novignette is selected"},
     {ST_G_PATCH, "patch-nodarkedges-off", "Keep game settings even if patch-nodarkedges is selected"},
     {ST_G_PATCH, "patch-nodof-off", "Keep game settings even if patch-nodof is selected"},
@@ -185,16 +194,21 @@ static const struct {
     {ST_G_DIAG, "test-preset-key-x", "F4z3 TEST: the start-up asks for the Series X key, the base preset again on a miss (base PS5; fuse)"},
     {ST_G_DIAG, "test-preset-keys", "F4z3 TEST: the module lists the keys of the game's preset file (/data/ps5-fg-preset-keys.txt)"},
     {ST_G_DIAG, "test-preset-key-s", "F4z2 TEST: the start-up asks the preset file for the Series S key (base PS5 only; next launch)"},
+#endif
     {ST_G_PATCH, "patch-pssr-35-off", "leaves out PSSR at 35 % with its jitter and texture bias (on by default on a Pro with PSSR)"},
     {ST_G_PATCH, "patch-pssr-jitter-off", "leaves out the PSSR jitter patch (on by default on a Pro with PSSR)"},
     {ST_G_PATCH, "patch-pssr-lodbias-off", "leaves out the PSSR texture bias patch (on by default on a Pro with PSSR)"},
     {ST_G_PATCH, "patch-ps5-preset-off", "leaves out the PS5 preset with PSSR (on by default on a Pro with PSSR)"},
     {ST_G_PATCH, "nopssr", "PSSR off on a Pro: the game's own upscaler at its own size"},
+#if G6_EXTRAS
     {ST_G_PATCH, "allow-weather-fix", "lets the XML \"Weather fix\" run with frame generation (it crashed the game; for testing)"},
+#endif
     {ST_G_PATCH, "codemem-off", "code memory off: the launch hook and the module loader go in the code padding as before"},
+#if G6_EXTRAS
     {ST_G_PATCH, "patch-gfxtab", "Upscaling > Graphics menu: the game's hidden Graphics page as a Settings tab, Graphics Settings (next launch)"},
     {ST_G_DIAG, "patch-gfxprobe", "F4z: graphics settings probe, values to ps5-gfxset.txt (next launch, reads only)"},
     {ST_G_DIAG, "gfxset-shots", "F4z: a screenshot to /data/ps5-fg-compare after each graphics setting change the probe sees"},
+#endif
     {ST_G_PATCH, "allow-res-patches", "lets XML entries that set the frame rate, output size or render share run (the mod sets these; for testing)"},
     /* user_patches.inc: VI-Patch's page (its picks are vp-<slot>, from ps5-fg-vp-list.txt below) */
     {ST_G_XML, "vp-untested", "VI-Patch page: entries not tested with frame generation yet apply too (Untested entries SHOW)"},
@@ -204,6 +218,11 @@ static const struct {
     {ST_G_OVERLAY, "statbar-top", "F4z: the stats bar at the top centre (the default since 12-16: no switch needed)"},
     {ST_G_OVERLAY, "statbar-bottom", "F4z: the stats bar at the bottom centre (Tuning: Overlay position BOTTOM)"},
     {ST_G_OVERLAY, "statbar-auto", "12-16: the bar at the bottom while OnionHEN Mod's config.ini puts its bar on top (Overlay position AUTO)"},
+#if G6_NATIVE_TAB
+    {ST_G_OVERLAY, "native-tab", "v1.5b TEST: look for room for a HelixFX tab in the game's own Settings (checks and logs only for now)"},
+    {ST_G_OVERLAY, "menu-strip", "v1.5b TEST: a one-line strip in place of the overlay's 17.25 MiB, only while the native tab is in"},
+    {ST_G_OVERLAY, "menu-zero", "v1.5b TEST: no overlay memory at all, only while the native tab is in (wins over menu-strip)"},
+#endif
     {ST_G_OVERLAY, "quiet", "no loading-step notifications on screen"},
     {ST_G_OVERLAY, "noauto", "Auto-launch OFF: launches run without frame generation until the launcher starts again"},
     /* m3b3/menu_key.h: Tuning > Menu button, one at a time (none, or more than one: L1 + R1 + click the touchpad) */
@@ -266,12 +285,14 @@ static const struct {
     {ST_G_DIAG, "uimo-full", "FSR3's UI motion searches every tile again, as before F7b (live; the early-out: 0.43 -> 0.09 ms)"},
     {ST_G_DIAG, "nolatedrop", "a pair stuck queued behind the screen is no longer dropped once (F6e, live)"},
     {ST_G_DIAG, "oldcopy", "F6g: the copy into P by mvfg.comp pass 6 again, as before F6g (live; by default fg_copy.comp, 0.51 -> ~0.30 ms)"},
+#if G6_EXTRAS
     /* the Trainer (test): native/one/trainer.inc, m3b3/trainer.inc (THIET-KE-TRAINER.md) */
     {ST_G_PATCH, "trainer", "Trainer (test): its script tick goes in at the launch - weather, waypoint, saved places (story mode only)"},
     {ST_G_DIAG, "tr-anchor-b", "Trainer: the script tick in GET_GAME_TIMER instead of script_call (developer)"},
     {ST_G_DIAG, "tr-tp-direct", "Trainer: teleports through SET_ENTITY_COORDS instead of START_PLAYER_TELEPORT (developer)"},
     /* the ViceTuner port: native/one/lookhook.inc, m3b3/lookfx.inc, m3b3/menu_lk.inc (THIET-KE-VICETUNER-PORT.md 3.3) */
     {ST_G_PATCH, "look", "LOOK & WORLD: the look tick goes in at the launch (the page sets it; its rows: ps5-fg-look.txt)"},
+#endif
 };
 /* a switch found in /data that is not in the list: its group by how its name starts */
 static const struct {
@@ -291,12 +312,21 @@ static const struct {
 /* Entries named ps5-fg-<something> that are NOT switches: the launcher's and the payload's own markers (made and
  * removed by them: autoarm, auto-stop, guard), the data folders, a one-time profile request (profiles.inc removes its
  * folder itself), and every log, lock, list, image or package (by its ending). */
+#if !G6_EXTRAS
+#include "legacy_extras.h"
+#endif
 static int st_not_switch(const char *name) {
+#if !G6_EXTRAS
+    if (fg_legacy_extra(name))
+        return 1;
+#endif
     static const char *const SAME[] = {"patches", "presets", "autoarm", "auto-stop", "guard", "armed", "auto",
                                        "preset-auto" /* the one-time request for the menu's AUTO preset (profiles.inc) */,
                                        "compare" /* FSR4 fork: the comparison kit's pictures (fsr4/fsr4_f4k.inc) */,
+#if G6_EXTRAS
                                        "tr-weather" /* the Trainer's weather pick (a number, m3b3/trainer.inc) */,
                                        "tr-season" /* the Trainer's season pick (a number; ViceTuner port V6) */,
+#endif
                                        "vp-trying" /* the VI-Patch picks on trial at this launch (user_patches.inc) */};
     static const char *const END[] = {".txt", ".pid", ".bin", ".img", ".bak", ".tmp", ".raw", ".zip",
                                       ".elf", ".xml", ".log", ".dll", ".png", ".json", ".applied"};
@@ -423,6 +453,10 @@ static int st_parse(char *buf, size_t len, struct st_line *v, int *bad, char *fi
             rest++;
         const int rest_ok = !*rest || (rest[0] == '#' && rest[1] == '#');
         *e = 0;
+#if !G6_EXTRAS
+        if (fg_legacy_extra(s))
+            continue;
+#endif
         if (!rest_ok || !st_name_ok(s) || st_not_switch(s)) {
             if (!(*bad)++ && fb_cap) {
                 size_t k = 0;
@@ -718,6 +752,7 @@ static int st_save(const char *path, const char *text, size_t len) {
     }
     return 0;
 }
+#if G6_EXTRAS
 /* F4z2 (L14): the Game graphics page in one line - its switches and its own-choices file (gamegfx_file.h) */
 static void st_gamegfx_line(void) {
     struct stat sb;
@@ -742,6 +777,7 @@ static void st_gamegfx_line(void) {
         low ? "SERIES S LOW" : ss ? "SERIES S" : x ? "SERIES X" : "GAME", full ? ", full list ON" : "",
         off ? " (patch-seriess-off: nothing written)" : "", f);
 }
+#endif
 /* Step 2: settings.txt and settings.applied from what /data holds. say: one line in the log. */
 static void st_write(int say) {
     char txt[200], app[200];
@@ -788,7 +824,9 @@ static void st_write(int say) {
         out("settings: more than %d switches: %d found in %s are not in the file\n", ST_MAX, st_dropped, ST_ROOT);
     if (say) {
         out("settings: %s written - %d switch(es) on, %d listed\n", txt, on, st_n);
+#if G6_EXTRAS
         st_gamegfx_line();
+#endif
     }
 }
 /* the switches that are on, in one line (for the report bundle): after st_write */

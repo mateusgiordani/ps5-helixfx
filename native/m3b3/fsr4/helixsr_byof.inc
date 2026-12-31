@@ -298,9 +298,9 @@ static bool hx_byof_load_file(uint32_t lw, uint32_t lh, uint32_t ow, uint32_t oh
 #if G6_HX_FAST
     if (hx_live.fin.on)
     {
-        if (hx_live.fin.ls1 && !hx_bundle_fits_pool_finish(v, F4_RING, filter, false, HX_SPATIAL, true))
+        if (hx_live.fin.ls1 && !hx_bundle_fits_pool_finish(v, F4_RING, filter, false, HX_SPATIAL_SETS, true))
             hx_fast_ls1_drop("no room for its descriptor sets");
-        if (!hx_bundle_fits_pool_finish(v, F4_RING, filter, false, HX_SPATIAL, false))
+        if (!hx_bundle_fits_pool_finish(v, F4_RING, filter, false, HX_SPATIAL_SETS, false))
             return refuse("descriptor pool capacity exceeded");
     }
 #endif
@@ -311,7 +311,7 @@ static bool hx_byof_load_file(uint32_t lw, uint32_t lh, uint32_t ow, uint32_t oh
 #if G6_HX_FAST
     if (hx_live.fin.on)
         hx_live.df_fits = hx_live.df_fits &&
-                          hx_bundle_fits_pool_finish(v, F4_RING, filter, true, HX_SPATIAL, hx_live.fin.ls1);
+                          hx_bundle_fits_pool_finish(v, F4_RING, filter, true, HX_SPATIAL_SETS, hx_live.fin.ls1);
 #endif
 #endif
     hx_live.blob_at = tables;

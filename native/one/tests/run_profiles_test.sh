@@ -6,5 +6,5 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CC=${CC:-cc}
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
-"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-result -fsanitize=address,undefined -o "$B/profiles_test" "$HERE/profiles_test.c"
+"$CC" -DG6_EXTRAS=${G6_EXTRAS:-1} -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-result -fsanitize=address,undefined -o "$B/profiles_test" "$HERE/profiles_test.c"
 cd "$B" && ./profiles_test

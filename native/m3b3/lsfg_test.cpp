@@ -290,9 +290,6 @@ extern "C" int setenv(const char *name, const char *value, int overwrite); /* th
 #include "reg_shared.h"
 #include "reg_layout.h" /* HX_REG_LAYOUT_TAG, HX_REG_VA_LEGACY */
 #define REG_MAGIC_MIRROR REG_MAGIC
-/* The payload refuses an embedded module without this exact tag (checks.inc): it names the reg_shared layout this
- * module reads. Also written to ps5-lsfg-err.txt below, which keeps it linked. */
-extern "C" const char hx_reg_layout_tag[] __attribute__((used)) = HX_REG_LAYOUT_TAG;
 
 static lsfg::Backend *g_backend = nullptr;
 /* F4i (fsr4/fsr4_f4.inc f4fg_build): MOTION x2 beside FSR4 was built and runs this session (the menu's Frame gen row at
@@ -528,6 +525,13 @@ static inline uint64_t tsc(void)
 #ifndef G6_MVVIEW
 #error "g6_build_config.h does not define G6_MVVIEW"
 #endif
+#ifndef G6_EXTRAS
+#error "g6_build_config.h does not define G6_EXTRAS (setup.sh): the tag below names Slim or Full"
+#endif
+/* The payload refuses an embedded module without this exact tag (checks.inc): it names the reg_shared layout this
+ * module reads, and Slim or Full (extras=, G6_EXTRAS from g6_build_config.h: so not before that include). Also
+ * written to ps5-lsfg-err.txt below, which keeps it linked. */
+extern "C" const char hx_reg_layout_tag[] __attribute__((used)) = HX_REG_LAYOUT_TAG;
 #ifndef G6_FSR4_F2
 #define G6_FSR4_F2 0 /* FSR4 fork, F2/F3: the chain on the game's own frames + the TAA log (fsr4/fsr4_f2.inc) */
 #endif
@@ -2157,7 +2161,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
      * present_now -> show, which copies the game's buffer into the display buffers and uses none of the below), so what
      * only serves generated frames is NOT made: Lossless.dll's shaders, the LSFG backend (76 pipelines, its frame ring,
      * flow pyramid and output images), the zero-copy bindings, the chain test. With no backend mvfg_init, fsr3_init and
-     * post_rcas_init return at their first line (MOTION's 13 pipelines and ~225 MB, FSR 3.1, RCAS's ~96 MiB). On the
+     * post_rcas_init return at their first line (MOTION's pipelines and ~225 MB, FSR 3.1, RCAS's ~96 MiB). On the
      * console the student chain's images found no direct memory left beside them (F4, 2026-12-04). */
     flog("/data/ps5-framegen-logs/ps5-worker.txt",
          "F4b: LSFG shaders are deferred to the F4t worker when enabled (FSR4 builds); MOTION / FSR3 frame "

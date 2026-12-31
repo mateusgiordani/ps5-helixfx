@@ -198,9 +198,21 @@ struct f4_variant
 #else
 #define HXK_BYOF_NVAR 0
 #endif
+/* Prism5's FSR 3.1.6 (prism5_fsr31.inc): off unless the build asks; it uses the finish passes' compile (K's part) */
+#ifndef G6_PRISM5_FSR31
+#define G6_PRISM5_FSR31 0
+#endif
+#if G6_PRISM5_FSR31 && !(G6_HELIXSR_BYOF && G6_HELIXSR_K_BYOF)
+#error "G6_PRISM5_FSR31 needs G6_HELIXSR_BYOF and G6_HELIXSR_K_BYOF"
+#endif
+#if G6_PRISM5_FSR31
+#define P5_FSR31_NVAR 4 /* 720p and 1080p into 1440p, then into 4K: the table's last rows */
+#else
+#define P5_FSR31_NVAR 0
+#endif
 #if G6_HELIXSR_BYOF_ONLY
 #include "fsr4_byof_stub.h"
-#define F4_NVAR (HX_BYOF_PAIRS + HXK_BYOF_NVAR + HX_FAST_NVAR)
+#define F4_NVAR (HX_BYOF_PAIRS + HXK_BYOF_NVAR + HX_FAST_NVAR + P5_FSR31_NVAR)
 static f4_variant f4_var_tab[F4_NVAR] = {};
 #elif G6_HELIXSR_BYOF
 #define f4_var_tab f4_fsr4_var_tab
@@ -208,14 +220,19 @@ static f4_variant f4_var_tab[F4_NVAR] = {};
 #undef f4_var_tab
 static constexpr int F4_FSR4_NVAR = F4_NVAR;
 #undef F4_NVAR
-#define F4_NVAR (F4_FSR4_NVAR + HX_BYOF_PAIRS + HXK_BYOF_NVAR + HX_FAST_NVAR)
+#define F4_NVAR (F4_FSR4_NVAR + HX_BYOF_PAIRS + HXK_BYOF_NVAR + HX_FAST_NVAR + P5_FSR31_NVAR)
 static f4_variant f4_var_tab[F4_NVAR] = {};
 #else
 #include "fsr4_f4_data.h"
 #endif
-/* The families (f4_variant.family, always the mode - 1): 0 FSR4, 1 FSR4 FULL, 2 HELIXSR E, 3 K, 4 K Hybrid, 5 E FAST */
+/* The families (f4_variant.family, always the mode - 1): 0 FSR4, 1 FSR4 FULL, 2 HELIXSR E, 3 K, 4 K Hybrid, 5 E FAST,
+ * 6 Prism5's FSR 3.1.6 */
 static inline constexpr bool f4_fam_e(int f) { return f == 2 || f == 5; } /* Model E's runtime, helixsr_byof.inc */
 static inline constexpr bool f4_fam_k(int f) { return f == 3 || f == 4; } /* Model K's, helixsr_k_f4.inc */
+static inline constexpr bool f4_fam_p5(int f) { return f == 6; } /* prism5_fsr31.inc; no such row when it is not built */
+#if G6_PRISM5_FSR31
+static constexpr int F4_P5_AT = F4_NVAR - P5_FSR31_NVAR;
+#endif
 #if G6_HELIXSR_K_BYOF
 static constexpr int F4_HXK_HYBRID_AT = F4_FSR4_NVAR + HX_BYOF_PAIRS + HXK_BYOF_NVAR - 2; /* K Hybrid's two rows */
 #endif
@@ -460,6 +477,9 @@ static struct
     volatile uint64_t calls, inserted, notready, keymiss, noroom, nocb, layout_bad, resets, words;
     volatile uint64_t last_seq; /* the last block inserted */
     volatile uint64_t builds, build_fails, key_bad, rebuilds;
+#if G6_PRISM5_FSR31
+    uint64_t p5_build_fails;
+#endif
     volatile uint64_t gpu_resets; /* F4e: resets f4_exp.comp raised (read back from the UBO), not the CPU's */
     /* i6b: f4_exp.comp's word 27 read back the same way: the frames read, those after which the exposure was moving,
      * those in which it changed */
@@ -1021,6 +1041,17 @@ static void hx_byof_patch_ubo(uint8_t *u, uint32_t phase, float jx, float jy, fl
 static void hxk_f4_patch_ubo(uint8_t *u, uint32_t phase, float jx, float jy, bool reset);
 static void hxk_f4_request_reset(void);
 #endif
+#if G6_PRISM5_FSR31
+/* what a block of Prism5's FSR 3.1.6 needs of its frame (prism5_fsr31.inc) */
+struct P5Frame
+{
+    uint32_t lw, lh, ow, oh, build, grade;
+    float jx, jy;     /* the game's jitter as FSR4's constants take it: negated on both axes by default */
+    float mv, sharp;  /* mv: 1, or the motion test's factor */
+    bool reset, hard; /* hard: the exposure starts over too (a cut, a new chain) */
+};
+static void p5_patch_ubo(uint8_t *u, const P5Frame &f);
+#endif
 #endif
 /* v1.3 (F1): record this apply's FX class into the per-frame ring for g_es_next_frame */
 static inline void f4q_fx_record(uint8_t cls, bool reset, bool fxchg)
@@ -1267,6 +1298,10 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
 #else
         const bool helix_k = false;
 #endif
+#if G6_PRISM5_FSR31
+        const bool p5 = f4_fam_p5(f4_var_tab[var].family);
+        const bool p5_new = p5 && hx_previous_build != s->build;
+#endif
 #if G6_HX_STABILITY
         static int last_filter = -1;
         const int strength = helix && s->hx_filter ? __atomic_load_n(&hx_filter_mode, __ATOMIC_ACQUIRE) : 0;
@@ -1283,7 +1318,12 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
                                                 || s->hxk_reset
 #endif
                                                )
-                                             : (gap != 1u && !bridge));
+                                             :
+#if G6_PRISM5_FSR31
+                                   /* its history pair goes by the ring's parity: a sequence number left out is a reset */
+                                   p5 ? (p5_new || use != hx_previous_seq + 1u || (gap != 1u && !bridge)) :
+#endif
+                                             (gap != 1u && !bridge));
 #else
         const bool reset = cut || (gap != 1u && !bridge);
 #endif
@@ -1333,6 +1373,16 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             if ((cut || hx_cut_or_gap) && !s->hxk_reset)
                 hxk_f4_request_reset();
             hxk_f4_patch_ubo(u, s->hx_phase, jxu, jyu, reset);
+            s->rt_seq = 0;
+        }
+#endif
+#if G6_PRISM5_FSR31
+        else if (p5)
+        {
+            gw = f4_grade_word();
+            p5_patch_ubo(u, {.lw = K.lw, .lh = K.lh, .ow = K.ow, .oh = K.oh, .build = s->build, .grade = gw, .jx = jxu,
+                             .jy = jyu, .mv = (float)f4r_mvk_now() / 1000.0f, .sharp = k_f4_sharp_s[f4_sharp_now()],
+                             .reset = reset, .hard = cut || p5_new});
             s->rt_seq = 0;
         }
 #endif
@@ -1452,6 +1502,13 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
                 hx_x = jxu;
                 hx_y = jyu;
             }
+#if G6_PRISM5_FSR31
+            if (p5)
+            {
+                hx_previous_seq = use;
+                hx_previous_build = s->build;
+            }
+#endif
 #endif
             if (g_f4_jopen == 2)
                 g_f4_jpend.inserted = 1u;
@@ -1907,6 +1964,9 @@ static uint64_t f4_ns(void);
 #include "helixsr_k_f4.inc"
 static void hxk_f4_request_reset(void) { __atomic_store_n(&hxk_live.need_reset, 1u, __ATOMIC_RELEASE); }
 #endif
+#if G6_PRISM5_FSR31
+#include "prism5_fsr31.inc"
+#endif
 #if G6_F4_EXTERNAL
 #include "f4_external.h"
 #endif
@@ -1994,6 +2054,9 @@ static void hx_byof_init_variants(void)
 #if G6_HX_FAST
     hx_fast_poll();
     hx_fast_rows();
+#endif
+#if G6_PRISM5_FSR31
+    p5_rows();
 #endif
 }
 #endif
@@ -2448,6 +2511,9 @@ static void f4_variant_destroy(void)
 #if G6_HELIXSR_K_BYOF
     hxk_f4_release();
 #endif
+#if G6_PRISM5_FSR31
+    p5_release();
+#endif
 #endif
     for (int k = 0; k < F4_KMAX; k++)
         f4_pipeline_destroy(k);
@@ -2708,6 +2774,13 @@ static void f4_build_step(void)
         }
         F4L("HelixSR K BYOF LIVE %ux%u -> %ux%u: %d pipelines (%s), %.2f MiB VRAM, ring ready\n",
             V.lw, V.lh, V.ow, V.oh, V.nk, hxk_live.wave32 ? "Wave32" : "base", (double)g_f4.bytes / 1048576.0);
+    }
+#endif
+#if G6_PRISM5_FSR31
+    else if (f4_fam_p5(V.family))
+    {
+        if (!p5_build_step(V))
+            return;
     }
 #endif
     else
@@ -3033,6 +3106,12 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K)
         ndisp = hxk_f4_record_slot(cmd, seq, s);
     }
 #endif
+#if G6_PRISM5_FSR31
+    else if (f4_fam_p5(V.family))
+    {
+        ndisp = p5_record_slot(cmd, seq, V, &rcas);
+    }
+#endif
     else
 #endif
     {
@@ -3081,9 +3160,20 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K)
         head += 8u;
     }
 #endif
+#if G6_PRISM5_FSR31
+    const uint32_t p5_inv = f4_fam_p5(V.family) ? 8u : 0u; /* the exposure barrier's second half (prism5_fsr31.inc) */
+    uint32_t p5_at = 0;
+    if (p5_inv)
+    {
+        memcpy(s.buf + head, p5_scalar_inv, sizeof(p5_scalar_inv)); /* the CPU's write of the constants */
+        head += p5_inv;
+    }
+#else
+    const uint32_t p5_inv = 0u;
+#endif
     uint32_t *const body = s.buf + head;
     const bool ts = !g_f4_nots;
-    const uint32_t mid = rcas && ts ? 8u : 0u; /* F4l: room for the timestamp in front of the RCAS dispatch */
+    const uint32_t mid = (rcas && ts ? 8u : 0u) + p5_inv; /* F4l: room for the timestamp in front of the RCAS dispatch */
     uint32_t n = ps5vk_ps5_build_inline(cmd, body, F4_MAX_WORDS - head - F4_TAIL - mid, nullptr, 0,
                                          (uint32_t *)f4_marker(), (uint32_t)seq);
     if (n == 0)
@@ -3117,6 +3207,10 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K)
         b[5] = b[12] = v;
         found++;
         p += 17u;
+#if G6_PRISM5_FSR31
+        if (p5_inv && found == 1u)
+            p5_at = p; /* right behind the exposure's barrier */
+#endif
         if (rcas && found == (uint32_t)ndisp - 1u)
             q_rcas = p; /* F4l: right after the chain's last kernel's barrier - the RCAS dispatch's packets follow */
     }
@@ -3134,7 +3228,7 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K)
     /* F4l: a timestamp between the chain's last kernel (its barrier waits for it: the stamp is when it is done) and
      * the RCAS dispatch; the block is copied whole into the game's buffer, so a packet between two whole packets is
      * safe (the barriers above hold their fence's address and value, nothing points inside the block) */
-    if (mid && q_rcas > 0 && q_rcas < n)
+    if (rcas && ts && q_rcas > 0 && q_rcas < n)
     {
         memmove(body + q_rcas + 8u, body + q_rcas, (size_t)(n - q_rcas) * 4u);
         const uint64_t at = (uint64_t)(uintptr_t)f4_ts_rcas(i);
@@ -3149,6 +3243,14 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K)
     }
     else
         q_rcas = 0;
+#if G6_PRISM5_FSR31
+    if (p5_at != 0u && p5_at < n) /* after the stamp's own insertion, which lies behind this point */
+    {
+        memmove(body + p5_at + 8u, body + p5_at, (size_t)(n - p5_at) * 4u);
+        memcpy(body + p5_at, p5_scalar_inv, sizeof(p5_scalar_inv));
+        n += 8u;
+    }
+#endif
     /* in front: a timestamp, then a barrier - all the game recorded before this (its TAA) is done and in memory */
     uint32_t *h = s.buf;
     for (int t = 0; t < 2; t++)
@@ -3280,6 +3382,10 @@ static void f4_fill(uint64_t call, const f4_key &K0)
         if (!f4_build_slot(seq, K))
         {
             g_f4c.build_fails++;
+#if G6_PRISM5_FSR31
+            if (f4_fam_p5(f4_var_tab[g_f4.var].family))
+                __atomic_fetch_add(&g_f4c.p5_build_fails, 1ull, __ATOMIC_RELAXED);
+#endif
             return;
         }
         g_f4.next_call = target + 1u;
@@ -3293,12 +3399,12 @@ static void f4_fill(uint64_t call, const f4_key &K0)
 static bool f4_has_pair(int family, uint32_t lw, uint32_t lh, uint32_t ow, uint32_t oh)
 {
     for (int v = 0; v < F4_NVAR; v++)
-        if ((family < 0 || f4_var_tab[v].family == family) && f4_var_tab[v].lw == lw && f4_var_tab[v].lh == lh &&
+        if ((family < 0 ? !f4_fam_p5(f4_var_tab[v].family) : f4_var_tab[v].family == family) && f4_var_tab[v].lw == lw && f4_var_tab[v].lh == lh &&
             f4_var_tab[v].ow == ow && f4_var_tab[v].oh == oh && !g_f4.left_out[v])
             return true;
     return false;
 }
-/* ... and the family's pairs into one output as one help line, from the table: "FSR4: 1080/1116/1188/1260p â†’ 1440p."
+/* ... and the family's pairs into one output as one help line, from the table: "FSR4: 1080/1116/1188/1260p → 1440p."
  * (the render heights rising). F4g: one output a line - the output running (out_h 2160: 4K, anything else: 1440p) -
  * since all of them no longer fit the help's width, and the line then names only what can run at this output.
  * Written once per family and output; the same bytes whoever writes them. */
@@ -3390,7 +3496,7 @@ static const char *f4_pairs_text(int family, uint32_t out_h)
         if (!last_lh)
             snprintf(t + n, sizeof(t) - (size_t)n, " no chain into %s.", o ? "4K" : "1440p");
         else
-            snprintf(t + n, sizeof(t) - (size_t)n, "p â†’ %s.%s", o ? "4K" : "1440p", star ? " *untrained ratio." : "");
+            snprintf(t + n, sizeof(t) - (size_t)n, "p → %s.%s", o ? "4K" : "1440p", star ? " *untrained ratio." : "");
         if (md_text_w(MF_HELP, t, 0.f) <= (float)(MD_W - 2 * MD_L))
             break;
     }
@@ -3444,6 +3550,11 @@ static int f4_picked_mode()
 #if G6_HELIXSR_BYOF
     if (sw_on(HX_BYOF_FLAG)) return 3;
 #endif
+#if G6_PRISM5_FSR31
+    /* the last in line: any other upscaler's switch wins, and a comparison capture's GAME TAA shot stays the game's */
+    if (!sw_on(F4_FLAG_FULL) && !sw_on(F4_FLAG) && sw_on(P5_FSR31_FLAG) && !f4k_busy())
+        return P5_MODE;
+#endif
     return sw_on(F4_FLAG_FULL) ? 2 : sw_on(F4_FLAG) ? 1 : 0;
 }
 /* ... and what shows: none (0) while the menu's R1 compares with ROCKSTAR NATIVE - the game's TAA warms up beside the
@@ -3478,7 +3589,7 @@ static bool f4t_holds_4k(void); /* Output 4K waits while LSFG is still to be bui
  *    buffers and images at its 1920x1080 ring (mvfg_spv_f4i.h, ~128 MiB), each as the driver sizes it, placed in the
  *    order they are made - and makes it only if the kernel has it with F4FG_HEADROOM left for the game (Fable's F4i
  *    design: 552 MiB free at a PERF 1080P launch, ~456 MiB for FSR4 + MOTION, ~96 MiB left);
- *  - the LSFG backend as a store only (patch_lsfg_store.py), then MOTION's 13 pipelines and its resources on the frame
+ *  - the LSFG backend as a store only (patch_lsfg_store.py), then MOTION's pipelines and its resources on the frame
  *    worker, every allocation into that pool; then g_f4fg_on: one generated frame a real frame at the most
  *    (loop_label_inline.inc), none in 40 -> 120.
  * Anything short of that: real frames only, as F4h, and the F4 log says why. */
@@ -5505,8 +5616,13 @@ static void f4m_fsr3_dry(VkDevice device, VmaAllocator allocator)
 /* module_start: the device and the allocator are left here, and (F4b) FSR4's memory is reserved; the rest is made when
  * FSR4 is first picked */
 static void *f4_status_thread(void *);
+#if G6_EXTRAS
 static void gfxset_tick(const char *rkeys, unsigned real_x100); /* gfxset.inc (F4z): the game's graphics settings */
 static void gs_up_start(uint64_t k0); /* gfxset.inc (F4z3): the gfx-up fuse's memory check at module start */
+#else
+static inline void gfxset_tick(const char *, unsigned) {}
+static inline void gs_up_start(uint64_t) {}
+#endif
 static void rstat_start(void);                 /* fsr4_rstat.inc: the overlay's DRAWS / GPU TIME */
 static void rstat_tick(char *out, size_t cap); /* ... their keys, once a second */
 static int rstat_busy_pct(void);              /* F5f: ... and the GPU busy share for the stats bar (-1: not known) */
@@ -5622,9 +5738,11 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
 #endif
             g_f4.left_out[v] = hx_missing || fg_out;
             g_f4n_fg_out[v] = !hx_missing && fg_out;
-            if (!hx_missing && V.oh == 2160u) g_f4n_has_4k = true;
+            /* Prism5's rows count only while its switch is on: off, the inventory is what it was */
+            const bool idle = f4_fam_p5(V.family) && f4_picked_mode() != V.family + 1;
+            if (!hx_missing && !idle && V.oh == 2160u) g_f4n_has_4k = true;
             F4L("  chain %-8s (%s, %s): %d kernels, needs %.1f MiB%s%s%s\n", V.name,
-                V.family == 5 ? "E FAST" : V.family == 4 ? "K HYBRID" : V.family == 3 ? "HELIXSR K" : V.family == 2 ? "HELIXSR E" : V.family ? "FSR4 FULL" : "FSR4", V.what,
+                f4_fam_p5(V.family) ? "PRISM5" : V.family == 5 ? "E FAST" : V.family == 4 ? "K HYBRID" : V.family == 3 ? "HELIXSR K" : V.family == 2 ? "HELIXSR E" : V.family ? "FSR4 FULL" : "FSR4", V.what,
                 V.nk, (double)one[v] / 1048576.0,
                 hx_missing ? " - MISSING model pack in " HX_BYOF_DIR
                 : fg_out   ? (g_f5_x3      ? " - LEFT OUT while Frame gen x3 runs (F5): Output stays 1440P"
@@ -5638,9 +5756,9 @@ static void f4_defer(VkPhysicalDevice pd, VkDevice device, VmaAllocator allocato
                 : !(f4_native(V) && V.family == 1) ? ""
                 : F4_TEACHER_NATIVE_N              ? " - native AA with FSR4's own Native AA model (v07 i8 native)"
                                                    : " - native AA with FSR4's QUALITY model (its Native AA model is not embedded)");
-            if (!g_f4.left_out[v])
+            if (!g_f4.left_out[v] && !idle)
                 need = one[v] > need ? one[v] : need;
-            if (!hx_missing && V.oh != 2160u)
+            if (!hx_missing && !idle && V.oh != 2160u)
                 need_1440 = one[v] > need_1440 ? one[v] : need_1440;
         }
         g_f4m_need_1440 = need_1440;
@@ -6004,6 +6122,10 @@ static uint64_t f4_variant_pool_bytes(int v)
     if (v < 0 || v >= F4_NVAR)
         return 0;
     const f4_variant &V = f4_var_tab[v];
+#if G6_PRISM5_FSR31
+    if (f4_fam_p5(V.family))
+        return p5_pool_bytes(V.scratch);
+#endif
 #if G6_HELIXSR_BYOF
     uint64_t o = f4_fam_e(V.family) ? hx_bundle_need(V.scratch)
                : f4_fam_k(V.family) ? (uint64_t)V.scratch
@@ -6489,6 +6611,7 @@ static void *f4_status_thread(void *)
         const bool helix = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family == 2;
         const bool fast = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family == 5;
         const bool full = lv >= 0 && lv < F4_NVAR && f4_var_tab[lv].family == 1;
+        const bool prism5 = lv >= 0 && lv < F4_NVAR && f4_fam_p5(f4_var_tab[lv].family);
         const unsigned c100 = (unsigned)(fps * 100.0 + 0.5);
         /* F4i: MOTION beside FSR4 - the generated frames a real frame now (the worker's count, held at 1), the output
          * rate from it, and the display's refresh */
@@ -6534,7 +6657,7 @@ static void *f4_status_thread(void *)
                                "rout=%ux%u%s dyn=%s\n",
                                (unsigned long long)++seq, gn != 0u ? 1u : 0u, eng, gn, c100,
                                c100 * (1u + gn), meas, hz, menu_hdr_now() ? 1u : 0u, menu_ups_state(),
-                               fsr4 ? (hybrid ? "helixsr_k_hybrid" : helix_k ? "helixsr_k" : fast ? "helixsr_fast" : helix ? "helixsr" : full ? "fsr4full" : "fsr4")
+                               fsr4 ? (prism5 ? "prism5_fsr31" : hybrid ? "helixsr_k_hybrid" : helix_k ? "helixsr_k" : fast ? "helixsr_fast" : helix ? "helixsr" : full ? "fsr4full" : "fsr4")
                                     : __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? "taa"
                                                                                   : "off",
                                have ? K.lw : 0u, have ? K.lh : 0u, have ? K.ow : 0u, have ? K.oh : 0u, rkeys, dyn);
@@ -6552,7 +6675,7 @@ static void *f4_status_thread(void *)
             bar.real_x100 = m ? (unsigned)((double)dmr * 100.0 / s + 0.5) : c100;
             bar.total_x100 = m ? (unsigned)((double)(dmr + dmg) * 100.0 / s + 0.5) : c100 * (1u + gn);
             bar.fg = gn != 0u;
-            bar.ups = fsr4 ? (hybrid ? 7 : helix_k ? 6 : fast ? 5 : helix ? 4 : full ? 3 : 2) : __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? 1 : 0;
+            bar.ups = fsr4 ? (prism5 ? MB_UPS_PRISM5 : hybrid ? 7 : helix_k ? 6 : fast ? 5 : helix ? 4 : full ? 3 : 2) : __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) ? 1 : 0;
             bar.ul = menu_ups_state();
             bar.rin_w = have ? K.lw : 0u, bar.rin_h = have ? K.lh : 0u;
             bar.rout_w = have ? K.ow : 0u, bar.rout_h = have ? K.oh : 0u;
@@ -6943,6 +7066,22 @@ static void *f4_status_thread(void *)
             (unsigned)*f4_marker(),
             (unsigned long long)g_f4c.last_seq, (unsigned)*f4_fence(), g_f4.fence_val, (double)jlog[0], (double)jlog[1],
             k_f4_jitname[__atomic_load_n(&g_f4_jitmode, __ATOMIC_ACQUIRE) & 3], f4r_line);
+#if G6_PRISM5_FSR31
+        /* Sample even while another chain is live, so a switch cannot carry failures forward. */
+        static uint64_t p5_fails = 0;
+        const uint64_t fails = __atomic_load_n(&g_f4c.p5_build_fails, __ATOMIC_RELAXED);
+        if (var >= 0 && f4_fam_p5(f4_var_tab[var].family))
+        {
+            const f4_variant &V = f4_var_tab[var];
+            F4L("15 s prism5_fsr31: %ux%u -> %ux%u (%s) | pool %.1f MiB | GPU %s%.2f ms min %.2f ms avg (%d blocks), RCAS "
+                "%.2f ms avg | applies %llu, inserted %llu, resets %llu, build_fails %llu\n",
+                V.lw, V.lh, V.ow, V.oh, pn[phase & 3], (double)g_f4.pool_bytes / 1048576.0, ms_n ? "" : "(no timestamps) ",
+                ms_n ? ms_min : 0.0, ms_n ? ms_sum / ms_n : 0.0, ms_n, rc_n ? rc_sum / rc_n : 0.0,
+                (unsigned long long)(c1[0] - c0[0]), (unsigned long long)(c1[1] - c0[1]),
+                (unsigned long long)(c1[5] - c0[5]), (unsigned long long)(fails - p5_fails));
+        }
+        p5_fails = fails;
+#endif
         memcpy(c0, c1, sizeof(c0));
         {
             /* F4l: the sharpness, what reached the GPU and what RCAS costs there */

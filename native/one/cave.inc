@@ -55,6 +55,7 @@ static struct cl_piece g_cl[VP_NEEDED];
 /* the ranges they were placed around (besides the padding's bytes): the fallback keeps clear of the same ones */
 static struct cl_range g_cl_x[CL_MAX_EXTRA];
 static int g_cl_nx;
+#if G6_EXTRAS
 /* the Graphics settings tab's code (gfxtab.inc, V0.10 TEST 5V): a fourth piece, wanted only with its switch. It is
  * placed after ours and around them, so where ours go never depends on it; no room for it = no tab (g_gt_va 0). Its
  * usual place is clear of our pieces' usual places, of the built-in patches' code and of every VI-Patch piece.
@@ -75,6 +76,7 @@ static uint32_t g_ss_va;
  * others, only when /data/ps5-fg-test-preset-key-x is wanted at this launch; no room = no key swap (g_ssk_va 0) */
 #include "ssk_build.h"
 static uint32_t g_ssk_va;
+#endif
 
 /* the pieces' sizes in vp_room.h's order (VP_P_*) in this launch's mode: the room gate before an XML entry goes into
  * the padding (user_patches.inc up_room_ok) and the VI-Patch list's #pieces line, which the menu's Code room row uses */
@@ -83,10 +85,14 @@ static void one_cave_sizes(uint32_t *len) {
     len[VP_P_HOOK] = one_reghook_len();
     len[VP_P_LOADER] = one_threadblob_len();
     len[VP_P_COUNTERS] = CL_STUBS_LEN;
+#if G6_EXTRAS
     len[VP_P_TAB] = GT_LEN;
     len[VP_P_PROBE] = GPB_LEN;
     len[VP_P_SERIESS] = SS_LEN;
     len[VP_P_KEYNET] = SSK_LEN;
+#else
+    len[VP_P_TAB] = len[VP_P_PROBE] = len[VP_P_SERIESS] = len[VP_P_KEYNET] = 0;
+#endif
     len[VP_P_STAGE] = ONE_STAGE_LEN;
     vp_mode_sizes(g_codemem_mode, len);
 }
@@ -198,8 +204,12 @@ static int one_cave_compute(pid_t pid, uintptr_t base) {
         out("code area: NO ROOM for frame generation's code beside the PS Patch System's entries switched on with "
             "code in the game's padding (%d line(s)): %s. It writes them after frame generation's code goes in, "
             "over it, and the game would crash at its display registration. Switch them off in the PS Patch "
+#if G6_EXTRAS
             "System and launch again: Field of view and the Story Mode Weather Fix are on the menu's Game "
             "patches page, and any other entry can go on its Your XML patches page instead (written before "
+#else
+            "System and launch again. Use Your XML patches instead (written before "
+#endif
             "frame generation's code, which then goes around it).\n",
             non, names[0] ? names : "(names not read)");
         g_cl_ok = 0;
@@ -228,12 +238,16 @@ static int one_cave_compute(pid_t pid, uintptr_t base) {
         return 0;
     }
     /* the pieces in the padding at this launch (the first stage always named: it is new) */
+#if G6_EXTRAS
     struct cl_piece ours[VP_NEEDED];
     int nours = 0;
+#endif
     for (int k = 0; k < VP_NEEDED; k++) {
         if (!g_cl[k].len)
             continue;
+#if G6_EXTRAS
         ours[nours++] = g_cl[k];
+#endif
         if (g_cl[k].va != g_cl[k].pref || used || k == 3)
             out("code area: %s at %#x..%#x%s\n", g_cl[k].name, g_cl[k].va, g_cl[k].va + g_cl[k].len,
                 g_cl[k].va == g_cl[k].pref ? " (its usual place)" : " (moved: its usual place is taken)");
@@ -241,6 +255,7 @@ static int one_cave_compute(pid_t pid, uintptr_t base) {
     g_cl_nx = ne + (psp_clear ? np : non);
     memcpy(g_cl_x, extra, sizeof(g_cl_x[0]) * (size_t)g_cl_nx);
     g_cl_ok = 1;
+#if G6_EXTRAS
     g_gt_va = 0;
     {
         const int n2 = ne + (psp_clear ? np : non); /* the switched-on lines stay clear for these too (#2) */
@@ -311,6 +326,7 @@ static int one_cave_compute(pid_t pid, uintptr_t base) {
             }
         }
     }
+#endif
     return 1;
 }
 

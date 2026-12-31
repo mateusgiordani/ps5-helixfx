@@ -37,6 +37,7 @@ static const struct gp_patch *by_id(const char *id) {
 static int is_fov(const char *id) { return !strncmp(id, "fov-", 4); }
 static int overlap(uint32_t a, uint32_t al, uint32_t b, uint32_t bl) { return a < b + bl && b < a + al; }
 
+#if G6_EXTRAS
 static void test_fov(void) {
     static const int PCT[7] = {70, 80, 90, 110, 120, 130, 140};
     const struct gp_patch *ref = by_id("fov-110");
@@ -101,6 +102,7 @@ static void test_locks(void) {
     }
 }
 
+#endif
 static void test_lines(void) {
     for (int i = 0; i < GP_COUNT; i++) {
         const struct gp_patch *p = &GP_PATCHES[i];
@@ -198,8 +200,13 @@ static void test_eboot(const char *path) {
 }
 
 int main(void) {
+#if G6_EXTRAS
     test_fov();
     test_locks();
+#endif
+#if !G6_EXTRAS
+    CHECK(GP_COUNT == 15 && !by_id("weather") && !by_id("fov-110") && by_id("noblur"), "slim patch table");
+#endif
     test_lines();
     test_detours();
     const char *eb = getenv("EBOOT");

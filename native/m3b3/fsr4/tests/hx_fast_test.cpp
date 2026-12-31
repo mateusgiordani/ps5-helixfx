@@ -46,7 +46,10 @@ static void flag_set(const char *n, bool on)
     if (on) g_flags.insert(n);
     else g_flags.erase(n);
 }
+static char text[4096];
+#define flog(...) ((void)0)
 #include "menu_part.inc"
+#undef flog
 static const mp_key *key(const char *n)
 {
     for (const auto &k : MP_KEYS)
@@ -63,24 +66,29 @@ int main()
     CHECK(!strcmp(up->names[UPS_FSR4FULL], "fsr4full") && !strcmp(up->names[UPS_HELIXSR], "helixsr") &&
               !strcmp(up->names[UPS_HELIXSR_FAST], "helixsr-fast") && !strcmp(up->names[UPS_HELIXSR_K], "helixsr-k") &&
               !strcmp(up->names[UPS_HELIXSR_K_HYBRID], "helixsr-k-hybrid"), "the upscalers' preset names");
-    static const char *const names[] = {"catmull-rom", "lanczos2-ar", "jinc2-ar", "easu", "ls1"};
-    static const char *const sw[] = {"", "hx-fast-finish-lanczos", "hx-fast-finish-jinc", "hx-fast-finish-easu", "hx-fast-ls1"};
-    for (int i = 0; i < 5; ++i)
+    static const char *const names[] = {"catmull-rom", "lanczos2-ar", "jinc2-ar", "easu", "bilinear", "cr-sharp", "ls1"};
+    static const char *const sw[] = {"", "hx-fast-finish-lanczos", "hx-fast-finish-jinc", "hx-fast-finish-easu", "hx-fast-finish-bilinear", "hx-fast-finish-cr-sharp", "hx-fast-ls1"};
+    for (int i = 0; i < 7; ++i)
         CHECK(!strcmp(ff->names[i], names[i]), "fast-finish %d", i);
-    CHECK(!ff->names[5], "no more finishes");
+    CHECK(!ff->names[7], "no more finishes");
     read_switches();
-    CHECK(g_ival[IT_UPSCALER] == UPS_OFF && g_ival[IT_HXE_FINISH] == 0 && g_ival[IT_HXK_FINISH] == 1,
-          "no switch: CATMULL-ROM for E FAST, LANCZOS2-AR for K HYBRID");
+    CHECK(g_ival[IT_UPSCALER] == UPS_OFF && g_ival[IT_HXE_FINISH] == 0 && g_ival[IT_HXK_FINISH] == 5,
+          "no switch: CATMULL-ROM for E FAST, CR-SHARP for K HYBRID");
+    g_flags = {"hxk-cr-sharp", "hxk-finish-lanczos"};
+    read_switches();
+    CHECK(g_ival[IT_HXK_FINISH] == 5, "short CR-SHARP alias wins over Lanczos");
     /* every pick through the switches and back; at most one E FAST finish switch; K HYBRID's finish apart */
     int n = 0;
     for (int ups = 0; ups < MD_UPS_PICK; ++ups)
-        for (int f = 0; f < 5; ++f)
-            for (int h = 0; h < 5; ++h, ++n)
+        for (int f = 0; f < 7; ++f)
+            for (int h = 0; h < 7; ++h, ++n)
             {
                 g_ival[IT_UPSCALER] = ups, g_ival[IT_HXE_FINISH] = f, g_ival[IT_HXK_FINISH] = h;
                 write_switches();
+                CHECK(!flag_on("hxk-cr-sharp") && flag_on("hxk-finish-lanczos") == (h == 1) &&
+                          flag_on("hxk-finish-cr-sharp") == (h == 5), "canonical K switches %d", h);
                 int on = 0;
-                for (int i = 1; i < 5; ++i)
+                for (int i = 1; i < 7; ++i)
                     on += flag_on(sw[i]);
                 CHECK(on == (f != 0) && (!f || flag_on(sw[f])), "finish %d: its switch alone", f);
                 CHECK(flag_on("upscaler-helixsr-fast") == (ups == UPS_HELIXSR_FAST) &&
@@ -91,6 +99,25 @@ int main()
                 CHECK(g_ival[IT_UPSCALER] == ups && g_ival[IT_HXE_FINISH] == f && g_ival[IT_HXK_FINISH] == h,
                       "round trip %d %d %d", ups, f, h);
             }
+    g_flags = {"hx-fast-finish-cr-sharp", "hx-fast-finish-lanczos", "hxk-finish-cr-sharp", "hxk-finish-easu"};
+    read_switches();
+    CHECK(g_ival[IT_HXE_FINISH] == 5 && g_ival[IT_HXK_FINISH] == 5, "CR-SHARP wins spatial conflicts");
+    g_flags.insert("hx-fast-finish-bilinear");
+    g_flags.insert("hxk-finish-bilinear");
+    read_switches();
+    CHECK(g_ival[IT_HXE_FINISH] == 4 && g_ival[IT_HXK_FINISH] == 4, "Bilinear wins over CR-SHARP");
+    g_flags.insert("hx-fast-ls1");
+    g_flags.insert("hxk-ls1");
+    read_switches();
+    CHECK(g_ival[IT_HXE_FINISH] == 6 && g_ival[IT_HXK_FINISH] == 6, "LS1 wins");
+    for (int v : {4, 5, 6})
+    {
+        g_ival[IT_HXE_FINISH] = g_ival[IT_HXK_FINISH] = v;
+        mp_preset saved{}, parsed{};
+        save_preset(saved);
+        CHECK(mp_parse_text("test.ini", text, parsed) && parsed.v[IT_HXE_FINISH] == v && parsed.v[IT_HXK_FINISH] == v,
+              "finish preset round trip %d", v);
+    }
     /* several on (over FTP): the runtime's order, K HYBRID, K, E FAST, E */
     g_flags = {"upscaler-taa", "upscaler-helixsr", "upscaler-helixsr-fast"};
     read_switches();
@@ -495,7 +522,7 @@ static int trace_main(const char *dir, const char *file)
     {
 #if G6_HX_FAST /* on for E FAST, nothing to HELIXSR E */
         g_sw = {HX_FAST_FLAG,      HX_FAST_LANCZOS_FLAG, HX_FAST_JINC_FLAG,
-                HX_FAST_EASU_FLAG, HX_FAST_LS1_FLAG,     HXK_LS1_PACK};
+                HX_FAST_EASU_FLAG, HX_FAST_SHARP_FLAG, HX_FAST_LS1_FLAG,     HXK_LS1_PACK};
 #endif
         if (df)
             g_sw.insert("/data/ps5-fg-hx-df-high");
@@ -522,7 +549,7 @@ static int trace_main(const char *dir, const char *file)
 #if G6_HX_FAST
 static void pick(const char *finish)
 {
-    for (const char *s : {HX_FAST_LANCZOS_FLAG, HX_FAST_JINC_FLAG, HX_FAST_EASU_FLAG, HX_FAST_LS1_FLAG})
+    for (const char *s : {HX_FAST_LANCZOS_FLAG, HX_FAST_JINC_FLAG, HX_FAST_EASU_FLAG, HX_FAST_BILINEAR_FLAG, HX_FAST_SHARP_FLAG, HX_FAST_LS1_FLAG})
         g_sw.erase(s);
     if (finish)
         g_sw.insert(finish);
@@ -543,6 +570,7 @@ static void finish_is(int net, int kind, int row)
         }
         return;
     }
+    if (kind == HX_FIN_BILINEAR) kind = HX_FIN_CATMULL_ROM;
     const Dispatch &d = g_block.back();
     CHECK(d.pipe == id(F.spatial[kind].pipe) && d.set == id(F.spatial[kind].set) && d.x == 480 && d.y == 270 && d.z == 1,
           "row %d: %s", row, HX_FIN_NAMES[kind]);
@@ -552,7 +580,7 @@ static void finish_is(int net, int kind, int row)
 static int g_faults, g_blocks;
 static bool g_every_failure;
 static const char *const FLAGS[HX_FIN_COUNT] = {HX_FAST_EASU_FLAG, HX_FAST_LANCZOS_FLAG, nullptr, HX_FAST_JINC_FLAG,
-                                                HX_FAST_LS1_FLAG};
+                                                HX_FAST_SHARP_FLAG, HX_FAST_LS1_FLAG, HX_FAST_BILINEAR_FLAG};
 /* one input size: E's row e, E FAST's rows q (Output 1440P) and k (Output 4K) */
 static void check_size(int e, int q, int k)
 {
@@ -592,7 +620,7 @@ static void check_size(int e, int q, int k)
     CHECK(to_mid > HX_SPATIAL, "the network writes the 1440p image");
     for (uint64_t s = 5; s < 30; ++s, ++g_blocks)
     {
-        const int kind = (int)((s * 7 + 2) % HX_SPATIAL);
+        const int kind = s % 6 == 0 ? (int)HX_FIN_BILINEAR : (int)((s * 7 + 2) % HX_SPATIAL);
         pick(FLAGS[kind]);
         hx_fast_poll();
         block(s);

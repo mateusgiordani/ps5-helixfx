@@ -19,10 +19,15 @@ Per mode (00-10, 12-17, then 00 again as the bookend; 11 Native K 4K only with -
      kind=real menu=0 stats=0 banner=0 (clean=1 with --clean-shot), the file named in ps5-shot-last.txt, a capture
      line, done=1 images=1 failed=0, and the raw must be 33,423,360 bytes - else the shot is INVALID (kept on disk,
      ok=false in run.json, never scored)
+The Bilinear finish has its own keys 37 (K Hybrid 720p), 38 (K Hybrid 1080p), 39 (E FAST 720p) and 40 (E FAST 1080p),
+by --modes only: the older keys keep their numbers. Its switches are cleared for every other mode, as every finish's.
+
+CR-SHARP is not in the default set: 41 / 42 (K HYBRID 720p / 1080p) and 43 / 44 (E FAST to 4K) by --modes.
 Modes whose packs are missing are skipped with the reason (K 720 / 1080 pairs incl. w32, model-e, the external FSR4
 packs unless --fsr4-builtin, ls1.pack for the LS1 finish).
 
-v1.4.5 options:
+v1.4.5 options (--burrito and --freeze-time need the Trainer: HelixFX v1.4.8, or a v1.4.9 Full build made with SLIM=0.
+A v1.4.9 Slim build has no Trainer, so there both fail before any shot; the other options work on both):
   --burrito      the Trainer must be live (script tick on, mode story, state ON LIVE); /data/ps5-fg-tr-vehicle (a file)
                  = "burrito\\n", then the FILE /data/ps5-fg-tr-spawn = "1\\n" (absent before); waits for "spawn:
                  BURRITO by ...", "done" and the timed height line ("N ms after the call: height"); "not seen within",
@@ -53,7 +58,7 @@ from pathlib import Path
 
 from ps5_harness_common import (CheckedFtp, Journal, LogTail, Pad, FtpError, PendingTrigger, kv,
                                 pack_inventory, F4_LOG, TRAINER_LOG, STATUS, PAD_FILE, SW, state_json,
-                                SHORTCUTS)
+                                SHORTCUTS, menu_snapshot)
 
 REPO = Path(__file__).resolve().parents[2]
 SHOT_LAST = "/data/ps5-framegen-logs/ps5-shot-last.txt"
@@ -69,16 +74,39 @@ RAW_BYTES = 33423360
 UPS = ["upscaler-taa", "upscaler-fsr4", "upscaler-fsr4full", "upscaler-helixsr", "upscaler-helixsr-fast", "upscaler-helixsr-k",
        "upscaler-helixsr-k-hybrid"]
 SIZE = ["render-720", "render-1080", "output-4k"]
-FIN = ["hxk-finish-easu", "hxk-finish-lanczos", "hxk-finish-catmull", "hxk-finish-jinc", "hxk-ls1"]
-FAST_FIN = ["hx-fast-finish-lanczos", "hx-fast-finish-jinc", "hx-fast-finish-easu", "hx-fast-ls1"]  # none: Catmull-Rom
-WRITABLE = UPS + SIZE + FIN + FAST_FIN  # hxk-native-4k is read at launch only: never switched here; upscale-keep left alone
-FIN_LOG = {"easu": "EASU", "lanczos2ar": "Lanczos2-AR", "catmullrom": "Catmull-Rom", "jinc2ar": "Jinc2-AR", "ls1": "LS1"}
+FIN = ["hxk-finish-cr-sharp", "hxk-finish-easu", "hxk-finish-lanczos", "hxk-finish-catmull", "hxk-finish-jinc", "hxk-finish-bilinear", "hxk-ls1"]
+FAST_FIN = ["hx-fast-finish-cr-sharp", "hx-fast-finish-lanczos", "hx-fast-finish-jinc", "hx-fast-finish-bilinear", "hx-fast-finish-easu",
+            "hx-fast-ls1"]  # none: Catmull-Rom
+WRITABLE = UPS + SIZE + FIN + ["hxk-cr-sharp"] + FAST_FIN  # hxk-native-4k is read at launch only: never switched here; upscale-keep left alone
+FIN_LOG = {"easu": "EASU", "lanczos2ar": "Lanczos2-AR", "catmullrom": "Catmull-Rom", "jinc2ar": "Jinc2-AR", "ls1": "LS1",
+           "bilinear": "Bilinear", "crsharp": "CR-SHARP"}
 FINISH = {"easu": "hxk-finish-easu", "lanczos2ar": "hxk-finish-lanczos", "catmullrom": "hxk-finish-catmull",
-          "jinc2ar": "hxk-finish-jinc", "ls1": "hxk-ls1"}
+          "jinc2ar": "hxk-finish-jinc", "ls1": "hxk-ls1", "bilinear": "hxk-finish-bilinear",
+          "crsharp": "hxk-finish-cr-sharp"}
 FAST_FINISH = {"catmullrom": None, "lanczos2ar": "hx-fast-finish-lanczos", "jinc2ar": "hx-fast-finish-jinc",
-               "easu": "hx-fast-finish-easu", "ls1": "hx-fast-ls1"}
-FIN_FALLBACK = re.compile(r"(?:K Hybrid|E FAST) finish: (LS1 not used|LS1 asked, [^\n]* - (?:EASU|Catmull-Rom)|LS1 picked, no [^\n]*|"
-                          r"\S+ did not compile - EASU in its place)[^\n]*")
+               "easu": "hx-fast-finish-easu", "ls1": "hx-fast-ls1", "bilinear": "hx-fast-finish-bilinear",
+               "crsharp": "hx-fast-finish-cr-sharp"}
+# Preserve the original five-mode groups. Bilinear and CR-SHARP have explicit keys 37 through 44.
+FIN_KEYS = ("easu", "lanczos2ar", "catmullrom", "jinc2ar", "ls1")
+FAST_FIN_KEYS = ("catmullrom", "lanczos2ar", "jinc2ar", "easu", "ls1")
+FIN_FALLBACK = re.compile(r"(?:(?:K Hybrid|E FAST) finish: (?:LS1 not used|LS1 asked, [^\n]* - (?:EASU|Catmull-Rom)|"
+                          r"LS1 picked, no )|1440p to 4K finish: (?P<filter>\S+) did not compile - "
+                          r"(?:EASU|Catmull-Rom) in its place)[^\n]*")
+
+
+def finish_fallback(log, chain, finish):
+    """why the running chain cannot draw this finish, or None. A chain compiles every filter before its READY line,
+    whatever is picked, and a later live pick is logged as picked all the same: so its own build's lines count, for the
+    asked filter only (hx_finish.inc hx_finish_compile / hx_finish_kind)"""
+    start, build = 0, ""
+    for r in re.finditer(r"^.*?chain (\S+)[^:\n]*: READY", log, re.M):
+        if r.group(1) == chain:
+            build = log[start:r.start()]
+        start = r.end()
+    pipeline = "catmullrom" if finish == "bilinear" else finish
+    return next((m.group(0) for m in FIN_FALLBACK.finditer(build) if m.group("filter") == FIN_LOG[pipeline]), None)
+
+
 RE_SPAWN_BY = re.compile(r"^spawn: burrito by /data/ps5-fg-tr-spawn", re.M | re.I)
 RE_SPAWN_DONE = re.compile(r"^spawn: BURRITO done", re.M)
 RE_SPAWN_SETTLED = re.compile(r"^spawn: BURRITO (\d+) ms after the call: height [-\d.]+[^\n]*", re.M)
@@ -119,11 +147,11 @@ MODES = [
     mode("04_helixsr_e_720", "HELIXSR E 720p -> 1440p", "helixsr", "720", chain=r"HX_1440p", needs=["e720"]),
     mode("05_helixsr_k_720", "HELIXSR K 720p -> 1440p", "helixsr-k", "720", chain=r"HXK_1440p", needs=["k720"]),
 ] + [mode(f"{6 + i:02d}_k_hybrid_720_{f}", f"K HYBRID 720p -> 1440p -> 4K, {f}", "helixsr-k-hybrid", "720", True, f,
-          chain=r"HXK_HYBRID", needs=["k720"]) for i, f in enumerate(FINISH)] + [
+          chain=r"HXK_HYBRID", needs=["k720"]) for i, f in enumerate(FIN_KEYS)] + [
     mode("11_native_k_4k_720", "Native K 720p -> 4K (launch-only diagnostic)", "helixsr-k", "720", True, native4k=True,
          chain=r"HXK_720_2160", needs=["k720_2160"]),
 ] + [mode(f"{12 + i:02d}_k_hybrid_1080_{f}", f"K HYBRID 1080p -> 1440p -> 4K, {f}", "helixsr-k-hybrid", "1080", True,
-          f, chain=r"HXK_HYBRID_1080", needs=["k1080"]) for i, f in enumerate(FINISH)] + [
+          f, chain=r"HXK_HYBRID_1080", needs=["k1080"]) for i, f in enumerate(FIN_KEYS)] + [
     mode("17_helixsr_k_1080", "HELIXSR K 1080p -> 1440p", "helixsr-k", "1080", chain=r"HXK_1080_1440", needs=["k1080"]),
 ]
 EXTRA_MODES = [
@@ -139,9 +167,26 @@ EXTRA_MODES = [
     mode("26_e_fast_1080_1440", "E FAST 1080p -> 1440p (HELIXSR E's own blocks)", "helixsr-fast", "1080",
          chain=r"HXF_1440q", needs=["e1080"]),
 ] + [mode(f"{27 + i:02d}_e_fast_720_4k_{f}", f"E FAST 720p -> 1440p -> 4K, {f}", "helixsr-fast", "720", True, f,
-          chain=r"HXF_4k720", needs=["e720"]) for i, f in enumerate(FAST_FINISH)] + [
+          chain=r"HXF_4k720", needs=["e720"]) for i, f in enumerate(FAST_FIN_KEYS)] + [
     mode(f"{32 + i:02d}_e_fast_1080_4k_{f}", f"E FAST 1080p -> 1440p -> 4K, {f}", "helixsr-fast", "1080", True, f,
-         chain=r"HXF_4k1080", needs=["e1080"]) for i, f in enumerate(FAST_FINISH)]
+         chain=r"HXF_4k1080", needs=["e1080"]) for i, f in enumerate(FAST_FIN_KEYS)] + [
+    mode("37_k_hybrid_720_bilinear", "K HYBRID 720p -> 1440p -> 4K, bilinear", "helixsr-k-hybrid", "720", True, "bilinear",
+         chain=r"HXK_HYBRID", needs=["k720"]),
+    mode("38_k_hybrid_1080_bilinear", "K HYBRID 1080p -> 1440p -> 4K, bilinear", "helixsr-k-hybrid", "1080", True,
+         "bilinear", chain=r"HXK_HYBRID_1080", needs=["k1080"]),
+    mode("39_e_fast_720_4k_bilinear", "E FAST 720p -> 1440p -> 4K, bilinear", "helixsr-fast", "720", True, "bilinear",
+         chain=r"HXF_4k720", needs=["e720"]),
+    mode("40_e_fast_1080_4k_bilinear", "E FAST 1080p -> 1440p -> 4K, bilinear", "helixsr-fast", "1080", True, "bilinear",
+         chain=r"HXF_4k1080", needs=["e1080"]),
+    mode("41_k_hybrid_720_crsharp", "K HYBRID 720p -> 1440p -> 4K, crsharp", "helixsr-k-hybrid", "720", True, "crsharp",
+         chain=r"HXK_HYBRID", needs=["k720"]),
+    mode("42_k_hybrid_1080_crsharp", "K HYBRID 1080p -> 1440p -> 4K, crsharp", "helixsr-k-hybrid", "1080", True,
+         "crsharp", chain=r"HXK_HYBRID_1080", needs=["k1080"]),
+    mode("43_e_fast_720_4k_crsharp", "E FAST 720p -> 1440p -> 4K, crsharp", "helixsr-fast", "720", True, "crsharp",
+         chain=r"HXF_4k720", needs=["e720"]),
+    mode("44_e_fast_1080_4k_crsharp", "E FAST 1080p -> 1440p -> 4K, crsharp", "helixsr-fast", "1080", True, "crsharp",
+         chain=r"HXF_4k1080", needs=["e1080"]),
+]
 ALL_MODES = MODES + EXTRA_MODES
 ORDINARY = [m for m in MODES if not m["native4k"]]
 NATIVE_SET = [m for m in MODES if m["key"].startswith(("00_", "11_"))]
@@ -260,7 +305,8 @@ class Runner:
     # ---------------------------------------------------------------- the Trainer
     def trainer_ready(self):
         if self.ftp.size(TRAINER_LOG) is None:
-            return False, "no ps5-trainer.txt: the Trainer did not start (is /data/ps5-fg-trainer on at the launch?)"
+            return False, ("no ps5-trainer.txt: the Trainer did not start (is /data/ps5-fg-trainer on at the launch? "
+                           "A v1.4.9 Slim build has none)")
         text = self.ftp.read(TRAINER_LOG).decode("utf-8", "replace")
         tick = re.findall(r"script tick (switched on|off)", text)
         modes = re.findall(r"^trainer: mode [^\n]*-> ([^\n]+)", text, re.M)
@@ -453,7 +499,7 @@ class Runner:
         pat_ready = re.compile(r"chain (" + m["chain"] + r")\b[^:\n]*: READY") if m["chain"] else None
         pat_15 = re.compile(r"15 s: chain (" + m["chain"] + r") \(ready[^)]*\) render (\S+) output (\S+) \| applies "
                             r"(\d+)") if m["chain"] else None
-        n = 0
+        n, builds = 0, None
         while self.clock() - t0 < limit:
             self.sleep(1.0)
             n += 1
@@ -475,9 +521,12 @@ class Runner:
                 if not chain:
                     why = ["chain not READY"]
                 elif m["finish"]:
-                    fb = FIN_FALLBACK.search(t)
+                    fb = next((x.group(0) for x in FIN_FALLBACK.finditer(t) if not x.group("filter")), None)
+                    if not fb and builds != t.count(": READY"):  # the chain's build may be older than this mode: whole log
+                        builds = t.count(": READY")
+                        fb = finish_fallback(self.ftp.read(F4_LOG).decode("utf-8", "replace"), chain, m["finish"])
                     if fb:
-                        raise RuntimeError(f"{m['key']}: finish fell back - {fb.group(0).strip()} (not scored)")
+                        raise RuntimeError(f"{m['key']}: finish fell back - {fb.strip()} (not scored)")
                     name = FIN_LOG[m["finish"]]
                     fast = m["ups"] == "helixsr_fast"
                     head = "E FAST finish: " if fast else "K Hybrid finish: "
@@ -917,7 +966,7 @@ def self_test(out):
     report.append("packs skipped, Native K 4K launch-only")
     # 9b. E FAST: both outputs, every finish by its own switches; K HYBRID's finish pick and the owner's are left as they were
     fast = [m for m in ALL_MODES if m["ups"] == "helixsr_fast"]
-    assert len(fast) == 12 and not any(s.startswith("hxk") for m in fast for s in m["on"])
+    assert len(fast) == 16 and not any(s.startswith("hxk") for m in fast for s in m["on"])
     assert not any(s.startswith("hx-fast") for m in ALL_MODES if m["ups"] != "helixsr_fast" for s in m["on"])
     con = FakeConsole(owner_dirs=["upscaler-taa", "upscaler-helixsr-fast", "hx-fast-finish-jinc", "hxk-finish-easu",
                                   "render-1080", "trainer"])
@@ -927,7 +976,78 @@ def self_test(out):
     assert not run["errors"] and all(s["ok"] for s in run["shots"]), run["errors"]
     assert {s["chain"] for s in run["shots"]} >= {"HXF_1440p", "HXF_1440q", "HXF_4k720", "HXF_4k1080"}
     same_as(con, snap)
-    report.append("E FAST: 12 modes")
+    report.append("E FAST: 16 modes")
+    # 9c. Bilinear left on by the owner in both rows: it outranks EASU and E FAST's no-switch Catmull-Rom, so every mode
+    # must clear it, name its own finish, and put it back; then Bilinear's own modes
+    keys = [m["key"][:2] for m in ALL_MODES]
+    assert len(set(keys)) == len(keys) == 45 and [m["key"][:2] for m in ORDINARY] == [
+        f"{i:02d}" for i in range(18) if i != 11], keys
+    assert set(FINISH) == set(FAST_FINISH) == set(FIN_LOG)
+    assert set(filter(None, FINISH.values())) == set(FIN) and set(filter(None, FAST_FINISH.values())) == set(FAST_FIN)
+    con = FakeConsole(owner_dirs=["upscaler-taa", "upscaler-helixsr-k-hybrid", "hxk-finish-bilinear",
+                                  "hx-fast-finish-bilinear", "render-1080", "output-4k"], trainer=False)
+    con.sleep(10)
+    assert con.finish() == "Bilinear", con.finish()
+    snap = snapshot(con)
+    assert {SW + "hxk-finish-bilinear", SW + "hx-fast-finish-bilinear"} <= set(menu_snapshot(CheckedFtp(con.transport())))
+    ran = []
+    r = runner(con, "bilinear")
+    orig_shot = r.shot
+
+    def shot_and_finish(m):
+        if m["finish"]:
+            ran.append((m["key"][:2], con.finish() == FIN_LOG[m["finish"]]))
+        return orig_shot(m)
+    r.shot = shot_and_finish
+    want = "06,07,12,27,30,32,37,38,39,40"
+    run = r.capture(select_modes(want), bookend=False)
+    assert not run["errors"] and all(s["ok"] and s["valid"] for s in run["shots"]), run["errors"]
+    assert sorted(k for k, ok in ran if ok) == want.split(","), ran
+    same_as(con, snap)
+    # --burrito on a Slim build: refused with the reason, no shot, everything back
+    con = FakeConsole(owner_dirs=["upscaler-taa", "render-1080"], trainer=False)
+    con.sleep(10)
+    con.fs.pop(TRAINER_LOG, None)
+    snap = snapshot(con)
+    run = runner(con, "slim_burrito", burrito=True, trainer_timeout=40.0).capture(ORDINARY[:2])
+    assert any("Slim build has none" in e for e in run["errors"]) and not run["shots"], run["errors"]
+    same_as(con, snap)
+    report.append("Bilinear left on: cleared, captured (37-40), put back; Trainer options explained on Slim")
+    # 9d. CR-SHARP: its own keys, the owner's switch cleared for the other finishes and put back, and a filter that did
+    # not compile fails its own mode only - also when it is picked live in a chain that was built for another one
+    keys = [m["key"] for m in ALL_MODES]
+    assert [k[:2] for k in keys] == [f"{i:02d}" for i in range(45)], keys
+    sharp = select_modes("41,42,43,44")
+    assert [m["on"] for m in sharp] == [
+        sorted(["upscaler-taa", "output-4k", "render-" + r, u, s]) for u, s in (
+            ("upscaler-helixsr-k-hybrid", "hxk-finish-cr-sharp"), ("upscaler-helixsr-fast", "hx-fast-finish-cr-sharp"))
+        for r in ("720", "1080")]
+    assert not any(m["finish"] == "crsharp" for m in ORDINARY)
+    src = (REPO / "native/m3b3/fsr4/hx_finish.inc").read_text(encoding="utf-8")
+    line = re.search(r'F4L\("(1440p to 4K finish: %s did not compile[^"]*)\\n"', src).group(1)
+    for name in FIN_LOG.values():
+        for base in ("EASU", "Catmull-Rom"):
+            assert FIN_FALLBACK.fullmatch(line % (name, base)).group("filter") == name
+    con = FakeConsole(owner_dirs=["upscaler-taa", "upscaler-helixsr-fast", "hxk-finish-cr-sharp", "hx-fast-finish-cr-sharp",
+                                  "render-1080", "trainer"])
+    con.sleep(10)
+    snap = snapshot(con)
+    assert {SW + "hxk-finish-cr-sharp", SW + "hx-fast-finish-cr-sharp"} <= set(menu_snapshot(CheckedFtp(con.transport())))
+    run = runner(con, "cr_sharp").capture(sharp + select_modes("07,14,28,32"))
+    assert not run["errors"] and all(s["ok"] for s in run["shots"]) and len(run["shots"]) == 9, run["errors"]
+    same_as(con, snap)
+    for bad, want in (("CR-SHARP", {"41", "43"}), ("Jinc2-AR", {"09", "29"})):
+        con = FakeConsole(owner_dirs=["upscaler-taa", "render-1080", "trainer"], bad_finish=bad)
+        con.sleep(10)
+        run = runner(con, "no_" + bad.lower()).capture(select_modes("07,09,28,29,41,43"))
+        failed = {s["key"][:2]: s.get("finish_fallback", "") for s in run["shots"] if not s["ok"]}
+        assert set(failed) == want and all(f"{bad} did not compile" in v for v in failed.values()), (failed, run["errors"])
+    con = FakeConsole(owner_dirs=["upscaler-taa", "render-1080", "trainer"], bad_finish="Catmull-Rom")
+    con.sleep(10)
+    run = runner(con, "no_catmull").capture(select_modes("07,08,37,41"), bookend=False)
+    failed = {s["key"][:2] for s in run["shots"] if not s["ok"]}
+    assert failed == {"08", "37"}, (failed, run["errors"])
+    report.append("CR-SHARP: modes 41-44, owner's switches kept, compile fallback not scored")
     # 10. Ctrl-C mid-set; FTP link dropped during the restore; a concurrent owner edit is left alone
     con = FakeConsole(owner_dirs=["upscaler-taa", "upscaler-helixsr-k", "render-1080", "trainer"], interrupt_at=120.0)
     con.sleep(10)
@@ -982,8 +1102,8 @@ def main():
     ap.add_argument("--no-bookend", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--self-test", action="store_true")
-    ap.add_argument("--burrito", action="store_true")
-    ap.add_argument("--freeze-time", action="store_true")
+    ap.add_argument("--burrito", action="store_true", help="needs the Trainer: not on a v1.4.9 Slim build")
+    ap.add_argument("--freeze-time", action="store_true", help="needs the Trainer: not on a v1.4.9 Slim build")
     ap.add_argument("--clean-shot", action="store_true")
     ap.add_argument("--test-f4k", action="store_true")
     ap.add_argument("--native-4k-launch", action="store_true")

@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The extracts below end at a line's end: read copies without a Windows checkout's CRs.
+here=$PWD
+mkdir -p "$tmp/src/fsr4"
+for f in mvview.inc mvfg.inc fsr3.inc menu.inc menu_draw.h fsr4/fsr4_f4.inc; do tr -d '\r' < "$f" > "$tmp/src/$f"; done
+cd "$tmp/src"
 # Exercise production functions with synthetic descriptor words and worker state.
 {
     sed -n '/^static inline void mv_desc_size(/,/^}/p' mvview.inc
@@ -25,6 +30,14 @@ grep -q 'fg_snap(cmd, words, seq, pc, true)' "$tmp/motion.inc"
 sed -n '/^static bool es_record(/,/^}/p' mvfg.inc > "$tmp/early.inc"
 sed -n '/^    const bool sized = z\[0\]/,/^    const bool diet = g_f4q_diet;/p' fsr4/fsr4_f4.inc | sed '$d' > "$tmp/launch.inc"
 test -s "$tmp/source.inc"
+sed -n '/^static constexpr uint32_t FG_DEFAULT_HUD/,/^}/p' mvfg.inc > "$tmp/default6.inc"
+sed -n '/^    VkPipeline pipe = g_fg_pipe\[pass\];/,/^    vkCmdBindPipeline/p' mvfg.inc | sed '$d' > "$tmp/resolve.inc"
+test -s "$tmp/resolve.inc"
+sed -n '/^        flog(L, "mvfg: default6=/p' mvfg.inc > "$tmp/log6.inc"
+sed -n '/^                const bool nd = sw_on(".*mvfg-nospec");/,/^                __atomic_store_n(&g_fg_mvfg_nospec,/p' mvfg.inc > "$tmp/live6.inc"
+test -s "$tmp/log6.inc" && test -s "$tmp/live6.inc"
+sed -n '/^static VkPipeline g_fg_default6\[4\]/,/^static const char \*g_fg_default6_what/p; /^static void fg_default6_free(/,/^}/p; /^static bool fg_default6_hdr(/,/^}/p; /^static void fg_default6_build(/,/^}/p' mvfg.inc > "$tmp/build6.inc"
+[ "$(grep -c '^}' "$tmp/build6.inc")" -eq 3 ]
 test -s "$tmp/gates.inc"
 for f in 'static inline int fg_snap_only' 'static void fg_snap_note' 'static bool fg_render_size_cap' \
          'static bool es_early' 'static bool fsr3_snapshot_matches' 'static int menu_fg_snap_only' \
@@ -32,6 +45,7 @@ for f in 'static inline int fg_snap_only' 'static void fg_snap_note' 'static boo
     grep -q "^$f" "$tmp/gates.inc" || { echo "gates.inc: $f not extracted" >&2; exit 1; }
 done
 grep -q 'fg_snap_note(false' "$tmp/source.inc" || { echo "source.inc: the else branch not extracted" >&2; exit 1; }
+cd "$here"
 "${CXX:-g++}" -I"$tmp" -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -fno-sanitize-recover=all "tests/${1:-fsr3_prep_partition_test.cpp}" -o "$tmp/test"
 "$tmp/test"

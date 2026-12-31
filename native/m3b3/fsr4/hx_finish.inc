@@ -3,8 +3,9 @@
 // (helixsr_k_f4.inc) and HELIXSR E FAST (helixsr_byof.inc). Each keeps its own hx_finish, its own switches and its own
 // default. Nothing here reads a switch of either.
 //   - the network's output is pointed at `mid`, a 2560x1440 RGBA16F image;
-//   - four single-pass filters read it and write the game's output: a chain has all four, so a pick runs from the next
-//     block that is built. `base` is the one the chain cannot run without: it also runs for a filter that did not compile;
+//   - six single-pass filters read it and write the game's output, over five pipelines (Bilinear is Catmull-Rom's,
+//     anti_ring 0: one linear tap). A chain has all six, so a pick runs from the next block that is built. `base` is
+//     the one the chain cannot run without: it also runs for a filter that did not compile;
 //   - LS1 Performance (3 passes, the user's own HXLS1001 pack) needs HXK_LS1_BYTES more, so it is part of the load.
 // The chain's guard counts Wave32 dispatches: the shaders carry the 0x4832 generator tag when the model pack does.
 #pragma once
@@ -20,11 +21,14 @@ enum HxFinishKind
     HX_FIN_LANCZOS2_AR,
     HX_FIN_CATMULL_ROM,
     HX_FIN_JINC2_AR,
+    HX_FIN_CR_SHARP,
     HX_FIN_LS1,
+    HX_FIN_BILINEAR, /* same pipeline and linear sampler as Catmull-Rom */
     HX_FIN_COUNT
 };
-static constexpr int HX_SPATIAL = HX_FIN_LS1; /* EASU (hxk_easu_spv.h), then hxk_spatial_spv.h's three */
-static const char *const HX_FIN_NAMES[HX_FIN_COUNT] = {"EASU", "Lanczos2-AR", "Catmull-Rom", "Jinc2-AR", "LS1"};
+static constexpr int HX_SPATIAL = HX_FIN_LS1; /* EASU (hxk_easu_spv.h), then hxk_spatial_spv.h's four */
+static constexpr int HX_SPATIAL_SETS = HX_SPATIAL - 1; // CR-SHARP shares Catmull-Rom bindings
+static const char *const HX_FIN_NAMES[HX_FIN_COUNT] = {"EASU", "Lanczos2-AR", "Catmull-Rom", "Jinc2-AR", "CR-SHARP", "LS1", "Bilinear"};
 
 /* The user's LS1 pack (tools/helixsr-byof/pack_ls1.py) and its sharpness: the same for both upscalers */
 #define HXK_LS1_FLAG "/data/ps5-fg-hxk-ls1"
@@ -285,7 +289,7 @@ static bool hx_finish_ls1_compile(hx_finish &f, int pass, int sharpness)
 /* the filters: one interface, EASU's bindings and push constants */
 static bool hx_finish_spatial_compile(hx_finish &f, int kind)
 {
-    static const char *const names[HX_SPATIAL] = {"easu_4k_fp32", "lanczos2ar", "catmullrom", "jinc2ar"};
+    static const char *const names[HX_SPATIAL] = {"easu_4k_fp32", "lanczos2ar", "catmullrom", "jinc2ar", "crsharp"};
     HxkStageMeta meta = {};
     meta.nb = 2;
     meta.b[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
@@ -394,9 +398,15 @@ static bool hx_finish_sets(hx_finish &f)
     {
         auto &p = f.spatial[i];
         if (!p.pipe) continue;
+        // Identically defined layouts and linear taps. If CR failed, allocate its slot here.
+        if (i == HX_FIN_CR_SHARP && f.spatial[HX_FIN_CATMULL_ROM].pipe)
+        {
+            p.set = f.spatial[HX_FIN_CATMULL_ROM].set;
+            continue;
+        }
         if (!hxk_f4_alloc_set(&p.dsl, &p.set)) return false;
         /* Catmull-Rom's taps sit between texels: with the point sampler it is a wrong picture, not a sharper one */
-        hxk_f4_wimg(p.set, 0, tex, f.mid_view, i == HX_FIN_CATMULL_ROM ? f.linear : f.point);
+        hxk_f4_wimg(p.set, 0, tex, f.mid_view, (i == HX_FIN_CATMULL_ROM || i == HX_FIN_CR_SHARP) ? f.linear : f.point);
         hxk_f4_wimg(p.set, 1, img, g_f4.dview[3]);
     }
     if (!f.ls1)
@@ -422,6 +432,7 @@ static bool hx_finish_sets(hx_finish &f)
 /* the filter that runs for a pick: LS1 picked but not in this chain, or a filter without a pipeline, is the base */
 static int hx_finish_kind(const hx_finish &f, int pick)
 {
+    if (pick == HX_FIN_BILINEAR && f.spatial[HX_FIN_CATMULL_ROM].pipe) return pick;
     return pick >= 0 && pick < HX_SPATIAL && f.spatial[pick].pipe ? pick : f.base;
 }
 static const char *hx_finish_name(const hx_finish &f, int pick)
@@ -443,10 +454,12 @@ static int hx_finish_record(VkCommandBuffer cmd, const hx_finish &f, int pick)
         }
         return 3;
     }
+    const int kind = hx_finish_kind(f, pick);
+    const bool linear = kind == HX_FIN_BILINEAR;
     const struct { int32_t iw, ih, ow, oh; float sharp, anti_ring; } pc =
-        {2560, 1440, 3840, 2160, 0.65f, 1.0f};
+        {2560, 1440, 3840, 2160, 0.65f, linear ? 0.0f : 1.0f};
     static_assert(sizeof(pc) == 24, "EASU push ABI");
-    const auto &p = f.spatial[hx_finish_kind(f, pick)];
+    const auto &p = f.spatial[linear ? HX_FIN_CATMULL_ROM : kind];
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pl, 0, 1, &p.set, 0, nullptr);
     vkCmdPushConstants(cmd, p.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);

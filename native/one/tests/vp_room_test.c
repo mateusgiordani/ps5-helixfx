@@ -72,6 +72,15 @@ enum { B_STORY = 1, B_FOV = 2, B_FPS = 4, B_HIDDEN = 8 };
 /* section 3's three columns: no built-in code; Story fix; Story fix + Field of view + FPS counter (of 256) */
 static const unsigned CONFIG[3] = {0, B_STORY, B_STORY | B_FOV | B_FPS};
 static int b_ranges(unsigned bi, struct cl_range *out, int n) {
+#if !G6_EXTRAS
+    /* Keep the historical layout stress cases as external XML occupants. */
+    if (bi & B_STORY)
+        out[n++] = (struct cl_range){0x8f6a400u, 506u};
+    if (bi & B_FOV) {
+        out[n++] = (struct cl_range){0x8f6a270u, 302u};
+        out[n++] = (struct cl_range){0x8f6bfa8u, 80u};
+    }
+#endif
     for (int k = 0; k < VP_NBUILTIN_CODE; k++)
         if (((bi & B_STORY) && vp_builtin_code_of("weather-story", k)) || ((bi & B_FOV) && vp_builtin_code_of("fov-110", k)) ||
             ((bi & B_FPS) && vp_builtin_code_of("fpscounter", k)))
@@ -361,16 +370,20 @@ static void test_builtin_code(void) {
                      va + len <= VP_BUILTIN_CODE[k].va + VP_BUILTIN_CODE[k].len;
             CHECK(in, "%s: its line %#x+%u in the padding is not in VP_BUILTIN_CODE", GP_PATCHES[i].id, va, len);
         }
-    CHECK(lines >= 4, "built-in lines in the padding: %d", lines);
+    CHECK(G6_EXTRAS ? lines >= 4 : lines == 1, "built-in lines in the padding: %d", lines);
     for (int k = 0; k < VP_NBUILTIN_CODE; k++) {
         int used = 0;
         for (int i = 0; i < GP_COUNT; i++)
             used += vp_builtin_code_of(GP_PATCHES[i].id, k);
         CHECK(used >= 1, "VP_BUILTIN_CODE[%d] (%s) names no built-in patch", k, VP_BUILTIN_CODE[k].id);
     }
+#if G6_EXTRAS
     CHECK(vp_builtin_code_of("fov-110", 1) && vp_builtin_code_of("fov-140", 2) && !vp_builtin_code_of("fov-110", 0),
           "the Field of view rows");
     CHECK(vp_builtin_code_of("weather-story", 0) && !vp_builtin_code_of("weather", 0), "Story fix, not Dynamic weather");
+#else
+    CHECK(VP_NBUILTIN_CODE == 1 && vp_builtin_code_of("fpscounter", 0), "slim built-in code");
+#endif
 }
 
 static void test_text(void) {

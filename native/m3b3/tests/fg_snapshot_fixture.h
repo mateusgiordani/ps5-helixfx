@@ -21,6 +21,8 @@ constexpr uint32_t FG_OW = 3840;
 static volatile uint64_t g_es_last_hit, g_es_inserted[3];
 static bool g_es_on = true, g_es_hooked = true;
 static bool f4t_offered() { return lsfg_offered; }
+// These fixtures exercise the default path. The guard suite covers armed snapshots.
+static bool f4wg_ready() { return false; }
 static uint32_t f5_gens_cap() { return 3; }
 static void flog(const char *, const char *fmt, ...)
 {

@@ -60,7 +60,7 @@ static int gp_has(const char *id) {
 }
 
 static void test_table(void) {
-    CHECK(VP_NROWS == 33, "%d rows (33: VI-Patch v1.9.5)", VP_NROWS);
+    CHECK(VP_NROWS == (G6_EXTRAS ? 33 : 27), "%d rows (33: VI-Patch v1.9.5)", VP_NROWS);
     int own = 0, b = 0, x = 0, u = 0;
     for (int i = 0; i < VP_NROWS; i++) {
         const struct vp_row *r = &VP_ROWS[i];
@@ -100,7 +100,7 @@ static void test_table(void) {
         x += (r->flags & VP_F_X) != 0;
         u += (r->flags & VP_F_U) != 0;
     }
-    CHECK(b == 11 && x == 5 && own == 17, "built in %d (11), blocked %d (5), VI-Patch's own %d (17)", b, x, own);
+    CHECK(b == (G6_EXTRAS ? 11 : 5) && x == 5 && own == 17, "built in %d (11), blocked %d (5), VI-Patch's own %d (17)", b, x, own);
     /* 4.3: every entry with code in the padding is untested until its console round */
     CHECK(u == 12, "untested rows %d (12: First person, Mandy, Vicky, No criminal profile, the three Dismemberment, "
                    "both Ultrawide, No Bloom, Freecam, Gyro aim; No clothing passed on the console 12-14)", u);
@@ -124,6 +124,12 @@ static void test_names(void) {
     int seen[64] = {0};
     for (int i = 0; i < NV195; i++) {
         struct vp_hit h;
+#if !G6_EXTRAS
+        if (!vp_row_by_name(V195[i])) {
+            CHECK(!vp_detect_hit(V195[i]), "unmirrored XML entry");
+            continue;
+        }
+#endif
         CHECK(vp_lookup(V195[i], &h) == 1 && h.row, "\"%s\" is not known", V195[i]);
         if (h.row) {
             const int k = (int)(h.row - VP_ROWS);
@@ -145,8 +151,10 @@ static void test_names(void) {
         {"no  CAMERA shake!", "nocamerashake"},
         {"PS5 Preset on PS5 Pro with PSSR", "ps5pro-pssr"},
         {"ps5 preset on ps5 pro with taa", "ps5pro-taa"},
+#if G6_EXTRAS
         {"No Depth Of Field", "nodof"},
         {"Weather Fix (classic)", "weatherclassic"},
+#endif
         {"Gyro-Aim", "gyroaim"},
     };
     for (size_t i = 0; i < sizeof(SPELL) / sizeof(SPELL[0]); i++) {

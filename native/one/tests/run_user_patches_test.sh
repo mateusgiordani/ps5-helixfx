@@ -6,6 +6,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 CC=${CC:-cc}
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
-"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o "$B/user_patches_test" \
+"$CC" -DG6_EXTRAS=${G6_EXTRAS:-1} -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o "$B/user_patches_test" \
   "$HERE/user_patches_test.c"
 "$B/user_patches_test" "$REPO/patches/PPSA38500.xml"

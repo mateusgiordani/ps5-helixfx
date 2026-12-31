@@ -12,13 +12,16 @@ static constexpr int HXK_PIPE_EASU = 34;
 static bool hxk_native_4k;
 static uint32_t hxk_hybrid_bytes[2]; // physical rows 0 and 1
 
-/* Hybrid's 1440p to 4K finish, the menu's Hybrid finish row (menu.inc writes one switch at the most, no switch: Lanczos2-AR).
- * The first four read the same 1440p image and need no memory of their own: a Hybrid chain has all four pipelines, and a
- * pick runs from the next block that is built. LS1 needs 42 MiB more, so going to it or leaving it drains and rebuilds
- * the chain. hx_finish.inc has the passes; HX_FIN_* is the row order of MD_IT[IT_HXK_FINISH] (menu_draw.h). */
+/* Hybrid's 1440p to 4K finish, the menu's Hybrid finish row (menu.inc writes one switch at the most, no switch: CR-SHARP).
+ * All but LS1 read the same 1440p image and need no memory of their own: a Hybrid chain has their five pipelines
+ * (Bilinear is Catmull-Rom's with a single tap), and a pick runs from the next block that is built. LS1 needs 42 MiB
+ * more, so going to it or leaving it drains and rebuilds the chain. hx_finish.inc has the passes; HX_FIN_* is not the
+ * row's order: the menu's row has Bilinear and CR-SHARP before LS1 (menu_draw.h MD_FIN_LS1). */
 #define HXK_FIN_EASU_FLAG "/data/ps5-fg-hxk-finish-easu"
 #define HXK_FIN_LANCZOS_FLAG "/data/ps5-fg-hxk-finish-lanczos"
 #define HXK_FIN_CATMULL_FLAG "/data/ps5-fg-hxk-finish-catmull"
+#define HXK_FIN_BILINEAR_FLAG "/data/ps5-fg-hxk-finish-bilinear"
+#define HXK_FIN_SHARP_FLAG "/data/ps5-fg-hxk-finish-cr-sharp"
 #define HXK_FIN_JINC_FLAG "/data/ps5-fg-hxk-finish-jinc"
 static int hxk_finish; /* HXK_FIN_*, what is picked: atomic, f4_poll writes it and the recorder reads it a block */
 
@@ -36,11 +39,13 @@ static int hxk_finish_pick(void)
 {
     if (sw_on(HXK_LS1_FLAG))
         return hxk_ls1_pick() ? HX_FIN_LS1 : HX_FIN_EASU;
-    return sw_on(HXK_FIN_LANCZOS_FLAG)   ? HX_FIN_LANCZOS2_AR
+    return sw_on(HXK_FIN_BILINEAR_FLAG)  ? HX_FIN_BILINEAR
+           : (sw_on(HXK_FIN_SHARP_FLAG) || sw_on("/data/ps5-fg-hxk-cr-sharp")) ? HX_FIN_CR_SHARP
+           : sw_on(HXK_FIN_LANCZOS_FLAG) ? HX_FIN_LANCZOS2_AR
            : sw_on(HXK_FIN_CATMULL_FLAG) ? HX_FIN_CATMULL_ROM
            : sw_on(HXK_FIN_JINC_FLAG)    ? HX_FIN_JINC2_AR
            : sw_on(HXK_FIN_EASU_FLAG)    ? HX_FIN_EASU
-                                         : HX_FIN_LANCZOS2_AR;
+                                         : HX_FIN_CR_SHARP;
 }
 /* f4_defer, then f4_poll */
 static void hxk_finish_poll(void)
@@ -361,7 +366,7 @@ static void hxk_f4_probe(uint32_t max_extent_2d)
         P.vram_bytes = (uint32_t)min_vram;
         mask |= 1u << i;
         F4L("HelixSR K BYOF: found %s (%s%s%s, 33+1 pipelines, min %.2f MiB VRAM, maxImageDimension2D=%u, %.2f MiB file)\n",
-            path, w32 ? "Wave32" : "base", (hdr.flags & HXK_NT) ? "+NT" : "",
+            path, w32 ? "Wave32" : "base", (hdr.flags & HXK_NT_STACK) ? "+NT stack" : (hdr.flags & HXK_NT) ? "+NT" : "",
             (hdr.flags & HXK_FLAG_RO_WEIGHTS) ? "+RO weights" : "",
             (double)min_vram / 1048576.0, max_extent_2d, (double)st.st_size / 1048576.0);
     }
@@ -512,7 +517,7 @@ static bool hxk_f4_load_header(int pair_idx, bool hybrid)
     memcpy(hxk_live.model.constants, d0, sizeof(hxk_live.model.constants));
     hxk_live.wave32 = hxk_live.fin.wave32 = P.wave32;
     F4L("HelixSR K BYOF: verified header & spans %s (%s%s%s, arena %.2f MiB, min VRAM %.2f MiB / %.1f MiB pool)\n",
-        path, P.wave32 ? "Wave32" : "base", (h.flags & HXK_NT) ? "+NT" : "",
+        path, P.wave32 ? "Wave32" : "base", (h.flags & HXK_NT_STACK) ? "+NT stack" : (h.flags & HXK_NT) ? "+NT" : "",
         (h.flags & HXK_FLAG_RO_WEIGHTS) ? "+RO weights" : "",
         (double)h.layout.win[3] / 1048576.0, (double)min_vram / 1048576.0, (double)g_f4.pool_bytes / 1048576.0);
     return true;

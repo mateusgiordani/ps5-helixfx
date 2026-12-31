@@ -146,6 +146,24 @@ as applied by LPZ Framegen.
 
 ## The menu, settings, presets and reports
 
+**Native Settings tab (v1.5b probe)**
+
+The canonical build defaults to `G6_NATIVE_TAB=0`. Set `G6_NATIVE_TAB=1` when building the module and payload together
+to include the mailbox, polling and three launch switches. The live installer stays disarmed until there is hardware
+evidence for the row call, thread quiescence and VI-Patch serialization. With `/data/ps5-fg-native-tab`, the payload
+checks the game and can write a refusal and reason into the module mailbox. It does not install game hooks.
+An explicit REFUSED ends the wait immediately. If the mailbox cannot be found or the loader never answers, a request
+to shrink waits at most two seconds. Both cases keep the banded BASE overlay for that launch.
+
+Only READY and a dedicated overlay allocation permit either reduced mode. FSR3 and LSFG launches keep BASE.
+`/data/ps5-fg-menu-strip` uses a 1024 by 64 strip (1,179,712 B), saving 16,908,288 B.
+`/data/ps5-fg-menu-zero` takes precedence and saves the full 18,088,000 B. Both require the native-tab switch.
+After any loss of READY the menu thread requests BASE from the heap. It keeps the strip allocation and acknowledges
+BASE only after restoration. Three immediate attempts and two delayed retries precede a manual retry with the menu
+shortcut. Low memory is logged to ps5-worker.txt and displayed if the strip is available. ZERO has no display surface.
+A failed READY readback follows the same revocation protocol. The loader retains published objects and must retry
+revocation while the transaction is live and the module has not acknowledged BASE.
+
 **In-game menu**: hold **L1 + R1 and click the touchpad** - or the buttons picked in Tuning > **Menu button**
 (`HOLD 1 S`: the same three held for 1 second; `L3+R3`: both stick clicks together; `L3+R3 HOLD`: both held for
 1 second; live, `/data/ps5-fg-menukey-hold` / `-l3r3` / `-l3r3-hold`, none or more than one = the default;

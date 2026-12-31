@@ -31,8 +31,30 @@ static void out(const char *fmt, ...) {
     if (strlen(g_out) + strlen(line) < sizeof(g_out))
         strcat(g_out, line);
 }
+#if !G6_EXTRAS
+#include <errno.h>
+static int deny_source, deny_move;
+static DIR *test_opendir(const char *path) {
+    if (deny_source && !strcmp(path, FG_PROFILE_ROOT)) {
+        errno = EACCES;
+        return NULL;
+    }
+    return opendir(path);
+}
+static int test_rename(const char *src, const char *dst) {
+    if (deny_move) {
+        errno = EACCES;
+        return -1;
+    }
+    return rename(src, dst);
+}
+#define opendir test_opendir
+#define rename test_rename
+#endif
 #include "../profiles.inc"
 #include "../cleanup.inc"
+#undef opendir
+#undef rename
 
 static int g_fail = 0, g_checks = 0;
 #define CHECK(cond, what)                                                                                              \
@@ -102,6 +124,107 @@ int main(void) {
     g_out[0] = 0;
     fg_profiles(BASE_1300);
     CHECK(g_out[0] == 0, "the next start: patch-noblur is a setting now, nothing more");
+
+#if !G6_EXTRAS
+    fresh("migration with LSFG 4 as the only retained switch");
+    mk("ps5-fg-lsfg4");
+    mk("ps5-fg-trainer");
+    fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT);
+    fg_profiles(BASE_1300);
+    CHECK(has("ps5-fg-lsfg4") && !has("ps5-fg-trainer") && has("ps5-framegen-retired/ps5-fg-trainer") &&
+              !has("ps5-fg-preset-auto"),
+          "no AUTO after migration, the Trainer switch quarantined");
+
+    /* S1: a hand-configured console (no menu-written FG_SETTINGS switch) must never look clean after the migration */
+    static const char *const PICKS[] = {"ps5-fg-hx-fast-finish-bilinear", "ps5-fg-hx-df-med",
+                                        "ps5-fg-upscaler-helixsr-k-hybrid", "ps5-fg-hxk-finish-lanczos", "ps5-fg-f4-fg",
+                                        "ps5-fg-f4-x3", "ps5-fg-patch-pssr-35-off", "ps5-fg-patch-fov-110",
+                                        "ps5-fg-patch-novignette"};
+    for (int boot = 0; boot < 3; boot++) {
+        char what[160];
+        if (boot == 0) {
+            fresh("slim: a configured console keeps its FG / upscaler picks across the migration (3 starts)");
+            for (size_t i = 0; i < sizeof(PICKS) / sizeof(PICKS[0]); i++)
+                mk(PICKS[i]);
+            mk("ps5-fg-trainer");
+            mk("ps5-fg-patch-weather");
+            mk("ps5-fg-patch-seriess");
+            mkfile("ps5-fg-tr-slots.txt", "1 2 3\n");
+            mkfile("ps5-fg-look.txt", "exposure=3\n");
+        }
+        g_out[0] = 0;
+        fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT);
+        snprintf(what, sizeof(what), "start %d: moved %d", boot, fg_migrated);
+        CHECK(boot ? fg_migrated == 0 : fg_migrated == 5, what);
+        fg_profiles(BASE_1300);
+        for (size_t i = 0; i < sizeof(PICKS) / sizeof(PICKS[0]); i++) {
+            snprintf(what, sizeof(what), "start %d: kept %s", boot, PICKS[i]);
+            CHECK(has(PICKS[i]), what);
+        }
+        snprintf(what, sizeof(what), "start %d: no profile, no AUTO request", boot);
+        CHECK(!has("ps5-fg-preset-auto") && !has("ps5-fg-patch-noblur-off") && !strstr(g_out, "applied"), what);
+        snprintf(what, sizeof(what), "start %d: user files quarantined, not lost", boot);
+        CHECK(has("ps5-framegen-retired/ps5-fg-tr-slots.txt") && has("ps5-framegen-retired/ps5-fg-look.txt") &&
+                  has("ps5-framegen-retired/ps5-fg-trainer") && !has("ps5-fg-tr-slots.txt"),
+              what);
+        CHECK(!strcmp(mark(), "own settings\n"), "the mark says own settings");
+    }
+
+    fresh("slim: only retired entries - migrated, so not a clean console, this start and the next");
+    mk("ps5-fg-trainer");
+    fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT);
+    fg_profiles(BASE_1300);
+    CHECK(fg_migrated == 1 && !has("ps5-fg-preset-auto") && !has("ps5-fg-patch-noblur-off"), "first start: no profile");
+    fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT);
+    fg_profiles(BASE_1300);
+    CHECK(fg_migrated == 0 && !has("ps5-fg-preset-auto") && !has("ps5-fg-patch-noblur-off"),
+          "next start: the quarantine still marks it configured");
+
+    fresh("slim: only an owner-review switch - kept in place, no profile");
+    mk("ps5-fg-patch-fov-120");
+    fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT);
+    fg_profiles(BASE_1300);
+    CHECK(fg_migrated == 0 && has("ps5-fg-patch-fov-120") && !has("ps5-framegen-retired") && !has("ps5-fg-preset-auto"),
+          "owner-review switch untouched, nothing applied");
+
+    for (int kind = 0; kind < 4; ++kind) {
+        fresh("slim: incomplete migration must suppress automatic settings on both starts");
+        if (kind != 3)
+            mk("ps5-fg-trainer");
+        if (kind == 0) {
+            int fd = creat("t-data/ps5-framegen-retired", 0600);
+            CHECK(fd >= 0, "blocked by regular file");
+            if (fd >= 0)
+                close(fd);
+        }
+        if (kind == 1)
+            CHECK(symlink("ps5-framegen-logs", "t-data/ps5-framegen-retired") == 0, "blocked by symlink");
+        deny_move = kind == 2;
+        deny_source = kind == 3;
+        for (int boot = 0; boot < 2; ++boot) {
+            g_out[0] = 0;
+            fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT);
+            CHECK(fg_migrated == -1, "migration reports incomplete");
+            if (kind < 2)
+                CHECK(strstr(g_out, "t-data/ps5-framegen-retired unavailable (errno "), "quarantine reason");
+            if (kind == 3)
+                CHECK(strstr(g_out, "opendir t-data failed (errno "), "unreadable source reason");
+            else
+                CHECK(strstr(g_out, "ps5-fg-trainer") && has("ps5-fg-trainer"), "unmoved and named");
+            fg_profiles(BASE_1300);
+            CHECK(!has("ps5-fg-preset-auto") && !has("ps5-fg-patch-noblur-off") &&
+                  !strcmp(mark(), "own settings\n"), "no automatic profile on failure");
+            fg_migrated = 0;
+            CHECK(fg_slim_configured(), "independent scan also fails closed");
+        }
+        deny_move = deny_source = 0;
+    }
+    fresh("slim: a clean console still gets its default profile");
+    fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT);
+    fg_profiles(BASE_1300);
+    CHECK(fg_migrated == 0 && has("ps5-fg-patch-noblur-off") && has("ps5-fg-preset-auto") && !has("ps5-framegen-retired"),
+          "default profile + AUTO, no quarantine made");
+#endif
 
     fresh("the menu wrote here with the blur ON: the player's choice stays");
     mk("ps5-fg-mvfg");

@@ -1,12 +1,12 @@
 #version 450
 // SPDX-License-Identifier: GPL-3.0-only
-// Model K Hybrid finish: Catmull-Rom as a cross of five bilinear taps (corners dropped, renormalised), alpha from a
-// sixth tap of its own. The fastest finish; no anti-ringing.
+// K Hybrid and E FAST finish, two filters in one pipeline. Catmull-Rom: a cross of five bilinear taps (corners dropped,
+// renormalised), alpha from a sixth tap of its own; no anti-ringing. Bilinear (antiRing = 0): one tap, all channels.
 // binding 0 MUST be a linear clamp-to-edge sampler: the tap positions carry the weights.
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform sampler2D src;
 layout(set=0,binding=1,rgba16f) uniform writeonly image2D dst;
-layout(push_constant,std430) uniform Params { // hxk_easu_4k.comp's block, the last two unused here
+layout(push_constant,std430) uniform Params { // hxk_easu_4k.comp's block, antiRing = 0 selects a single bilinear tap
     ivec2 inSize;
     ivec2 outSize;
     float sharpness;
@@ -15,6 +15,10 @@ layout(push_constant,std430) uniform Params { // hxk_easu_4k.comp's block, the l
 void main() {
     ivec2 q=ivec2(gl_GlobalInvocationID.xy);
     if(any(greaterThanEqual(q,pc.outSize))) return;
+    if (pc.antiRing == 0.) {
+        imageStore(dst,q,textureLod(src,(vec2(q)+.5)/vec2(pc.outSize),0.));
+        return;
+    }
     vec2 z=vec2(pc.inSize),p=(vec2(q)+.5)/vec2(pc.outSize)*z,c=floor(p-.5)+.5,f=p-c;
     vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w12=w1+w2;
     vec2 a=(c-1.)/z,b=(c+w2/w12)/z,e=(c+2.)/z;

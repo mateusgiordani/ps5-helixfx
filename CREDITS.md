@@ -10,6 +10,7 @@
 |---|---|
 | **[windystrife · ps5-vicefx](https://github.com/windystrife/ps5-vicefx)** | Direct upstream fork: ViceFX F4–F8 compute-chain runtime, FSR4 on PS5 (`FSR4-SOLIZ LITE` and `FSR 4.1.2`), FSR3 x2/x3/x4 integration, stats bar, and fan control. |
 | **[Swordpdf · ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)** | Original project foundation: one-file PS5 payload (`native/one/`), resident auto-launcher (`native/auto/`), launch-time injector (`native/m2r/`), presentation pacing, `MOTION` frame generation, and in-game menu (`native/m3b3/`). |
+| **[HSgod · Prism5](https://github.com/HSgod/Prism5)** | Open-source PS5 FSR 3.1.6 compute shaders integrated as the opt-in Prism5 FSR 3.1.6 upscaler path (`native/m3b3/fsr4/prism5/`). |
 | **[lonewolf0622 · HelixSR](https://github.com/lonewolf0622/HelixSR)** | Local Model E and Model K Vulkan compute shader preparation and execution framework ([SOURCE.md](https://github.com/lonewolf0622/HelixSR/blob/main/SOURCE.md), [THIRD_PARTY_NOTICES.md](https://github.com/lonewolf0622/HelixSR/blob/main/THIRD_PARTY_NOTICES.md)). |
 | **[Mihawk-99 · PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan)** | GPL-3.0 PS5 Vulkan compute/graphics driver (`driver/`, `ps5vk`). |
 | **[john-tornblom · ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)** & **[Swordpdf · PS5SX2](https://github.com/Swordpdf/PS5SX2)** | PS5 payload SDK, ELF loader ecosystem, and cross-compilation build tooling. |

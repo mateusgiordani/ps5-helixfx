@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compile mvfg.comp once per pass (-DPASS=0..13) and write mvfg_spv.h (g_mvfg_spv[pass] / g_mvfg_spv_words[pass]).
+# Compile mvfg.comp once per pass (-DPASS=0..13; F4i 0..14, 14 the compact F4W guard) and write mvfg_spv.h (g_mvfg_spv[pass] / g_mvfg_spv_words[pass]).
 # F4i: MVFG_RW=1920 MVFG_RH=1080 MVFG_OUT=mvfg_spv_f4i.h -> the same passes at a 1920x1080 ring (MOTION beside FSR4).
 # The header names its ring (MVFG_SPV_RW / MVFG_SPV_RH); mvfg.inc sizes its buffers and images from that.
 # F5h: and FSR3's vector field PASS 13 (UI motion) reads (MVFG_SPV_UIMO_DMW / _DMH): 960x540 with the 1920x1080 ring (the
@@ -21,10 +21,16 @@ trap 'rm -rf "$work_dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-for p in 0 1 2 3 4 5 6 7 8 9 10 11 12 13; do # 10: the hole check (#164), 11: the UI mask (#138), 12 / 13: UI motion (#163)
+# Module 14 is the compact F4W variant of PASS 9. Keep classic modules unchanged.
+last=14
+if [ "$RW" = 1920 ]; then last=15; fi
+for ((p=0; p<=last; ++p)); do # 10: the hole check (#164), 11: the UI mask (#138), 12 / 13: UI motion (#163)
   output="$work_dir/mvfg$p.spv"
   log="$work_dir/mvfg$p.log"
-  glslangValidator -V --target-env vulkan1.1 -DPASS=$p -DMVFG_RW=${RW}u -DMVFG_RH=${RH}u $UIMO_DEFS ${MVFG_DEFS:-} -o "$output.raw" "$HERE/mvfg.comp" > "$log" || { cat "$log"; exit 1; }
+  # The last slot is a second module for pass 6, never a dispatch index.
+  defs=(-DPASS=$p)
+  if [ "$p" = "$last" ]; then defs=(-DPASS=6 -DMVFG_DEFAULT_RESOLVE=1); fi
+  glslangValidator -V --target-env vulkan1.1 "${defs[@]}" -DMVFG_RW=${RW}u -DMVFG_RH=${RH}u $UIMO_DEFS ${MVFG_DEFS:-} -o "$output.raw" "$HERE/mvfg.comp" > "$log" || { cat "$log"; exit 1; }
   # Optimised like FSR3's (gen_fsr3_spv_h.sh). Unoptimised, the resolve keeps 200+ function-scope variables
   # and the console's compiler crashed on them once the shader grew (PS5 Pro 13.60: SIGSEGV in nir_opt_copy_prop_vars ->
   # invalidate_copies_for_cf_node -> nir_get_deref_path -> _mesa_hash_table_next_entry on a NULL table, then the game's
@@ -47,17 +53,22 @@ with (work_dir / 'mvfg_spv.h').open('w') as f:
     f.write(f'#define MVFG_SPV_RH {int(sys.argv[4])}u\n')
     f.write(f'#define MVFG_SPV_UIMO_DMW {int(sys.argv[5])}u /* FSR3\'s vector field PASS 13 reads (mvfg.comp UIMO_DMW x UIMO_DMH) */\n')
     f.write(f'#define MVFG_SPV_UIMO_DMH {int(sys.argv[6])}u\n')
+    count = 16 if int(sys.argv[3]) == 1920 else 15
     sizes = []
-    for p in range(14):
+    for p in range(count):
         b = (work_dir / f"mvfg{p}.spv").read_bytes()
         w = struct.unpack('<%dI' % (len(b) // 4), b)
+        # Optional Wave32 (mvfg.inc fg_module), F4i only. The tag also turns on fused multiply-add on PS5: never one of
+        # passes 2 and 3 alone, they must round the same splat position alike.
+        if sys.argv[3:5] == ['1920', '1080'] and p in (4, 12):
+            w = w[:2] + (0x4832,) + w[3:]
         sizes.append(len(w))
         f.write(f"static const uint32_t g_mvfg_spv{p}[] = {{\n")
         for i in range(0, len(w), 8):
             f.write("  " + ", ".join(f"0x{x:08x}" for x in w[i:i+8]) + ",\n")
         f.write("};\n")
-    f.write("static const uint32_t *const g_mvfg_spv[14] = {" + ", ".join(f"g_mvfg_spv{p}" for p in range(14)) + "};\n")
-    f.write("static const uint32_t g_mvfg_spv_words[14] = {" + ", ".join(str(s) for s in sizes) + "};\n")
+    f.write("static const uint32_t *const g_mvfg_spv[%d] = {" % count + ", ".join(f"g_mvfg_spv{p}" for p in range(count)) + "};\n")
+    f.write("static const uint32_t g_mvfg_spv_words[%d] = {" % count + ", ".join(str(s) for s in sizes) + "};\n")
     print("mvfg passes (words):", sizes)
 EOF
 mv -f "$work_dir/mvfg_spv.h" "$HERE/$OUT"

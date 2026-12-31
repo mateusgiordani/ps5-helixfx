@@ -287,6 +287,7 @@ static void nap(unsigned s) {
 #define SB_AUTO_ONLY 1
 #include "../one/sandbox_mount.inc" /* clean unmount of ps5fg's self-mount on game exit and orphan cleanup */
 
+#if G6_EXTRAS
 /* Helpers for live on-demand trainer_install / look_install while the auto-launcher watches a running game */
 static void sleep_ms(unsigned ms) {
     struct timespec ts = {(time_t)(ms / 1000u), (long)((ms % 1000u) * 1000000u)};
@@ -320,6 +321,7 @@ static int wr(pid_t pid, uintptr_t addr, const void *src, size_t n) {
 #include "../one/trainer.inc"
 #include "../one/lookhook.inc"
 #undef out
+#endif
 
 /* the readings, once a second while the overlay is on and the game runs; F5f: the custom fan, the game running or not
  * (sensors.inc fan_step: nothing at all without a /data/ps5-fg-fan-<C> switch) */
@@ -443,11 +445,17 @@ int main(void) {
             nap(1);
         }
         logf_("cycle %u: the game started (pid %d)\n", cycle, (int)pid);
-        int loaded = 0, loader_done = 0, healthy = 0, off = 0;
+        int loaded = 0, healthy = 0, off = 0;
+#if G6_EXTRAS
+        int loader_done = 0;
+#endif
         unsigned watch_ticks = 0;
+#if G6_EXTRAS
         trainer_reset_live();
         look_reset_live();
+#endif
         while (find_game() == pid) {
+#if G6_EXTRAS
             if (loaded && !loader_done && (watch_ticks % 4u) == 0 && file_has(LOADER_LOG, "ps5-fg: done"))
                 loader_done = 1;
             if (loader_done && (watch_ticks % 4u) == 0) {
@@ -455,6 +463,7 @@ int main(void) {
                 trainer_try_live(pid, 0x400000u);
                 look_try_live(pid, 0x400000u);
             }
+#endif
             if (watch_ticks % 8u == 0) {
                 if (!loaded && file_has(LOADER_LOG, "module loader returned 0")) {
                     loaded = 1;

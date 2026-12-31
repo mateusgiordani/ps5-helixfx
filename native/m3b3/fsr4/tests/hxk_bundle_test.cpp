@@ -10,7 +10,28 @@ static void reject(HxkHeader bad){
     assert(!hxk_header_ok(&bad,bad.bytes));
 }
 int main(int argc,char **argv){
-    assert(argc>1);
+    static_assert(HXK_NT_STACK == 0x20);
+    // Synthetic output module. Recompute its part hash after every edit so the
+    // write-mask check itself has to reject the wrong history/final-write split.
+    for(unsigned wave=0;wave<2;wave++) for(unsigned ro=0;ro<2;ro++){
+        for(unsigned hint : {0u,unsigned(HXK_NT),unsigned(HXK_NT_STACK)}){
+            HxkHeader h{};
+            h.flags=HXK_MVLO|HXK_RG16F|wave|(ro<<4)|hint;
+            uint32_t code[5+7*5]={0x07230203u,0x10000u,wave?0x4832u:0u,1,0};
+            for(unsigned i=0;i<7;i++){
+                code[5+i*5]=(5u<<16)|99;
+                if(hint==HXK_NT || (hint==HXK_NT_STACK && i>=4)) code[9+i*5]=0x4000;
+            }
+            auto valid=[&]{
+                h.part[34]={0,sizeof code,hxk_hash(code,sizeof code)};
+                return hxk_part_ok(&h,34,code,sizeof code);
+            };
+            assert(valid());
+            for(unsigned i=0;i<7;i++){
+                code[9+i*5]^=0x4000; assert(!valid()); code[9+i*5]^=0x4000;
+            }
+        }
+    }
     for(int f=1;f<argc;f++){
         std::ifstream is(argv[f],std::ios::binary);
         std::vector<char> b((std::istreambuf_iterator<char>(is)),{});
@@ -23,7 +44,19 @@ int main(int argc,char **argv){
         assert(!hxk_part_ok(&h,35,b.data(),b.size()));
         auto x=h; x.layout.win[3]++; reject(x);
         x=h; x.layout.grid[7][27][1]++; reject(x);
-        x=h; x.flags|=32; reject(x);
+        x=h; x.flags|=64; reject(x);
+        x=h; x.flags|=HXK_NT_STACK|HXK_NT; reject(x);
+        // A legacy 2160p header does not pin output hashes. Its write hints
+        // are still validated below by hxk_part_ok when part 34 is loaded.
+        if(!(h.flags&HXK_NT_STACK) || h.oh==1440){
+            x=h; x.flags^=HXK_NT_STACK; reject(x);
+        }
+        if(h.flags&HXK_NT_STACK){
+            for(unsigned i=5;i<=34;i++) if(i!=6){
+                x=h; x.part[i].hash^=1; reject(x);
+            }
+            x=h; x.flags^=HXK_FLAG_RO_WEIGHTS; reject(x);
+        }
         x=h; x.magic[5]++; reject(x);
         x=h; x.n_stages--; reject(x);
         x=h; x.lw++; reject(x);

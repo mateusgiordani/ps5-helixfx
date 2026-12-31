@@ -18,6 +18,10 @@
 #include <string.h>
 
 #include "menu_font.h"
+#ifndef G6_EXTRAS
+#define G6_EXTRAS 1
+#endif
+#if G6_EXTRAS
 /* F4z2 part B: the Series S rows (seriess_rows.h) and the own-choices file's reader / writer, shared with the payload.
  * The same path as gfxset.inc's "../one/seriess_build.h" (one copy of the rows in a build); a flat copy beside this
  * file is the fallback */
@@ -25,6 +29,7 @@
 #include "../one/gamegfx_file.h"
 #else
 #include "gamegfx_file.h"
+#endif
 #endif
 /* F5f: the Fan row's values and switches, shared with the payload's rewrite loop (native/one/sensors.inc) */
 #if __has_include("../one/fan_switch.h")
@@ -59,7 +64,19 @@
 #define MD_TILE_TEXELS 16384u
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
-#define MD_VERSION "V1.4.8"
+#if G6_EXTRAS
+#define MD_VERSION "V1.4.9"
+#else
+#define MD_VERSION "V1.4.9 SLIM"
+#endif
+#endif
+/* the main page's subtitle in the FSR4 build. It must end left of the sun (x 747): with SLIM the full list would end at
+ * x 868, so Slim's leaves FSR4 out. The rc label is two characters longer than V1.4.9: with the dots between the names
+ * Full would end at x 801 and Slim at x 761, so they are left out (menu_test.cpp test_subtitles) */
+#if G6_EXTRAS
+#define MD_SUBTITLE "HELIXSR FSR4 FG  " MD_VERSION
+#else
+#define MD_SUBTITLE "HELIXSR FG  " MD_VERSION
 #endif
 #ifndef G6_FSR3
 #define G6_FSR3 1 /* PC menu_preview.cpp builds without g6_build_config.h */
@@ -145,12 +162,12 @@ enum
     IT_HX_FILTER,
 #endif
 #if G6_HELIXSR_K_BYOF
-    IT_HXK_FINISH, /* upscaling, with HELIXSR K HYBRID's pack: its 1440p to 4K step - EASU / LANCZOS2-AR / CATMULL-ROM /
-                    * JINC2-AR / LS1, live (HxkHybridFinish, fsr4/helixsr_k_f4.inc; /data/ps5-fg-hxk-finish-*, -hxk-ls1) */
+    IT_HXK_FINISH, /* upscaling, with HELIXSR K HYBRID's pack: its 1440p to 4K step - EASU / LANCZOS2-AR /
+                    * CATMULL-ROM / JINC2-AR / BILINEAR / CR-SHARP (default) / LS1, live (fsr4/helixsr_k_f4.inc; /data/ps5-fg-hxk-finish-*, -hxk-ls1) */
 #endif
 #if G6_HX_FAST
-    IT_HXE_FINISH, /* upscaling, with HELIXSR E FAST: its 1440p to 4K step - CATMULL-ROM / LANCZOS2-AR / JINC2-AR / EASU /
-                    * LS1, live (fsr4/hx_fast.inc; /data/ps5-fg-hx-fast-finish-*, -hx-fast-ls1). K HYBRID's row and its
+    IT_HXE_FINISH, /* upscaling, with HELIXSR E FAST: its 1440p to 4K step - CATMULL-ROM (default) / LANCZOS2-AR /
+                    * JINC2-AR / EASU / BILINEAR / CR-SHARP / LS1, live (fsr4/hx_fast.inc; /data/ps5-fg-hx-fast-finish-*, -hx-fast-ls1). K HYBRID's row and its
                     * switches are apart: neither pick touches the other */
 #endif
 #if G6_HX_DF
@@ -338,13 +355,16 @@ static inline bool md_ups_model_e(int ups)
     return f == 2 || f == 5;
 }
 #if G6_HELIXSR_K_BYOF
-/* the Hybrid finish row (IT_HXK_FINISH), in HxkHybridFinish's order */
-#define MD_FIN_LS1 4
+/* the Hybrid finish row (IT_HXK_FINISH), in the row's own order: LS1 last, CR-SHARP before it. Not hx_finish.inc's
+ * HX_FIN_* order, where Bilinear follows LS1; menu.inc writes a switch a value, so the two never meet */
+#define MD_FIN_LS1 6
 static const char *const MD_FIN_HELP[MD_FIN_LS1 + 1] = {
     "K HYBRID’s 1440P to 4K step. EASU looks\ncleanest around bright lights. Applies at once.",
-    "Default. Sharper than EASU at similar GPU cost.\nBright lights are less exact. Applies at once.",
-    "The fastest: a third of EASU’s GPU time. Can ring\naround bright edges. Applies at once.",
+    "Sharper than EASU at similar GPU cost.\nBright lights are less exact. Applies at once.",
+    "About a third of EASU’s GPU time. Can ring\naround bright edges. Applies at once.",
     "A round filter close to LANCZOS2-AR, a little slower.\nLowest peak ringing. Applies at once.",
+    "Bilinear averages nearby pixels. A softer picture.\nApplies at once.",
+    "Default for K HYBRID. Sharpens fine detail.\nMay add shimmer in motion. Applies at once.",
     "The most detail, from your ls1.pack: +42 MiB. GAME\nTAA shows for a moment while the chain reloads."};
 static const char *const MD_FIN_NOPACK_HELP = "LS1 is picked, but its pack is gone: EASU runs.\nPut ls1.pack back in /data/ps5-lsfg for LS1.";
 static const char *const MD_FIN_REFUSED_HELP = "LS1 could not start: EASU runs. Check ls1.pack and\nfree memory, then pick LS1 again.";
@@ -354,10 +374,12 @@ static const char *const MD_FIN_OFF_HELP = "Only for HELIXSR K HYBRID.\nPick HEL
 #if G6_HX_FAST
 /* E FAST's "1440P to 4K" row (IT_HXE_FINISH), in the row's order: the default first */
 static const char *const MD_FAST_FIN_HELP[MD_FIN_LS1 + 1] = {
-    "E FAST’s 1440P to 4K step. CATMULL-ROM: the default\nand the fastest. Applies at once.",
+    "E FAST’s 1440P to 4K step. CATMULL-ROM: the default\nfor this step. Applies at once.",
     "Close to CATMULL-ROM’s picture, 0.5 ms slower on a\nBC-250. Applies at once.",
     "A round filter, the lowest ringing at bright edges.\nSlower than CATMULL-ROM. Applies at once.",
     "FSR1’s filter: the cleanest around bright lights,\nsofter text. Applies at once.",
+    "Bilinear averages nearby pixels. A softer picture.\nApplies at once.",
+    "Sharpens CATMULL-ROM within local color limits.\nA little slower, more fine shimmer. Applies at once.",
     "The best text and fences, from your ls1.pack: +42 MiB.\nGAME TAA shows for a moment while the chain reloads."};
 static const char *const MD_FAST_FIN_NOPACK_HELP =
     "LS1 is picked, but its pack is gone: CATMULL-ROM runs.\nPut ls1.pack back in /data/ps5-lsfg for LS1.";
@@ -439,6 +461,7 @@ static const char *const MD_CMP_NOTE[3][2] = {
 #define MD_PAGES 20
 #define MD_MAX_ITEMS 10 /* rows on a page, at most (F4r: the upscaling page's ninth, 72 px a row; the merge of v0.9: the game patches page's tenth in F4 builds, 64 px a row) */
 #define MD_MAX_VALS 16
+#if G6_EXTRAS
 /* V1 (THIET-KE-VICETUNER-PORT.md 3.1): the Field of view row's values as percents (0: OFF), one switch each
  * (/data/ps5-fg-patch-fov-<pct>, native/one/patches.inc). The view code (VI-Patch's view cave, our make_xml.py fov())
  * reads its percent from a live word in the game's data (VI-Patch's payload writes it; 0 without it), else from the
@@ -463,6 +486,7 @@ static inline bool md_fov_live(int pick, uint32_t launch_word, uint32_t *word)
     *word = pick > 0 && pick < MD_FOV_NVALS ? (uint32_t)MD_FOV_PCT[pick] : 100u;
     return true;
 }
+#endif
 struct md_item
 {
     const char *icon, *label;
@@ -486,7 +510,11 @@ static const md_item MD_IT[IT_COUNT] = {
     {"☀", "Color & contrast", 4, {"OFF", "SUBTLE", "VIVID", "CINEMA"},
      "Vibrance & highlight-safe contrast in the RCAS pass.\nApplies at once (SDR + HDR; free when RCAS is on)."},
     {"☰", "Tuning", 0, {}, "The HUD, Anti-Lag, the menu button, scene changes,\ncharacter guard, LSFG settings, your own presets."},
+#if G6_EXTRAS
     {"⚙", "Game patches", 0, {}, "Overlay, blur, intro, weather, view, auto-launch and\nyour own XML patches: no PS Patch System needed."},
+#else
+    {"⚙", "Game patches", 0, {}, "Overlay, blur, intro, auto-launch and your own XML\npatches. No PS Patch System needed."},
+#endif
     {"▣", "HUD", 3, {"DETECT", "ALWAYS", "SOFT", "OTHER"}, ""}, /* help: MD_HUD_HELP */
     {"▦", "UI masks", 3, {"ON", "OFF", "DEBUG"},
      "ON: the game’s own UI layer keeps all HUD and subtitles\nsharp. OFF: the HUD setting above. DEBUG tints it."},
@@ -503,8 +531,12 @@ static const md_item MD_IT[IT_COUNT] = {
     {"≈", "Motion blur", 2, {"ON", "OFF"}, "ON keeps game motion blur by default.\nApplies at the next launch."},
     {"⇥", "Skip intro logos", 2, {"OFF", "ON"},
      "Skips the logo movie at startup (ZiZc3’s patch).\nApplies at the next launch."},
+#if G6_EXTRAS
     {"☀", "Dynamic weather", 2, {"OFF", "ON"},
      "Rain, clouds & storms instead of always sunny.\nHSgod’s fix (experimental). At the next launch."},
+#else
+    {},
+#endif
 #if G6_FSR4_F4 /* F4g: two more, render only - the output stays the game's 1440p (patches.inc, launch upscale).
                 * The first four keep their places: the switches in /data are theirs */
     {"▦", "Launch resolution", 6,
@@ -555,6 +587,7 @@ static const md_item MD_IT[IT_COUNT] = {
      "The game’s own texture LOD bias. AUTO: textures as\nsharp as the render size allows. Applies at once."},
     /* V1 (THIET-KE-VICETUNER-PORT.md 3.1): 70 / 80 / 90 % beside the four wider ones; live while the view code is in
      * (menu.inc fov_live, md_fov_live below) */
+#if G6_EXTRAS
     {"◉", "Field of view", MD_FOV_NVALS, {"OFF", "70 %", "80 %", "90 %", "110 %", "120 %", "130 %", "140 %"},
      "Third-person view, narrower or wider. Changes at\nonce while the view code is in. From OFF: next launch."},
     {"☀", "Story Mode Weather Fix", 2, {"OFF", "ON"},
@@ -563,6 +596,9 @@ static const md_item MD_IT[IT_COUNT] = {
      "The game’s hidden Graphics page as the first tab of its\nSettings menu. Experimental. Applies next launch."},
     {"▦", "Game graphics", 0, {}, /* F4z2 part B: help from md_build_gg_pages (the page's state) */
      "The game’s own graphics settings, each one lower than\nits own value if you like (kittygasm’s keys). Next launch."},
+#else
+    {}, {}, {}, {}, /* reserved FOV, story, graphics tab and graphics page IDs */
+#endif
     /* F5f: values k_fan_names (fan_switch.h); AUTO writes nothing unless a threshold was held */
     {"≋", "Fan", FAN_NVALS, {"AUTO", "70°C", "65°C", "60°C", "55°C", "50°C"},
      "Lower: the fan spins up earlier - cooler and louder.\nAUTO: the console’s own, 77 C. Held by launcher/payload."},
@@ -571,7 +607,11 @@ static const md_item MD_IT[IT_COUNT] = {
     {"✦", "Multiplier", 4, {"DYNAMIC (BETA)", "X2", "X3", "X4"},
      "UNLOCK FG 120HZ, FSR3. DYNAMIC (beta): by frame rate.\nX3: 40 real fps, X4: 30. X2 / X3 / X4: its layout next launch."},
     /* ViceTuner port V2 (THIET-KE-VICETUNER-PORT.md 3.2) */
+#if G6_EXTRAS
     {"◈", "Look & world", 0, {}, "Colour looks, film grain, lens effects and the\nquality locks. From ViceTuner by HSgod."},
+#else
+    {},
+#endif
     {"◉", "Menu button", MK_COUNT, MK_PILLS, ""}, /* help: MK_HELP (menu_key.h, md_page_set) */
     /* owner 12-16: the stats bar went to the bottom because OnionHEN Mod's config.ini says its bar is on at the top,
      * while OnionHEN Mod was not running - the file says the setting, not that the bar shows. TOP is the default now */
@@ -582,10 +622,10 @@ static const md_item MD_IT[IT_COUNT] = {
      "Filter grain at 720P to 1440P only.\nOFF keeps the original input."},
 #endif
 #if G6_HELIXSR_K_BYOF
-    {"◈", "Hybrid finish", MD_FIN_LS1 + 1, {"EASU", "LANCZOS2-AR", "CATMULL-ROM", "JINC2-AR", "LS1"}, ""}, /* help: MD_FIN_HELP */
+    {"◈", "Hybrid finish", MD_FIN_LS1 + 1, {"EASU", "LANCZOS2-AR", "CATMULL-ROM", "JINC2-AR", "BILINEAR", "CR-SHARP", "LS1"}, ""}, /* help: MD_FIN_HELP */
 #endif
 #if G6_HX_FAST
-    {"◈", "1440P to 4K", MD_FIN_LS1 + 1, {"CATMULL-ROM", "LANCZOS2-AR", "JINC2-AR", "EASU", "LS1"}, ""}, /* help: MD_FAST_FIN_HELP */
+    {"◈", "1440P to 4K", MD_FIN_LS1 + 1, {"CATMULL-ROM", "LANCZOS2-AR", "JINC2-AR", "EASU", "BILINEAR", "CR-SHARP", "LS1"}, ""}, /* help: MD_FAST_FIN_HELP */
 #endif
 #if G6_HX_DF
     {"~", "Dark-spot fix", 4, {"OFF", "LOW", "MED", "HIGH"},
@@ -1263,14 +1303,21 @@ static void md_build_pages(const md_state &s)
     /* F4 builds keep the Launch resolution row and its launch upscale (F4g) under it - v0.9's main dropped the row
      * (below); FSR4's launch pairs need it until a live render switch is known clean (F4r). Ten rows (MD_MAX_ITEMS) */
     static const int PATCHES[] = {IT_RES,     IT_F4LUP,  IT_OVERLAY, IT_BLUR, IT_SKIPINTRO,
-                                  IT_WEATHER, IT_WSTORY, IT_FOV,     IT_AUTO, IT_XML};
+#if G6_EXTRAS
+                                  IT_WEATHER, IT_WSTORY, IT_FOV,
+#endif
+                                  IT_AUTO, IT_XML};
 #else
     static const int MAIN[] = {IT_PRESET, IT_MODE, IT_GEN, IT_RCAS, IT_COLOR, IT_TUNING, IT_UPSCALE, IT_PATCHES};
     /* no Launch resolution row (2026-12-04): the game launches at its own size and RENDER RESOLUTION (Upscaling)
      * picks the render live - live changes only go down from the launch size, so a lower launch only took sizes
      * away. /data/ps5-fg-profile-balanced / -fast / -perf set by hand still work (patches.inc); the menu clears them
      * when it writes the settings. */
-    static const int PATCHES[] = {IT_OVERLAY, IT_BLUR, IT_SKIPINTRO, IT_WEATHER, IT_WSTORY, IT_FOV, IT_AUTO, IT_XML};
+    static const int PATCHES[] = {IT_OVERLAY, IT_BLUR, IT_SKIPINTRO,
+#if G6_EXTRAS
+                                  IT_WEATHER, IT_WSTORY, IT_FOV,
+#endif
+                                  IT_AUTO, IT_XML};
 #endif
     const int npatches = (int)(sizeof(PATCHES) / sizeof(PATCHES[0]));
     /* F4s step 4: an FSR4 build has no LSFG - LSFG set by hand runs MOTION there, and its rows stay away */
@@ -1301,7 +1348,9 @@ static void md_build_pages(const md_state &s)
         tuning[n++] = IT_MENUKEY;
     tuning[n++] = IT_FAN; /* F5f */
     tuning[n++] = IT_SAVE;
+#if G6_EXTRAS
     tuning[n++] = IT_LOOKWORLD; /* ViceTuner port V2: -> LOOK & WORLD (10 rows at most here) */
+#endif
     int patches[MD_MAX_ITEMS], np = 0;
     for (int i = 0; i < npatches && np < MD_MAX_ITEMS; i++)
     {
@@ -1343,8 +1392,10 @@ static void md_build_pages(const md_state &s)
     if (s.render_top >= 0)
         up[m++] = IT_RENDER, up[m++] = IT_LODBIAS; /* #195: texture detail, with the live render only */
     up[m++] = IT_ULKEEP;
+#if G6_EXTRAS
     up[m++] = IT_GFXTAB; /* F4z: the game's Graphics page in its Settings menu (next launch) */
     up[m++] = IT_GAMEGFX; /* F4z2 part B: -> the Game graphics page (7 + 3 = 10 rows at most here) */
+#endif
     /* F4k: the comparison capture's action rows. The F4c / F4e test rows (FSR4 jitter, FSR4 exposure) left the page at
      * the merge of v0.9 to make room for Texture detail and Keep after restart: their defaults stay, and their switches
      * (/data/ps5-fg-fsr4-jit-*, -exp-step) work. F5e (owner, 2026-12-11): Game TAA under FSR4 (F4f, RUN / SKIP,
@@ -1378,6 +1429,7 @@ static inline int md_row_of(int page, int id)
     return -1;
 }
 
+#if G6_EXTRAS
 /* ---- F4z2 part B: the Game graphics pages (ps5-fsr4-lite THIET-KE-F4Z2-SERIES-S.md v2 B5; critique 2 M1, M5, M6,
  * n8-n12). Page 5: Game graphics OFF / ON (/data/ps5-fg-patch-gamegfx), Graphics preset GAME / SERIES S / SERIES S LOW
  * (patch-seriess / patch-seriess-low), the four pages, Reset own choices. Pages 6-9: a row for each member of
@@ -1953,6 +2005,7 @@ static int md_gg_action(md_gg &g, int page, int row, bool cross, int *to)
     }
     return 0;
 }
+#endif
 struct md_view
 {
     int page; /* 0 the main page, 1 tuning, 2 game patches, 3 your XML patches, 4 upscaling, 5..11 Game graphics, 12 LOOK & WORLD,
@@ -1962,10 +2015,13 @@ struct md_view
     int real_fps, gen_fps;  /* < 0: still measuring */
     bool hdr;
 };
+#if G6_EXTRAS
 #include "menu_tr.h" /* the Trainer page's rows (THIET-KE-TRAINER.md M4) */
 #include "menu_lk.h" /* the LOOK & WORLD page's rows (THIET-KE-VICETUNER-PORT.md 3.2-3.4) */
+#endif
 static inline const md_item *md_page_items(int page, int *count)
 {
+#if G6_EXTRAS
     if (page == MD_TR)
     {
         *count = g_tr_items[0].label ? g_tr_count : 0; /* built by md_build_tr_page (trainer.inc at the start) */
@@ -1981,6 +2037,7 @@ static inline const md_item *md_page_items(int page, int *count)
         *count = g_lk_items[0].label ? g_lk_count : 0; /* built by md_build_lk_page (menu_lk.inc at the start) */
         return g_lk_items;
     }
+#endif
     if (page == 3 || page == MD_VP || page == MD_VPG) /* built at run time (mx_build_rows, md_vp_build) */
     {
         *count = g_md_xcount;
@@ -2519,17 +2576,19 @@ static void md_render(uint16_t *cv, const md_view &v, int y0 = 0, int height = M
     md_text(cv, MF_TITLE, L, MD_INSET + 34, "FRAME GEN", MD_WHITE, 3.f, MD_TITLE_GRAD);
 #endif
     md_text(cv, MF_SUB, L + 2, MD_INSET + 136,
+#if G6_EXTRAS
             v.page == MD_TR ? "TRAINER"
             : MD_TR_IS_SUB(v.page) ? TR_SUB_TITLES[v.page - MD_TRP]
             : v.page == MD_LK ? "LOOK & WORLD"
-            : v.page >= MD_GG && v.page < MD_GG + MD_GG_NPAGES ? MD_GG_TITLES[v.page - MD_GG]
-            : v.page == MD_VP                      ? "VI-PATCH"
+            : v.page >= MD_GG && v.page < MD_GG + MD_GG_NPAGES ? MD_GG_TITLES[v.page - MD_GG] :
+#endif
+            v.page == MD_VP ? "VI-PATCH"
             : v.page == MD_VPG                     ? (snap ? snap->title : g_md_vp_title[g_md_vp_tset & 1])
             : v.page == 4                          ? "UPSCALING"
             : v.page == 3 ? "XML PATCHES" /* VI-Patch above the generic list (THIET-KE-VIPATCH-MENU.md 1.1) */
             : v.page == 2 ? "GAME PATCHES"
             : v.page == 1 ? "TUNING"
-                          : G6_FSR4_F4 ? "HELIXSR · FSR4 · FG  " MD_VERSION
+                          : G6_FSR4_F4 ? MD_SUBTITLE
                                        : "PS5-MVFG  ·  " MD_VERSION,
             MD_VICE ? md_rgb{111, 243, 255} : MD_MAG, 7.f); /* Vice: the logo's cyan (hot pink: 4.7:1 on the sky) */
     const int sx = MD_W - MD_INSET - 150, sy = MD_INSET + 26;
@@ -2754,7 +2813,9 @@ struct md_vp
     int view, group, off; /* page MD_VPG: MD_VPV_*, the group (VP_G_*), the first entry of a list screen */
     int refused;          /* R9: the row (md_vp_key) a pick was refused on, -1 */
     char refused_why[96];
+#if G6_EXTRAS
     bool fov_off;  /* R2: an Ultrawide pick switched Field of view OFF in this session */
+#endif
     int note_item; /* the Game patches row whose change switched a pick off (IT_*), -1; note_ent: that entry */
     int note_ent;
     char note[2][224];
@@ -2801,9 +2862,11 @@ static const char *const MD_VP_MORE_HELP = "The next entries in the list.\nCircl
 static const char *const MD_VP_L2_UNTESTED = "Not tested with frame generation yet (hub: SHOW).";
 static const char *const MD_VP_L2_U_PICKED = "Not applied while the hub's Untested entries is HIDE.";
 static const char *const MD_VP_L2_HELD = "Held: the game did not start with it. Pick to retry.";
+#if G6_EXTRAS
 static const char *const MD_VP_L2_SS_ON = "Game graphics settings are skipped while this is on.";
 static const char *const MD_VP_L2_SS_NEXT = "On at the next launch; Game graphics then skipped.";
 static const char *const MD_VP_L2_FOV = "Field of view goes OFF (the same game code).";
+#endif
 static const char *const MD_VP_L2_FAM_NONE = "As the game ships. A value applies at the next launch.";
 
 static inline bool md_vp_slot_ok(const char *s)
@@ -3050,11 +3113,22 @@ static int md_vp_switches(md_vp &vp, void (*fn)(const char *name, bool on, void 
 /* the built-in rows' code that is on (MD_VPB_*) from the rows' values (IT_*) */
 static inline unsigned md_vp_bmask_of(int wstory, int fov, int overlay)
 {
+#if G6_EXTRAS
     return (wstory == 1 ? MD_VPB_WSTORY : 0u) | (fov > 0 ? MD_VPB_FOV : 0u) | ((overlay & OVL_GAME) ? MD_VPB_FPS : 0u);
+#else
+    (void)wstory;
+    (void)fov;
+    return (overlay & OVL_GAME) ? MD_VPB_FPS : 0u;
+#endif
 }
 static const char *md_vp_bname(unsigned b)
 {
+#if G6_EXTRAS
     return b == MD_VPB_WSTORY ? "Story Mode Weather Fix" : b == MD_VPB_FOV ? "Field of view" : "the game's FPS counter";
+#else
+    (void)b;
+    return "the game's FPS counter";
+#endif
 }
 /* the room for frame generation's needed pieces with these picks and built-in rows (vp_room.h, as the payload's gate;
  * the pieces of the last launch's mode, #pieces): -1 fits, >= 0 the piece (VP_P_*) that has no place, -2 not known
@@ -3068,8 +3142,11 @@ static int md_vp_room(const md_vp &vp, const bool *pick, unsigned bmask)
     for (int k = 0; k < vp.ntaken; k++)
         r[n++] = vp.taken[k];
     for (int k = 0; k < VP_NBUILTIN_CODE; k++)
-        if (((bmask & MD_VPB_WSTORY) && vp_builtin_code_of("weather-story", k)) ||
+        if (
+#if G6_EXTRAS
+            ((bmask & MD_VPB_WSTORY) && vp_builtin_code_of("weather-story", k)) ||
             ((bmask & MD_VPB_FOV) && vp_builtin_code_of("fov-110", k)) ||
+#endif
             ((bmask & MD_VPB_FPS) && vp_builtin_code_of("fpscounter", k)))
             r[n].va = VP_BUILTIN_CODE[k].va, r[n].len = VP_BUILTIN_CODE[k].len, n++;
     for (int i = 0; i < vp.n; i++)
@@ -3202,10 +3279,12 @@ static void md_vp_line2(const md_vp &vp, int i, bool pick, char *s, size_t n)
         snprintf(s, n, "%s", MD_VP_L2_U_PICKED);
     else if ((e.flags & MD_VPF_H) && !pick)
         snprintf(s, n, "%s", MD_VP_L2_HELD);
+#if G6_EXTRAS
     else if (pick && (e.flags & MD_VPF_S) && e.state != MD_VPS_SKIPPED) /* R7 */
         snprintf(s, n, "%s", was ? MD_VP_L2_SS_ON : MD_VP_L2_SS_NEXT);
     else if (pick && e.hit.family == VP_FAM_UW && vp.fov_off) /* R2 */
         snprintf(s, n, "%s", MD_VP_L2_FOV);
+#endif
     else if (was)
         snprintf(s, n, "%s", !pick ? "Switched off: gone at the next launch."
                              : (e.flags & MD_VPF_N) ? "Applied at this launch: updated since you picked it."
@@ -3263,8 +3342,10 @@ static const char *md_vp_builtin_where(const char *id)
     } W[] = {
         {"noblur", "Same patch as Game patches > Motion blur OFF."},
         {"skipintro", "Same patch as Game patches > Skip intro logos."},
+#if G6_EXTRAS
         {"weather-story", "Same patch as Game patches > Story Mode Weather Fix."},
         {"weather", "Same patch as Game patches > Dynamic weather."},
+#endif
         {"ps5-preset", "Built in: the mod sets it on a Pro (Upscaling > Pro mode)."},
         {"ps5-preset-taa", "Built in: the mod sets it on a Pro (Upscaling > Pro mode)."},
     };
@@ -3608,9 +3689,14 @@ static int md_vp_press(md_vp &vp, int page, int row, int d, int *fov, int *to_pa
         const int to = next > 0 ? m[next - 1] : -1;
         if (to >= 0)
             pick[to] = true;
+#if G6_EXTRAS
         /* R2: an Ultrawide value takes Field of view's place (the same 8 bytes at 0x196c03c) */
         const bool r2 = f == VP_FAM_UW && to >= 0 && *fov > 0;
         const unsigned bmask = r2 ? vp.bmask & ~MD_VPB_FOV : vp.bmask;
+#else
+        (void)fov;
+        const unsigned bmask = vp.bmask;
+#endif
         if (!md_vp_admit(vp, pick, bmask, to, to >= 0 && vp.e[to].ncave > 0))
         {
             vp.refused = MD_VP_MAX + f;
@@ -3619,10 +3705,12 @@ static int md_vp_press(md_vp &vp, int page, int row, int d, int *fov, int *to_pa
         }
         for (int j = 0; j < na; j++)
             vp.e[all[j]].pick = all[j] == to;
+#if G6_EXTRAS
         if (r2)
             *fov = 0, vp.bmask = bmask, vp.fov_off = true;
         if (f == VP_FAM_UW && to < 0)
             vp.fov_off = false;
+#endif
         vp.refused = -1;
         md_vp_build(vp, page);
         return MD_VPP_PICK;
@@ -3662,6 +3750,7 @@ static int md_vp_builtin_set(md_vp &vp, int item, unsigned bmask)
     vp.note_item = vp.note_ent = -1;
     int off = 0, first = -1;
     char l2[160] = "";
+#if G6_EXTRAS
     if (item == IT_FOV && (bmask & MD_VPB_FOV))
     {
         for (int i = 0; i < vp.n; i++)
@@ -3671,6 +3760,7 @@ static int md_vp_builtin_set(md_vp &vp, int item, unsigned bmask)
             snprintf(l2, sizeof(l2), "VI-Patch's Ultrawide goes OFF (the same game code).");
         vp.fov_off = false;
     }
+#endif
     bool pick[MD_VP_MAX];
     md_vp_picks(vp, pick);
     int dropped = 0, firstd = -1;
@@ -3694,7 +3784,7 @@ static int md_vp_builtin_set(md_vp &vp, int item, unsigned bmask)
     off += dropped;
     if (!off)
         return 0;
-    const char *h = MD_IT[item].help, *nl = strchr(h, '\n');
+    const char *h = MD_IT[item].help ? MD_IT[item].help : "", *nl = strchr(h, '\n'); /* slim: reserved rows have none */
     char l1[160];
     snprintf(l1, sizeof(l1), "%.*s", nl ? (int)(nl - h) : (int)strlen(h), h);
     vp.note_set ^= 1;
@@ -3702,6 +3792,7 @@ static int md_vp_builtin_set(md_vp &vp, int item, unsigned bmask)
     vp.note_item = item, vp.note_ent = firstd >= 0 ? firstd : first;
     return off;
 }
+#if G6_EXTRAS
 /* R7 (menu.inc, for the Game graphics page's first row): the label of a picked entry whose code uses the Series S
  * words, nullptr none */
 static const char *md_vp_series_s(const md_vp &vp)
@@ -3711,6 +3802,7 @@ static const char *md_vp_series_s(const md_vp &vp)
             return vp.e[i].vlabel;
     return nullptr;
 }
+#endif
 
 /* ---- the stats overlay (top left): small text only - real and total fps, CPU temperature and use, GPU temperature
  * and clock, fan, APU power. The sensors are read the way PrefBar (X1NONs/PrefBar, GPL-3.0) reads them (menu.inc);
@@ -3902,6 +3994,7 @@ static int mb_size(char *b, size_t n, unsigned w, unsigned h)
 }
 /* fg_status.hpp format_ups: "FSR4-SOLIZ 1080p → 1440p", "TAA 1440p", + " (APPLYING)" / " (NOT APPLIED)";
  * ups=off reads NATIVE here (v1.4.3b): the game's own path */
+#define MB_UPS_PRISM5 100 /* Prism5's FSR 3.1.6 (fsr4/prism5_fsr31.inc): no menu row, so no UPS_ value */
 static bool mb_ups(char *b, size_t n, const md_stats_view &v)
 {
     static const char *const names[] = {"NATIVE", "TAA", "FSR4-SOLIZ", "FSR4", "HELIXSR E",
@@ -3910,7 +4003,7 @@ static bool mb_ups(char *b, size_t n, const md_stats_view &v)
 #endif
                                         "HELIXSR K", "K HYBRID"};
     b[0] = 0;
-    const char *name = v.ups >= 0 && v.ups < MD_UPS_PICK ? names[v.ups] : nullptr;
+    const char *name = v.ups == MB_UPS_PRISM5 ? "PRISM5 FSR3.1" : v.ups >= 0 && v.ups < MD_UPS_PICK ? names[v.ups] : nullptr;
     const bool have_in = v.rin_w && v.rin_h, have_out = v.rout_w && v.rout_h;
     if (!name && !have_in && !have_out)
         return false;
@@ -4171,10 +4264,17 @@ struct md_layer
 
 /* the canvas -> the menu arrays in the display format. col: MD_TILES * MD_TILE_TEXELS texels; alpha: as many bytes
  * (HDR only; SDR keeps alpha in the texel's top byte) */
+#if G6_NATIVE_TAB
+template <class Index>
+static inline void md_convert_to(const uint16_t *cv, uint32_t *col, uint8_t *alpha, bool hdr, uint32_t w, uint32_t h,
+                                 Index index)
+{
+#else
 static void md_convert(const uint16_t *cv, uint32_t *col, uint8_t *alpha, bool hdr, uint32_t w = MD_W,
                        uint32_t h = MD_H)
 {
     const uint32_t tw = w / 128u;
+#endif
     for (uint32_t y = 0; y < h; y++)
     {
         const uint16_t *c = cv + (size_t)y * w * 4u;
@@ -4183,7 +4283,11 @@ static void md_convert(const uint16_t *cv, uint32_t *col, uint8_t *alpha, bool h
         uint8_t last_a = 0;
         for (uint32_t x = 0; x < w; x++, c += 4)
         {
+#if G6_NATIVE_TAB
+            const uint32_t idx = index(x, y);
+#else
             const uint32_t idx = md_tile_index(x, y, tw);
+#endif
             if (hdr)
             {
                 uint64_t key;
@@ -4232,6 +4336,14 @@ static void md_convert(const uint16_t *cv, uint32_t *col, uint8_t *alpha, bool h
         }
     }
 }
+#if G6_NATIVE_TAB
+static void md_convert(const uint16_t *cv, uint32_t *col, uint8_t *alpha, bool hdr, uint32_t w = MD_W,
+                       uint32_t h = MD_H)
+{
+    const uint32_t tw = w / 128u;
+    md_convert_to(cv, col, alpha, hdr, w, h, [tw](uint32_t x, uint32_t y) { return md_tile_index(x, y, tw); });
+}
+#endif
 
 /* one tile: dst = menu + src * (1 - alpha), 8 texels at a time, streaming stores */
 __attribute__((target("avx2"))) static void md_blend_tile_sdr(uint8_t *dst, const uint8_t *src, const uint32_t *col)

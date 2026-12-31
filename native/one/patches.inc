@@ -135,12 +135,19 @@ static int gp_on(const char *id) {
 static int gp_is_fps(const char *id) {
     return strncmp(id, "fps-", 4) == 0 && strcmp(id, "fpscounter") != 0;
 }
+#if G6_EXTRAS
 /* the Field of view presets: the same code and hooks, each with its own value word - one at a time */
 static int gp_is_fov(const char *id) { return strncmp(id, "fov-", 4) == 0; }
+#endif
 static int gp_is_visual_override(const char *id) {
+#if G6_EXTRAS
     return strcmp(id, "lightgfx") == 0 || strcmp(id, "noblur") == 0 || strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0 ||
            strcmp(id, "nodof") == 0 || strcmp(id, "nolensflare") == 0;
+#else
+    return strcmp(id, "noblur") == 0;
+#endif
 }
+#if G6_EXTRAS
 /* another tool's form of a built-in patch with the same effect, counted as in place and not written over: VI-Patch's
  * payload switches the vignette with one byte a site (jne -> jno, the same target; OF is clear after "test" and after
  * "cmp" of a 0/1 flag with 1) */
@@ -154,6 +161,12 @@ static int gp_alt_in_place(const struct gp_line *ln, const uint8_t *cur) {
             return 1;
     return 0;
 }
+#else
+static inline int gp_alt_in_place(const struct gp_line *ln, const uint8_t *cur) {
+    (void)ln; (void)cur;
+    return 0;
+}
+#endif
 
 /* the players' presets for the in-game menu (m3b3/menu.inc): the module cannot list a folder, so the .txt files of
  * /data/ps5-fg-presets/ (the first 10 by name) go to /data/ps5-fg-preset-list.txt here, a name a line, at launch */
@@ -416,7 +429,10 @@ int one_patch_game(int pid) {
         gp_list_presets();
         loaded_for = pid;
     }
-    int want[GP_COUNT], n = 0, fps = 0, fov = 0;
+    int want[GP_COUNT], n = 0, fps = 0;
+#if G6_EXTRAS
+    int fov = 0;
+#endif
     int64_t dms_mib = 0;
     const int model = gp_model(&dms_mib);
     const int keep = gp_keep_pssr();
@@ -439,6 +455,7 @@ int one_patch_game(int pid) {
             out("game patches: %s also switched on - only one frame-rate patch at a time, skipped\n", id);
             want[i] = 0;
         }
+#if G6_EXTRAS
         if (want[i] && gp_is_fov(id) && fov++) {
             out("game patches: %s also switched on - only one Field of view at a time, skipped\n", id);
             want[i] = 0;
@@ -451,6 +468,7 @@ int one_patch_game(int pid) {
                     "time, not applied\n", GP_PATCHES[i].name);
             want[i] = 0;
         }
+#endif
         if (strcmp(id, "gpumem") == 0 && !want[i] && (model == GP_MODEL_BASE || (pssr_live && model == GP_MODEL_PRO))) {
             want[i] = 1;
             if (!said && model == GP_MODEL_BASE)
@@ -560,15 +578,21 @@ int one_patch_game(int pid) {
         if (!pssr_live && keep && model == GP_MODEL_PRO)
             out("PSSR: not live on this copy / launch - frame generation runs at the game's own render size, as without "
                 "PSSR\n");
+#if G6_EXTRAS
         ss_say_switches(model);
+#endif
     }
     said = 1;
     const int restore = pssr == GP_PSSR_RESTORE;
     const int res_prof = gp_res_profile_want();
+#if G6_EXTRAS
     const int gfxtab = gt_wanted(); /* gfxtab.inc: the Graphics settings tab, written last (its code goes around the rest) */
     const int gfxprobe = gpb_wanted(); /* gfxprobe.inc (F4z): the graphics settings probe, after the tab */
     int ss_level, ss_allow, ss_page; /* seriess.inc (F4z2): the Series S settings, after the probe */
     const int seriess = ss_wanted(model, &ss_level, &ss_allow, &ss_page), keytest = ss_keytest_wanted();
+#else
+    const int gfxtab = 0, gfxprobe = 0, seriess = 0, keytest = 0;
+#endif
     if (!n && !restore && !res_prof && !up_want && !gfxtab && !gfxprobe && !seriess && !keytest) {
         out("game patches: none switched on\n");
         up_snapshot_padding((pid_t)pid, base); /* if readable yet: the VI-Patch list's #taken */
@@ -656,6 +680,7 @@ int one_patch_game(int pid) {
                              sizeof(done));
     }
     up_apply((pid_t)pid, base, want);
+#if G6_EXTRAS
     if (gfxtab)
         gt_apply((pid_t)pid, base);
     if (gfxprobe)
@@ -664,6 +689,7 @@ int one_patch_game(int pid) {
         ss_apply((pid_t)pid, base, model);
     if (keytest)
         ss_keytest_apply((pid_t)pid, base, model);
+#endif
     if (stopped)
         resume_game(pid);
     out("game patches: %d applied%s%s\n", applied, applied ? ": " : "", done);

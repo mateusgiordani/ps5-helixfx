@@ -34,6 +34,6 @@ tr -d '\r' < "$here/../fsr4_f4.inc" | awk '
 on && /g_f4.step\+\+/ {exit}
 on {print}' > "$t/compile.inc"
 grep -q f4_pipeline "$t/compile.inc"
-"${CXX:-g++}" -std=c++17 -Wall -Wextra -Wno-unused-function -I"$t" "$here/model_switch_test.cpp" -o "$t/test"
+"${CXX:-g++}" -std=c++17 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wno-unused-function -I"$t" "$here/model_switch_test.cpp" -o "$t/test"
 cd "$t"
 ./test

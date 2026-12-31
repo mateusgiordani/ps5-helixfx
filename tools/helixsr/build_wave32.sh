@@ -260,6 +260,15 @@ PY
     grep -aqF 'cleaned up orphan mount' native/auto/vicefx-external-auto.elf
     cp native/auto/vicefx-external-auto.elf "$O/vicefx-external-auto.elf"
     sha256sum "$O/vicefx-external.elf" "$O/vicefx-external-auto.elf"
+    # v1.4.9: the top-level ELFs are the latest build (unchanged layout). Each variant also keeps its own copy, so a
+    # slim (G6_EXTRAS=0) and a full (G6_EXTRAS=1) build never overwrite each other; BUILD-VARIANT names the latest.
+    variant=full; if [ "${G6_EXTRAS:-1}" = 0 ]; then variant=slim; fi
+    mkdir -p "$O/$variant"
+    for f in mod-native.elf vicefx-external.elf vicefx-external-auto.elf; do
+        if [ -f "$O/$f" ]; then cp "$O/$f" "$O/$variant/$f"; fi
+    done
+    printf '%s G6_EXTRAS=%s\n' "$variant" "${G6_EXTRAS:-1}" > "$O/BUILD-VARIANT.txt"
+    echo "build variant: $variant (also in $O/$variant/)"
     exit 0
 elif [ "$width" = ab ]; then grep -aqF "HX AB verified phase" "$elf"; grep -aqF "HelixSR wave" "$elf"; elif [ "$width" = split ]; then grep -aqF "HX SPLIT verified phase" "$elf"; else grep -aqF "HX W$width verified phase" "$elf"; fi
 [ "$width" = ab ] || grep -aqF "model-e-w$width-" "$elf"

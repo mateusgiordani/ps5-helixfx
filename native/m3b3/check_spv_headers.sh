@@ -40,5 +40,8 @@ check FG_COPY fg_copy_spv.h gen_fg_copy_spv_h.sh fg_copy.comp # F6g: the copy in
 check HXK_EASU fsr4/hxk_easu_spv.h fsr4/gen_hxk_easu.sh fsr4/hxk_easu_4k.comp
 check HXK_LS1 fsr4/hxk_ls1_spv.h fsr4/gen_hxk_ls1.sh fsr4/hxk_ls1_pre.comp fsr4/hxk_ls1_post.comp
 check HXK_SPATIAL fsr4/hxk_spatial_spv.h fsr4/gen_hxk_spatial.sh \
-    fsr4/hxk_lanczos2_ar.comp fsr4/hxk_catmull_rom.comp fsr4/hxk_jinc2_ar.comp
+    fsr4/hxk_lanczos2_ar.comp fsr4/hxk_catmull_rom.comp fsr4/hxk_jinc2_ar.comp fsr4/hxk_cr_sharp.comp
+check PRISM5_FSR31 fsr4/prism5_fsr31_spv.h fsr4/gen_prism5_fsr31.sh \
+    fsr4/prism5/opti_exp.comp fsr4/prism5/opti_fsr31_prepare.comp fsr4/prism5/opti_fsr31_reactivity.comp \
+    fsr4/prism5/opti_fsr31_upscale.comp fsr4/prism5/opti_rcas.comp
 exit $fail

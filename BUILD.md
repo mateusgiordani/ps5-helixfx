@@ -1,4 +1,4 @@
-# Building HelixFX v1.4.8
+# Building HelixFX v1.4.9 / v1.5.0
 
 ## License
 
@@ -17,7 +17,10 @@ The public checkout alone is insufficient. Supply these inputs before running th
 - Supply your own `artifacts/ps5-fsr4-control/vicefx-f8.elf` matching the SHA-256 pinned in `tools/helixsr/f8_tables.py`. The build extracts F8 metadata locally. Keep model inputs, generated tables and packs private.
 
 ```bash
-NODLL=1 bash tools/helixsr/build_canonical.sh
+# Slim (v1.5.0 default, without Trainer/World/Extras):
+NODLL=1 SLIM=1 bash tools/helixsr/build_canonical.sh
+# Full (v1.4.9 final Full release with Trainer/World/Extras):
+NODLL=1 SLIM=0 bash tools/helixsr/build_canonical.sh
 ```
 
 The payload build sets `NODLL=1` internally. Lossless Scaling uses external packs generated offline. Package the two ELFs after a successful build.

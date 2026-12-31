@@ -6,6 +6,21 @@
 #include "menu_test.cpp"
 #undef main
 
+#if G6_NATIVE_TAB
+// The banded comparison always exercises BASE. The strip suite drives READY and revocation.
+#include "../menu_zero_strip.h"
+#include "../hxtab_sync.h"
+static hxs_mailbox g_hxs = HXS_INIT;
+static int g_mzs = MZS_BASE;
+static int menu_mode() { return g_mzs; }
+static bool g_menu_open, g_mk_mask;
+static mk_state g_mk;
+static void mpad_lock() {}
+static void mpad_unlock() {}
+static bool flag_on(const char *) { return false; }
+static bool hxn_open(bool) { assert(false); return false; }
+#endif
+
 using VmaAllocator = int;
 using VkBuffer = int;
 using VmaAllocation = int;
@@ -105,7 +120,7 @@ static void compare(menu_pic &pic, int w, int h, bool hdr, int kind, Draw draw)
     ++frames;
 }
 
-static void page(int p, bool hdr)
+static void page(int p, bool hdr, const md_state *state = nullptr)
 {
     int n;
     md_page_items(p, &n);
@@ -116,8 +131,12 @@ static void page(int p, bool hdr)
         md_view v = {};
         v.page = p, v.sel = i, v.hdr = hdr, v.real_fps = 40, v.gen_fps = 120;
         for (int j = 0; j < n; ++j)
-            v.vals[j] = p == MD_VP || p == MD_VPG ? g_md_vprow[j].val :
-                        p >= MD_GG && p < MD_GG + MD_GG_NPAGES ? g_md_gg_val[p][j] : j % 2;
+            v.vals[j] = state ? state->v[g_md_rowid[p][j]] :
+                        p == MD_VP || p == MD_VPG ? g_md_vprow[j].val :
+#if G6_EXTRAS
+                        p >= MD_GG && p < MD_GG + MD_GG_NPAGES ? g_md_gg_val[p][j] :
+#endif
+                        j % 2;
         md_snapshot snap;
         md_capture(snap, v);
         compare(g_mpic, MD_W, MD_H, hdr, 0, [&](uint16_t *cv, int y, int h, bool band) {
@@ -129,11 +148,16 @@ static void page(int p, bool hdr)
 
 static void suite(bool hdr)
 {
+#if G6_EXTRAS
     build(full_normal(true));
     md_build_tr_page(tr_page_state{});
     md_build_lk_page(lk_defaults(), lk_page_state{LK_ST_READY});
     for (int p = 0; p < MD_PAGES; ++p)
         if (p != 3 && p != MD_VP && p != MD_VPG) page(p, hdr);
+#else
+    build_main();
+    for (int p : {0, 1, 2, 4}) page(p, hdr);
+#endif
     char labels[MD_MAX_ITEMS][32];
     for (int off : {0, 8, 16})
     {
@@ -151,11 +175,36 @@ static void suite(bool hdr)
     g_tvp.view = MD_VPV_HUB;
     md_vp_build(g_tvp, MD_VP);
     page(MD_VP, hdr);
-    for (auto group : {"Camera & controls", "Characters", "Gore", "Picture", "Built in (11)"})
+    for (auto group : {"Camera & controls", "Characters", "Gore", "Picture", VP_BUILTIN_PRO
+#if !G6_EXTRAS
+                       , "New in this file (6)"
+#endif
+                      })
     {
-        vp_open(group);
+        assert(vp_open(group));
         page(MD_VPG, hdr);
     }
+#if G6_HX_FAST && G6_HX_DF
+    for (int ups : {UPS_HELIXSR_FAST, UPS_HELIXSR_K_HYBRID})
+    {
+        md_state state = {};
+        state.npresets = 1;
+        state.preset_names[0] = "AUTO";
+        state.preset_names[1] = "CUSTOM";
+        state.hxk_hybrid = state.ls1_pack = true;
+        state.v[IT_OUTPUT] = OUT_4K;
+        state.v[IT_UPSCALER] = ups;
+        state.v[IT_HX_DF] = 3;
+        for (int finish : {4, 5}) // Bilinear and CR-SHARP
+        {
+            state.v[IT_HXE_FINISH] = state.v[IT_HXK_FINISH] = finish;
+            md_build_pages(state);
+            assert(md_row_of(4, ups == UPS_HELIXSR_FAST ? IT_HXE_FINISH : IT_HXK_FINISH) >= 0);
+            assert((md_row_of(4, IT_HX_DF) >= 0) == (ups == UPS_HELIXSR_FAST));
+            page(4, hdr, &state);
+        }
+    }
+#endif
     md_stats_view s = {};
     s.rows = false, s.right = true;
     auto toast = [&](const char *a, const char *b) {
@@ -227,7 +276,17 @@ int main(int argc, char **)
     allocation();
     if (argc > 1) { bench(false); bench(true); return 0; }
     memset(scratch, 0xa5, sizeof(scratch));
+#if G6_EXTRAS
     test_widths();
+#else
+    build_main();
+    for (int p : {0, 1, 2, 4}) {
+        int n;
+        const md_item *items = md_page_items(p, &n);
+        for (int i = 0; i < n; ++i)
+            if (items[i].help && *items[i].help) check_help(items[i].help, items[i].label);
+    }
+#endif
     char help[512];
     md_vp_help2(help, sizeof(help), "Not applied at this launch: no room beside frame generation's code", "Held");
     check_help(help, "VI-Patch code room");

@@ -148,7 +148,9 @@ static bool unpack(spv_blob src, uint8_t *out, unsigned size)
 }
 } // namespace spv_inflate
 
-static bool spv_create_module(VkDevice device, spv_blob src, uint32_t words, VkShaderModule *module)
+enum class spv_wave_policy { SPV_WAVE_PRESERVE, SPV_WAVE_FORCE32, SPV_WAVE_FORCE64 };
+
+static bool spv_create_module(VkDevice device, spv_blob src, uint32_t words, VkShaderModule *module, spv_wave_policy policy = spv_wave_policy::SPV_WAVE_PRESERVE)
 {
     if (words < 5 || words > 512 * 1024 / 4) return false;
     VkShaderModuleCreateInfo info = {};
@@ -158,7 +160,18 @@ static bool spv_create_module(VkDevice device, spv_blob src, uint32_t words, VkS
     if (!data) return false;
     info.pCode = data;
     bool ok = spv_inflate::unpack(src, reinterpret_cast<uint8_t *>(data), info.codeSize) &&
-              data[0] == 0x07230203 && vkCreateShaderModule(device, &info, nullptr, module) == VK_SUCCESS;
+              data[0] == 0x07230203;
+    if (ok) {
+        switch (policy) {
+        case spv_wave_policy::SPV_WAVE_PRESERVE: break;
+        case spv_wave_policy::SPV_WAVE_FORCE32: data[2] = 0x4832u; break;
+        case spv_wave_policy::SPV_WAVE_FORCE64:
+            if (data[2] == 0x4832u) data[2] = 0;
+            break;
+        default: ok = false;
+        }
+    }
+    if (ok) ok = vkCreateShaderModule(device, &info, nullptr, module) == VK_SUCCESS;
     free(data);
     return ok;
 }

@@ -105,6 +105,13 @@ static void tab_at(uint32_t at) {
 }
 
 int main(void) {
+    /* Independent stock fixtures for the two full preimages shared with HelixFX. */
+    const uint8_t gt_stock[] = {0x49, 0x83, 0xbe, 0xd0, 0x0d, 0, 0, 0};
+    const uint8_t gx_stock[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
+    CHECK(GT_SITE == 0x51d2055 && GT_SITE_LEN == sizeof gt_stock &&
+          !memcmp(GT_SITE_ORIG, gt_stock, sizeof gt_stock), "stock GT instruction");
+    CHECK(GX_SITE == 0x1f6b340 && GX_SITE_LEN == sizeof gx_stock &&
+          !memcmp(GX_SITE_ORIG, gx_stock, sizeof gx_stock), "stock GX prologue");
     _Static_assert(GT_TAB_LEN == 179u && GT_LEN == 303u, "the piece's size changed: cave_layout_test.c's case 8 uses it");
     /* 1. the code, at its usual place and where the owner's Pro puts it */
     tab_at(GT_PREF);

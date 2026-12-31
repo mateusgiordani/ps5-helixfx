@@ -67,9 +67,11 @@ static const struct {
     const char *id;
     uint32_t va, len;
 } VP_BUILTIN_CODE[] = {
+#if !defined(G6_EXTRAS) || G6_EXTRAS
     {"weather-story", 0x8f6a400u, 506u}, /* Story Mode Weather Fix */
     {"fov-", 0x8f6a270u, 302u},          /* Field of view */
     {"fov-", 0x8f6bfa8u, 80u},
+#endif
     {"fpscounter", 0x8f69480u, 36u},     /* the Overlay row's game FPS counter */
 };
 #define VP_NBUILTIN_CODE ((int)(sizeof(VP_BUILTIN_CODE) / sizeof(VP_BUILTIN_CODE[0])))

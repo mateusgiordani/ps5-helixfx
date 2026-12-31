@@ -1031,6 +1031,9 @@ dyn_done:
         rd(pid, data, &s, sizeof(s));
         if (s.called)
             break;
+#ifdef M3B3C_WAIT_POLL
+        M3B3C_WAIT_POLL((int)pid, ldbase, total_size);
+#endif
         if (proc_stopped(pid) < 0) {
             out("game gone\n");
             {

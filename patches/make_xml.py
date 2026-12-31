@@ -372,7 +372,17 @@ if len(sys.argv) > 3:
          "#pragma once", "#include <stdint.h>",
          "struct gp_line { uint32_t addr; uint32_t len; const uint8_t *orig, *patch; }; /* addr: eboot base 0x400000 */",
          "struct gp_patch { const char *id, *name; uint32_t nlines; const struct gp_line *lines; };"]
+    # v1.4.9 slim builds (G6_EXTRAS=0) keep only the 15 core patches; the rest (weather, FOV, visual, quality / LOD
+    # lock) are compiled out. They must come last, after every core patch, so the gated blocks stay contiguous.
+    core = {"fps-unlock", "fps-full", "fps-40", "pssr-off", "pssr-35", "pssr-jitter", "pssr-lodbias", "gpumem",
+            "fpscounter", "noblur", "ps5-preset", "ps5-preset-taa", "fx-lifetime", "skipintro", "closefix"}
+    extra = [pid_of(name) not in core for name, _, _, _ in variants]
+    first_extra = extra.index(True) if True in extra else len(variants)
+    if any(extra[:first_extra]) or not all(extra[first_extra:]):
+        raise SystemExit("make_xml.py: the extra (non-core) patches must come after every core patch")
     for pi, (name, note, author, lines) in enumerate(variants):
+        if pi == first_extra:
+            h += ["#ifndef G6_EXTRAS", "#define G6_EXTRAS 1", "#endif", "#if G6_EXTRAS"]
         for li, (addr, o, n) in enumerate(lines):
             h.append(f"static const uint8_t gp_o{pi}_{li}[] = {{{carr(o)}}};")
             h.append(f"static const uint8_t gp_n{pi}_{li}[] = {{{carr(n)}}};")
@@ -380,10 +390,16 @@ if len(sys.argv) > 3:
         for li, (addr, o, n) in enumerate(lines):
             h.append(f"    {{{addr:#010x}, {len(o) // 2}, gp_o{pi}_{li}, gp_n{pi}_{li}}},")
         h.append("};")
+    if first_extra < len(variants):
+        h.append("#endif")
     h.append("static const struct gp_patch GP_PATCHES[] = {")
     for pi, (name, note, author, lines) in enumerate(variants):
+        if pi == first_extra:
+            h.append("#if G6_EXTRAS")
         h.append(f'    {{"{pid_of(name)}", "{name}", {len(lines)}, gp_l{pi}}},')
-    h += ["};", f"#define GP_COUNT {len(variants)}",
+    if first_extra < len(variants):
+        h.append("#endif")
+    h += ["};", "#define GP_COUNT ((int)(sizeof(GP_PATCHES) / sizeof(GP_PATCHES[0])))",
           f"#define GP_LINE_MAX {max(len(o) // 2 for _, _, _, lines in variants for _, o, _ in lines)} /* the longest line, bytes */",
           f"#define GP_NLINES_MAX {max(len(lines) for _, _, _, lines in variants)} /* the most lines of one patch */"]
     open(sys.argv[3], 'w', encoding='utf-8', newline='\n').write('\n'.join(h) + '\n')

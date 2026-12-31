@@ -35,8 +35,11 @@
 #define UP_APPVER "01.002.001" /* the build every address here is for (game_patches.h, fingerprint.h) */
 #define XP_PSP_APPVER UP_APPVER /* xml_patches.h: the AppVer item the PS Patch System matches on this build */
 #include "xml_patches.h"
+#include "patch_ranges.h"
+#if G6_EXTRAS
 #include "seriess_build.h" /* the Series S words (SS_RNG_V2 / V3) and ss_words_hit_rng (up_words_hit) */
 #include "ssk_build.h"     /* SSK_KEYHIT */
+#endif
 #include "vipatch_rows.h"  /* VI-Patch's entries: slots, names, families, flags */
 #include "vp_room.h"       /* the room gate: cave_layout.h's cl_place for our three needed pieces */
 
@@ -221,7 +224,9 @@ static const struct {
     {HX_ALLOC_VA, HX_ALLOC_BYTES, "frame generation's loader shared data"},
     {HX_REG_VA, REG_H2_END, "frame generation's launch hook data"},
     {HX_STAGE_VA, HX_STAGE_BYTES, "frame generation's first stage data"},
+#if G6_EXTRAS
     {0xe7c7f10u, 16u, "frame generation's settings probe words"},
+#endif
     {VA_EBOOT_END - 8u, 8u, "frame generation's world-wait counter"},
 };
 static int up_overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen) {
@@ -273,11 +278,17 @@ static int up_game_is_ours(pid_t pid, uintptr_t base, char *why, size_t cap) {
 #define UP_ALLOW_WEATHER "/data/ps5-fg-allow-weather-fix"
 #endif
 #define UP_WEATHER_HOOK 0x0191bf25u /* XML address of its hook site (a 7-byte cmp turned into a jmp) */
+#if G6_EXTRAS
 #define UP_CRASH_WHY "built in as Story Mode Weather Fix" /* the menu: "Cannot be used: ..." fits one line */
+#else
+#define UP_CRASH_WHY "known crash with frame generation"
+#endif
 static int up_known_crash(const char *b, const struct xp_entry *e) {
+#if G6_EXTRAS
     struct stat st;
     if (stat(UP_ALLOW_WEATHER, &st) == 0)
         return 0;
+#endif
     static struct xp_line l;
     size_t pos = e->body;
     char lwhy[XP_WHY_MAX];
@@ -336,7 +347,9 @@ static inline int up_words_hit(uint32_t va, const uint8_t *b, uint32_t len, cons
 #define UP_OUR_REG_LEN REG_H2_END
 #define UP_OUR_ALLOC HX_ALLOC_VA   /* VA_ALLOC_DATA: the module loader's alloc_shared (v1.2: clear of VI-Patch ctx) */
 #define UP_OUR_ALLOC_LEN HX_ALLOC_BYTES   /* ... sizeof(struct alloc_shared) */
+#if G6_EXTRAS
 #define UP_OUR_PROBE 0xe7c7f10u   /* gfxprobe_build.h GPB_SLOT_PTR, GPB_SLOT_CNT: the settings probe's two words */
+#endif
 /* VI-Patch step 2's first stage: its struct stage_shared, after the log in the launch hook's data page
  * (THIET-KE-VIPATCH-STEP2.md 2.2; native/m2r/stage_shared.h has the struct) */
 #define UP_OUR_STAGE HX_STAGE_VA
@@ -349,8 +362,10 @@ static const struct {
     {UP_OUR_REG, UP_OUR_REG_LEN, "the launch hook's data"},
     {UP_OUR_STAGE, UP_OUR_STAGE_LEN, "the first stage's data"},
     {UP_OUR_ALLOC, UP_OUR_ALLOC_LEN, "the module loader's data"},
+#if G6_EXTRAS
     {SSK_KEYHIT, 4u, "the Series X key test's word"},
     {UP_OUR_PROBE, 16u, "the settings probe's words"},
+#endif
     {VA_EBOOT_END - 8u, 8u, "the world-wait counter"},
 };
 #define UP_OURS_WHY "its code uses memory frame generation uses" /* + " (0x..., what)" */
@@ -371,6 +386,7 @@ static int up_ours_hit(const char *b, const struct xp_entry *e, char *why, size_
     }
     return 0;
 }
+#if G6_EXTRAS
 /* the list's S flag: its code uses the Series S words (v2 or v3), so seriess.inc skips that feature while it is on */
 static int up_ss_hit(const char *b, const struct xp_entry *e) {
     static struct xp_line l;
@@ -382,6 +398,7 @@ static int up_ss_hit(const char *b, const struct xp_entry *e) {
             return 1;
     return 0;
 }
+#endif
 
 static void up_load_file(const char *path, const char *shown) {
     if (up_nfiles >= UP_MAX_FILES) {
@@ -619,8 +636,10 @@ static void up_vp_detect(void) {
         u->bi = bi;
         up_vp_known++;
         u->vpf = (bi >= 0 ? UP_VP_B : 0u) | (h.flags & VP_F_U ? UP_VP_U : 0u) | (h.flags & VP_F_X ? UP_VP_X : 0u);
+#if G6_EXTRAS
         if (up_ss_hit(up_files[u->file].buf, &u->e))
             u->vpf |= UP_VP_S;
+#endif
         if (u->state == UP_NA && bi < 0)
             u->vpf |= UP_VP_X; /* a rule refuses it (the detail says which) */
         char p[512], xflag[512];
@@ -1279,8 +1298,10 @@ __attribute__((unused)) static void up_write_vp_list(const uint32_t *pieces) {
         unsigned f = u->vpf;
         if (!u->slot[0]) { /* the generic rule: only what applies to any entry */
             f = u->state == UP_NA ? UP_VP_X : 0u;
+#if G6_EXTRAS
             if (up_ss_hit(up_files[u->file].buf, &u->e))
                 f |= UP_VP_S;
+#endif
         }
         if (f & UP_VP_B)
             snprintf(flags, sizeof(flags), "B:%s", GP_PATCHES[u->bi].id);

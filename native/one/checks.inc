@@ -19,6 +19,9 @@
  * left) must carry the tag this payload was built with, or it would read reg_shared at another address/size. */
 extern const unsigned char _binary_vk_bin_start[];
 extern const unsigned char _binary_vk_bin_end[];
+#ifndef G6_EXTRAS
+#error "G6_EXTRAS (0 Slim, 1 Full) is part of the module's tag: native/one/build.sh sets it"
+#endif
 static int module_layout_ok(void) {
     static const char tag[] = HX_REG_LAYOUT_TAG;
     const unsigned char *m = _binary_vk_bin_start;
@@ -84,7 +87,7 @@ int one_verify_game(int pid, uintptr_t base) {
     const int legacy_resident = legacy == REG_MAGIC;
     if (!module_layout_ok()) {
         out("game check: PAYLOAD/MODULE LAYOUT MISMATCH - the embedded module lacks \"%s\". Rebuild the module and\n"
-            "  this payload together (stale vk.bin). Nothing done.\n", HX_REG_LAYOUT_TAG);
+            "  this payload together (stale vk.bin, or a Slim and a Full build mixed: extras=). Nothing done.\n", HX_REG_LAYOUT_TAG);
         return 0;
     }
     if (legacy_resident) {

@@ -4,8 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Run the shader's final gain and clamp on achromatic edges (dot with Y is identity).
+tr -d '\r' < ../hxk_cr_sharp.comp > "$tmp/sharp.comp"
+sed -n '/^    float gain=/,/^    r=clamp/p' "$tmp/sharp.comp" |
+    sed 's/dot(hi-lo,Y)/(hi-lo)/;s/dot(hi+lo,Y)/(hi+lo)/' > "$tmp/sharp.inc"
+grep -q 'r=clamp' "$tmp/sharp.inc"
+# Its four texels, whatever the shader does to them after the fetch: raw[0..3] stands for the fetches.
+sed -n 's/^    vec3 \([A-D]\)=\(.*\)$/\1 \2/p' "$tmp/sharp.comp" | awk '{ v = $1; sub(/^[A-D] /, "")
+    sub(/texelFetch\(src,clamp\(k[^;]*pc\.inSize-1\),0\)\.rgb/, "raw[" NR-1 "]"); print "const double " v "=" $0 }' > "$tmp/texels.inc"
+[ "$(grep -c 'raw\[' "$tmp/texels.inc")" -eq 4 ]
 sed -n '/^static int hxk_f4_record_slot(/,/^}/p' ../helixsr_k_f4.inc > "$tmp/record.inc"
-sed -n '/^static inline int md_k_input(/,/^}/p' ../../menu_draw.h > "$tmp/sizes.inc"
+sed -n '/^#define MD_FIN_LS1 /p; /^static inline int md_k_input(/,/^}/p' ../../menu_draw.h > "$tmp/sizes.inc"
 # Exercise live menu read, selection, refresh and write, including restart defaults.
 tr -d '\r' < ../../menu.inc > "$tmp/menu.inc"
 {

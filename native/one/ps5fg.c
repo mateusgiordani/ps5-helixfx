@@ -84,12 +84,23 @@ int m3b3c_main(void);
 #if ONE_60
 #define ONE_NAME_V "30->60, Lossless Scaling (the module of m3b3c.elf 9ee710a7)"
 #else
-#define ONE_NAME_V "HelixFX 1.4.8, 40->120, motion-vector frame generation"
+#if defined(G6_EXTRAS) && !G6_EXTRAS
+#define ONE_NAME_V "HelixFX 1.4.9 Slim, 40->120, motion-vector frame generation"
+#else
+#define ONE_NAME_V "HelixFX 1.4.9, 40->120, motion-vector frame generation"
+#endif
+#endif
+/* v1.4.9: SLIM (G6_EXTRAS=0: no Trainer / Look & World / weather / Series S/X / Game graphics) or FULL, in the
+ * loader log's first line and the report, so the two builds are never confused */
+#if defined(G6_EXTRAS) && !G6_EXTRAS
+#define ONE_NAME_X ONE_NAME_V ", SLIM build"
+#else
+#define ONE_NAME_X ONE_NAME_V ", FULL build"
 #endif
 #if ONE_TESTER
-#define ONE_NAME_T ONE_NAME_V ", tester build"
+#define ONE_NAME_T ONE_NAME_X ", tester build"
 #else
-#define ONE_NAME_T ONE_NAME_V
+#define ONE_NAME_T ONE_NAME_X
 #endif
 #if ONE_DIAG
 #define ONE_NAME ONE_NAME_T ", DIAGNOSTIC (version check is a warning)"
@@ -328,7 +339,7 @@ static void watch_registrations(pid_t pid, uintptr_t base, const char *when) {
         (unsigned long)rs.our_start, (unsigned long)rs.final_count, (unsigned long)rs.expand_count,
         (long)rs.expand_rc);
     if (rs.seen_calls > g_reg_seen + 1 && g_reg_seen)
-        out("  (%lu calls since the last look: only the latest one's arguments are kept)\n",
+        out("  (%lu calls since the last check: only the latest one's arguments are kept)\n",
             (unsigned long)(rs.seen_calls - g_reg_seen));
     uint64_t a[8];
     if (rs.last[4] && rd(pid, (uintptr_t)rs.last[4], a, sizeof(a)) == 0)
@@ -351,6 +362,7 @@ void one_sandbox_diag(char *buf, size_t cap) {
 }
 static int one_cave_compute(pid_t pid, uintptr_t base); /* cave.inc: where our code goes (checks.inc asks it) */
 #include "checks.inc"
+#if G6_EXTRAS
 static int gt_wanted(void);                        /* gfxtab.inc: the game's Graphics settings tab (patches.inc asks) */
 static void gt_apply(pid_t pid, uintptr_t base);
 static int gpb_wanted(void);                       /* gfxprobe.inc (F4z): the graphics settings probe */
@@ -361,14 +373,20 @@ static void ss_say_switches(int model);
 static void ss_apply(pid_t pid, uintptr_t base, int model);
 static void ss_keytest_apply(pid_t pid, uintptr_t base, int model);
 static int ss_keyx_wanted(int model); /* F4z3: the Series X key test (cave.inc places its net) */
+#endif
 #include "patches.inc" /* the game patches of patches/PPSA38500.xml, applied at launch when switched on */
 #include "cave.inc"    /* v0.6: our code's place in the text padding, around other mods already there */
 #include "codemem.inc" /* VI-Patch step 2: code memory - the mode, the first stage's handshake, a launch's result */
+#if G6_EXTRAS
 #include "gfxtab.inc"  /* F4z, from upstream V0.10 TEST 5V: the game's own Graphics settings page as one more tab of its Settings menu */
 #include "gfxprobe.inc" /* F4z: the graphics settings probe (reads only; the module writes ps5-gfxset.txt) */
 #include "seriess.inc"  /* F4z2: the Series S settings and the Game graphics page's own choices (off by default) */
+#endif
+#if G6_NATIVE_TAB
+#include "hxtab_live.inc" /* v1.5b, opt-in and not armed: the mailbox of the native HelixFX tab */
+#endif
 #include "profiles.inc" /* settings profiles: a named set of switches, applied at the start (on request, or on a clean console) */
-#if ONE_TESTER
+#if ONE_TESTER || !G6_EXTRAS
 #include "cleanup.inc" /* v0.9 TEST 4: what earlier test rounds left in /data, removed at the start */
 #endif
 #include "settings.inc" /* /data/ps5-fg/settings.txt: every switch in one file a person can read and edit */
@@ -383,8 +401,10 @@ static int ss_keyx_wanted(int model); /* F4z3: the Series X key test (cave.inc p
 
 #if !ONE_60 && !ONE_CONTROL
 #include "inputs_report.inc"
+#if G6_EXTRAS
 #include "trainer.inc" /* the Trainer (test): the script tick, only with /data/ps5-fg-trainer (THIET-KE-TRAINER.md) */
 #include "lookhook.inc" /* the look tick (ViceTuner port V3): only with /data/ps5-fg-look */
+#endif
 _Static_assert(UP_OUR_PUB == VA_PUB && UP_OUR_PUB_LEN == sizeof(struct pub_view),
                "user_patches.inc UP_OURS: the published inputs moved");
 #endif
@@ -394,8 +414,10 @@ _Static_assert(UP_OUR_STAGE == STAGE_VA_SHARED && UP_OUR_STAGE_LEN == sizeof(str
                "user_patches.inc UP_OURS: stage_shared changed");
 _Static_assert(UP_OUR_ALLOC_LEN == sizeof(struct alloc_shared), "user_patches.inc UP_OURS: alloc_shared changed size");
 _Static_assert(sizeof(struct reg_shared) == UP_OUR_REG_LEN, "XML registration guard size");
+#if G6_EXTRAS
 _Static_assert(UP_OUR_PROBE == GPB_SLOT_PTR && GPB_SLOT_CNT + 8u <= UP_OUR_PROBE + 16u,
                "user_patches.inc UP_OURS: the settings probe's words moved");
+#endif
 
 /* The launch hook's second-allocator log (reghook.c hook2: every direct-memory request the game makes through that
  * import after its registration, its result and the largest free run left), printed as it grows - if the game dies
@@ -633,10 +655,12 @@ static void *sensors_loop(void *arg) {
         sleep_ms(1000);
         /* Live on-demand hook install for Trainer & Look ticks (zero eboot writes while OFF) */
         const int launcher = sensors_launcher_running();
+#if G6_EXTRAS
         if (!launcher) {
             trainer_try_live(g_sensors_pid, g_sensors_base);
             look_try_live(g_sensors_pid, g_sensors_base);
         }
+#endif
         /* F5f: the custom fan - held by this payload only while no auto-launcher runs (that one holds it then) */
         char fmsg[192];
         if (launcher)
@@ -797,7 +821,7 @@ static void sb_cleanup_on_exit(pid_t pid, int module_running) {
     unsigned sb_ticks = 0;
     while (proc_stopped(pid) >= 0 && find_game() == pid) {
         sleep_ms(250);
-#if !ONE_60 && !ONE_CONTROL
+#if G6_EXTRAS && !ONE_60 && !ONE_CONTROL
         if ((++sb_ticks % 4u) == 0 && !sensors_launcher_running()) {
             trainer_try_live(pid, 0x400000u);
             look_try_live(pid, 0x400000u);
@@ -817,6 +841,9 @@ int main(void) {
     out("ps5-fg: one payload (" ONE_NAME ") - catch the launch, wait for the game world, load frame generation\n");
     raise_rights();
     sb_cleanup_orphan(find_game());
+#if !G6_EXTRAS
+    fg_migrated = fg_migrate_extras(FG_CLEANUP_ROOT); /* profiles.inc: a migrated console is not a clean one */
+#endif
 #if ONE_TESTER
     fg_cleanup(); /* first: a debug switch left by an earlier test is neither a setting nor worth reporting */
 #endif
@@ -997,8 +1024,10 @@ int main(void) {
     }
 #endif
 #if !ONE_60
+#if G6_EXTRAS
     (void)unlink(TR_THUNK_FILE); /* the Trainer: the module writes its tick's addresses anew (trainer.inc) */
     (void)unlink(LK_THUNK_FILE); /* the look tick: the same (lookhook.inc) */
+#endif
 #endif
     const int r = m3b3c_main();
     watch_registrations(pid, base, "during the module load");
@@ -1021,11 +1050,13 @@ int main(void) {
         out("The module was not started (see the module: lines above): frame generation is not running.\n");
     if (r != 0 && r != 5)
         step("Frame generation did not start.\nClose the game and try again; the log in /data/ps5-framegen-logs says why.");
+#if G6_EXTRAS
 #if !ONE_60 /* the Trainer (test): its script tick, only with /data/ps5-fg-trainer */
     if (r == 0 || r == 5)
         trainer_install(pid, base);
     if (r == 0 || r == 5)
         look_install(pid, base); /* the look tick (ViceTuner port V3): only with /data/ps5-fg-look */
+#endif
 #endif
 #if !ONE_60 /* the 30->60 module has no overlay */
     if (r == 0 || r == 5)

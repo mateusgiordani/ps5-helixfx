@@ -7,5 +7,5 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CC=${CC:-cc}
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
-"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o "$B/vp_room_test" "$HERE/vp_room_test.c"
+"$CC" -DG6_EXTRAS=${G6_EXTRAS:-1} -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o "$B/vp_room_test" "$HERE/vp_room_test.c"
 "$B/vp_room_test"

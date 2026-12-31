@@ -1,6 +1,6 @@
 # HelixSR Models E and K on PS5 via ViceFX — port documentation
 
-**HelixFX v1.4.8 is the final full release with Trainer, World and Extras.** Keep this version if you use those features. The plan for v1.4.9 Slim and v1.5 focuses on upscaling and frame generation.
+**HelixFX v1.4.9 is the final full release with Trainer, World and Extras** (backporting all v1.5 upscaling, frame-generation, CR-SHARP, F4W Guard, and Prism5 FSR 3.1.6 improvements). **HelixFX v1.5.0** is the new Slim default release focused on upscaling and frame generation.
 
 On Base PS5 (CFI-1014A, 12,438 MiB, FW 11.40), three GTA VI RC1 sessions with stock game graphics recorded zero crashes and zero block build failures. At 1080p to 4K with frame generation off and the dark-spot fix on MED, **HELIXSR E FAST** with Catmull-Rom averaged **3.14 ms** and **40.62 real FPS**. Unchanged direct HELIXSR E averaged **4.53 ms** and **38.32 real FPS**. These are sampled upscaler times and real frame rates in the tested scene.
 

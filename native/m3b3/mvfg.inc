@@ -203,6 +203,10 @@ static volatile bool g_fg_on = false;
  * g_fg_store_ready: then the diet store's own path is up and checked - the tags, the sampler, the game's raw view, P and
  * the copy into P (fg_copy.comp). g_fg_store_missing: the first part the self check found missing */
 static bool g_fg_nomotion = false;
+#include "f4w_guard.h"
+static bool g_f4wg_ready = false;
+static VmaPool g_f4wg_pool = VK_NULL_HANDLE;
+static bool f4wg_ready() { return __atomic_load_n(&g_f4wg_ready, __ATOMIC_ACQUIRE); }
 static bool g_fg_store_ready = false;
 static const char *g_fg_store_missing = nullptr;
 static volatile bool g_fg_test_noresolve = false;
@@ -277,6 +281,11 @@ static volatile bool g_fg_xrules = false;
 /* v1.3.3: PASS 6 Vulkan specialization (SDR/HDR + K_EXACT + K_MEASURE=false; live kill-switch /data/ps5-fg-pass6-nospec)
  * and PASS 12 UIMO_FAST static-tile shortcut (live kill-switch /data/ps5-fg-nouimofast). */
 static bool g_fg_pass6_nospec = false;
+/* /data/ps5-fg-mvfg-nospec: no default resolve (g_fg_default6), the pipelines above as before. Live, but with this flag
+ * or pass6-nospec there when MOTION is built its two pipelines are not compiled at all: taking the flag away then does
+ * nothing until MOTION is built again (Frame gen OFF and ON, or the next launch). */
+static bool g_fg_mvfg_nospec = false;
+static bool g_fg_mixed_wave = false; // passes 4 and 12, F4i's ring only; sampled once at pipeline creation
 static bool g_fg_nouimofast = false;
 static uint32_t g_fg_pass6_spec_logged = 0;
 /* /data/ps5-fg-nostillmean: no still-pixel mean and no r5 unwarped blend where the UI is known (bumper-holes r4:
@@ -320,6 +329,9 @@ static uint32_t g_fg_bad_seen[2] = {}, g_fg_long_seen = 0, g_fg_bad_frames[2] = 
 static bool g_fg_bad_said[2] = {};
 static uint64_t g_fg_blocks = 0, g_fg_gen_blocks = 0, g_fg_switches = 0;
 static VkPipeline g_fg_pipe[FG_PASSES] = {};
+static VkPipeline g_fg_default6[4] = {}; // [HDR * 2 + X], separate Wave64 module: one format's pair is built
+static uint32_t g_fg_default6_n = 0;      // how many of the pair compiled
+static const char *g_fg_default6_what = "not built"; // the pair's format, or why there is none (the log)
 static VkPipeline g_fg_pipe6_spec[2] = {}; /* v1.3.3: [0] SDR+exact, [1] HDR+exact specialized PASS 6 */
 static VkPipelineLayout g_fg_playout[FG_PASSES] = {};
 static VkDescriptorSetLayout g_fg_dsl[FG_PASSES] = {};
@@ -600,8 +612,97 @@ static VkBuffer fg_buffer(VmaAllocator allocator, VkDeviceSize bytes, bool mappe
     return buffer;
 }
 
+// Only F4i slots 4 and 12 carry the Wave32 generator tag. On PS5 it also lets the compiler fuse multiply-add, so passes 2
+// and 3, which must round one splat position alike, both stay untagged. Two passes depend on the order their invocations
+// run in, in either wave size: pass 3 (equal-depth writers) and pass 12 (the tile lists' slots, and neighbours promoted in
+// place). Two runs on the same input can differ there.
+static bool fg_module(VkDevice device, int slot, VkShaderModule *out)
+{
+#ifdef MVFG_SPV_PACKED
+    return spv_create_module(device, g_mvfg_spv_packed[slot], g_mvfg_spv_words[slot], out, g_fg_mixed_wave ? spv_wave_policy::SPV_WAVE_PRESERVE : spv_wave_policy::SPV_WAVE_FORCE64);
+#else
+    VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    smi.codeSize = g_mvfg_spv_words[slot] * 4;
+    smi.pCode = g_mvfg_spv[slot];
+    uint32_t *copy = nullptr;
+    if (!g_fg_mixed_wave && smi.pCode[2] == 0x4832u)
+    {
+        copy = (uint32_t *)malloc(smi.codeSize);
+        if (!copy) return false;
+        memcpy(copy, smi.pCode, smi.codeSize);
+        copy[2] = 0;
+        smi.pCode = copy;
+    }
+    const bool ok = vkCreateShaderModule(device, &smi, nullptr, out) == VK_SUCCESS;
+    free(copy);
+    return ok;
+#endif
+}
+
+static void fg_default6_free(VkDevice device)
+{
+    for (auto &pipe : g_fg_default6)
+    {
+        if (pipe) vkDestroyPipeline(device, pipe, nullptr);
+        pipe = VK_NULL_HANDLE;
+    }
+    g_fg_default6_n = 0;
+}
+
+/* the output format to build for. Once the poll's detector has settled, its answer; before that the forced switch or the
+ * registration alone (the buffer may still be empty: it says nothing yet). A wrong guess, or a change later, costs only
+ * the gain: fg_dispatch falls back to the other pipelines. */
+static bool fg_default6_hdr(void)
+{
+    if (sw_on("/data/ps5-fg-hdr")) return true;
+    if (sw_on("/data/ps5-fg-sdr")) return false;
+    uint64_t fmt = 0;
+    const int reg = mvfg_registered_fmt(&fmt);
+    if (reg == 0) return false; // 8 bits: never unpacked
+    if (g_fg_hdr_voted && g_fg_hdr_votes == 0) return g_fg_hdr;
+    return reg == 1 || g_fg_hdr;
+}
+
+static constexpr uint32_t FG_DEFAULT_HUD[2] = {0xc0011201u, 0xc0011207u};
+
+static int fg_default6_index(uint32_t hud, uint32_t stale, uint32_t half, bool disabled)
+{
+    const unsigned hdr = (hud >> 1) & 1u;
+    if (disabled || half || !(stale & 2048u) || hud != FG_DEFAULT_HUD[hdr]) return -1;
+    return int(2u * hdr + ((stale >> 12) & 1u));
+}
+
+/* the default resolve's two pipelines, MOTION-X off and on, for that format. ci: pass 6's. Every failure is optional.
+ * Not in the shader disk cache (fsr4/shader_cache.h): MOTION is built before its directory and crash marker are set up. */
+static void fg_default6_build(VkDevice device, VkComputePipelineCreateInfo ci)
+{
+    fg_default6_free(device);
+    if (__atomic_load_n(&g_fg_mvfg_nospec, __ATOMIC_ACQUIRE) || __atomic_load_n(&g_fg_pass6_nospec, __ATOMIC_ACQUIRE))
+    {
+        g_fg_default6_what = "not compiled: nospec";
+        return;
+    }
+    const uint32_t hdr = fg_default6_hdr() ? 1u : 0u;
+    g_fg_default6_what = hdr ? "hdr" : "sdr";
+    VkShaderModule fast = VK_NULL_HANDLE;
+    if (!fg_module(device, MVFG_SPV_RW == 1920 ? 15 : 14, &fast)) return;
+    ci.stage.module = fast;
+    const VkSpecializationMapEntry entries[] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}, {4, 16, 4}};
+    for (uint32_t x = 0; x < 2; ++x)
+    {
+        const uint32_t data[] = {1u + hdr, VK_TRUE, VK_FALSE, FG_DEFAULT_HUD[hdr], x};
+        const VkSpecializationInfo info = {5, entries, sizeof(data), data};
+        ci.stage.pSpecializationInfo = &info;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe) != VK_SUCCESS) continue;
+        g_fg_default6[2u * hdr + x] = pipe;
+        ++g_fg_default6_n;
+    }
+    vkDestroyShaderModule(device, fast, nullptr);
+}
+
 /* a pass: its set layout (the given descriptor types at bindings 0..n-1), the shared push-constant range, the pipeline */
-static bool fg_pass(VkDevice device, int pass, const VkDescriptorType *types, uint32_t n)
+static bool fg_pass(VkDevice device, int pass, const VkDescriptorType *types, uint32_t n, int shader = -1)
 {
     VkDescriptorSetLayoutBinding b[8] = {};
     for (uint32_t i = 0; i < n; i++)
@@ -625,16 +726,7 @@ static bool fg_pass(VkDevice device, int pass, const VkDescriptorType *types, ui
     if (vkCreatePipelineLayout(device, &pci, nullptr, &g_fg_playout[pass]) != VK_SUCCESS)
         return false;
     VkShaderModule module = VK_NULL_HANDLE;
-#ifdef MVFG_SPV_PACKED
-    if (!spv_create_module(device, g_mvfg_spv_packed[pass], g_mvfg_spv_words[pass], &module))
-        return false;
-#else
-    VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smi.codeSize = g_mvfg_spv_words[pass] * 4;
-    smi.pCode = g_mvfg_spv[pass];
-    if (vkCreateShaderModule(device, &smi, nullptr, &module) != VK_SUCCESS)
-        return false;
-#endif
+    if (!fg_module(device, shader < 0 ? pass : shader, &module)) return false;
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -663,6 +755,8 @@ static bool fg_pass(VkDevice device, int pass, const VkDescriptorType *types, ui
             if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &sp) == VK_SUCCESS)
                 g_fg_pipe6_spec[h] = sp;
         }
+        // Keep the stock exact-mask pipelines for every mismatch or failed optional compile.
+        fg_default6_build(device, ci);
         ci.stage.pSpecializationInfo = nullptr;
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvfg: pass 6 spec pipelines: SDR=%s HDR=%s\n",
              g_fg_pipe6_spec[0] ? "ok" : "fallback", g_fg_pipe6_spec[1] ? "ok" : "fallback");
@@ -823,6 +917,8 @@ static void mvfg_init(VkDevice device, VmaAllocator allocator)
     }
     if (g_fg_nomotion)
     {
+        flog(L, "Guard: requested %s, %s\n", sw_on("/data/ps5-fg-noguard") ? "OFF" : "ON",
+             f4wg_status(sw_on(F4WG_SWITCH), false));
         mvfg_init_store(device, allocator); /* F4W S3: an LSFG session - no MOTION */
         return;
     }
@@ -859,6 +955,8 @@ static void mvfg_init(VkDevice device, VmaAllocator allocator)
              g_fg_uim_known[0] ? "yes - masks on at start" : "no", g_fg_uim_known[1] ? "yes - masks on at start" : "no",
              f ? FG_UIMASK_OK_FILE : "no " FG_UIMASK_OK_FILE " yet");
     }
+    g_fg_mixed_wave = MVFG_SPV_RW == 1920u && MVFG_SPV_RH == 1080u && sw_on("/data/ps5-fg-mvfg-wave32");
+    __atomic_store_n(&g_fg_mvfg_nospec, sw_on("/data/ps5-fg-mvfg-nospec"), __ATOMIC_RELEASE);
     __atomic_store_n(&g_fg_pass6_nospec, sw_on("/data/ps5-fg-pass6-nospec"), __ATOMIC_RELEASE);
     __atomic_store_n(&g_fg_nouimofast, sw_on("/data/ps5-fg-nouimofast"), __ATOMIC_RELEASE);
     const VkDescriptorType SI = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, SB = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -886,7 +984,16 @@ static void mvfg_init(VkDevice device, VmaAllocator allocator)
                     fg_pass(device, 9, t6, 8) && fg_pass(device, 10, t8, 4) && fg_pass(device, 11, t11, 3) &&
                     fg_pass(device, 12, t12, 3) && fg_pass(device, 13, t13, 3);
 #endif
-    flog(L, "mvfg: 13 pipelines -> %s (%llu ms)\n", ok ? "ok" : "FAILED", (unsigned long long)(TSC_NS(c0, tsc()) / 1000000ull));
+    {
+        uint32_t base = 0;
+        for (const VkPipeline p : g_fg_pipe)
+            base += p != VK_NULL_HANDLE;
+        const uint32_t spec = (g_fg_pipe6_spec[0] ? 1u : 0u) + (g_fg_pipe6_spec[1] ? 1u : 0u);
+        flog(L, "mvfg: %u pipelines (%u passes, pass 6 again: %u specialized, %u default) -> %s (%llu ms)\n",
+             base + spec + g_fg_default6_n, base, spec, g_fg_default6_n, ok ? "ok" : "FAILED",
+             (unsigned long long)(TSC_NS(c0, tsc()) / 1000000ull));
+        flog(L, "mvfg: default6=%u/2 (%s) wave32(4,12)=%d\n", g_fg_default6_n, g_fg_default6_what, g_fg_mixed_wave ? 1 : 0);
+    }
     if (!ok)
         return;
 
@@ -1232,6 +1339,7 @@ static void mvfg_init_store(VkDevice device, VmaAllocator allocator)
  * g_f4q_gview is intentionally kept (4 KiB dummy outside g_f4fg_pool) to preserve its driver raw-view slot. */
 static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
 {
+    __atomic_store_n(&g_f4wg_ready, false, __ATOMIC_RELEASE);
     g_fg_ready = false;
     g_fg_store_ready = false;
     g_fg_x4_pyr = false;
@@ -1255,6 +1363,7 @@ static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
         if (g_fg_pool)
             vkDestroyDescriptorPool(device, g_fg_pool, nullptr);
         g_fg_pool = VK_NULL_HANDLE;
+        fg_default6_free(device);
         for (int h = 0; h < 2; h++)
         {
             if (g_fg_pipe6_spec[h])
@@ -1306,6 +1415,8 @@ static void mvfg_destroy(VkDevice device, VmaAllocator allocator)
             vmaDestroyBuffer(allocator, g_fg_owned_bufs[i].buf, g_fg_owned_bufs[i].alloc);
     }
     g_fg_owned_buf_n = 0;
+    if (allocator && g_f4wg_pool) vmaDestroyPool(allocator, g_f4wg_pool);
+    g_f4wg_pool = VK_NULL_HANDLE;
     g_fg_snap = VK_NULL_HANDLE;
     g_fg_keys = VK_NULL_HANDLE;
     g_fg_tags = VK_NULL_HANDLE;
@@ -1459,8 +1570,8 @@ static bool mvfg_uimask_can(void)
  * 3 that do not. */
 static void mvfg_after_chain(uint64_t seq, bool ran)
 {
-    if (g_fg_nomotion)
-        return; /* F4W S3: MOTION's UI-mask self-check - no MOTION this session */
+    if (g_fg_nomotion && !f4wg_ready())
+        return;
     if (g_fg_uimask_reset)
     {
         g_fg_uimask_reset = false;
@@ -1571,7 +1682,7 @@ static void mvfg_after_chain(uint64_t seq, bool ran)
         return;
     }
     /* confirmed in an earlier session (this console, these words, this mode): on now, the checks below go on */
-    if (!g_fg_uimask_on && !g_fg_uim_distrust && g_fg_uim_known[g_fg_hdr ? 1 : 0])
+    if (!f4wg_ready() && !g_fg_uimask_on && !g_fg_uim_distrust && g_fg_uim_known[g_fg_hdr ? 1 : 0])
     {
         g_fg_uimask_on = true;
         g_fg_uim_ons++;
@@ -1756,7 +1867,7 @@ static void mvfg_poll(void)
     {
         g_fg_uim_search_want = false;
         /* F4b: the UI masks only serve generated frames - no capture of a game frame for them in an F4 build */
-        if ((!G6_FSR4_F4 || g_f4fg_on) && !g_fg_nomotion && g_fg_uimask_want && g_fg_uim_searches < UIM_SEARCHES &&
+        if ((!G6_FSR4_F4 || g_f4fg_on) && (!g_fg_nomotion || f4wg_ready()) && g_fg_uimask_want && g_fg_uim_searches < UIM_SEARCHES &&
             dcbp_arm(true))
             flog("/data/ps5-framegen-logs/ps5-worker.txt", "uimask: no check agreed in %u - looking for the game's UI layer in one frame's "
                  "draws (search %d of %d)\n", UIM_SEARCH_AFTER, ++g_fg_uim_searches, UIM_SEARCHES);
@@ -1841,7 +1952,7 @@ static void mvfg_poll(void)
             const uint64_t now = tsc();
             if (g_fg_uim_scan_tsc == 0)
                 g_fg_uim_scan_tsc = now;
-            if (!g_uiauto_manual && g_fg_uimask_want && (!G6_FSR4_F4 || g_f4fg_on) && !g_fg_nomotion &&
+            if (!g_uiauto_manual && g_fg_uimask_want && (!G6_FSR4_F4 || g_f4fg_on) && (!g_fg_nomotion || f4wg_ready()) &&
                 now - g_fg_uim_scan_tsc >= UIM_RESCAN_S * g_tsc_hz && (st == 2 || (st == 0 && g_uiauto_tries >= 120u)) &&
                 !sw_on("/data/ps5-fg-uimask-norescan") && !f4y_capture_busy() &&
                 __atomic_exchange_n(&g_uiauto_lock, 1, __ATOMIC_ACQUIRE) == 0)
@@ -1976,7 +2087,12 @@ static void mvfg_poll(void)
         {
             g_fg_guard_on = guard;
             logged = true;
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: Guard %s\n",
+            if (g_fg_nomotion || !g_fg_ready)
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: Guard: requested %s, %s\n",
+                     guard ? "ON" : "OFF", g_fg_nomotion ?
+                     f4wg_status(sw_on(F4WG_SWITCH), f4wg_ready() && guard) : "pending pipelines");
+            else
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: Guard %s\n",
                  guard ? "on (LSFG and MOTION: the player from the real frame inside her outline)" : "off (/data/ps5-fg-noguard)");
         }
         const bool headfix = !sw_on("/data/ps5-fg-noheadfix");
@@ -1985,7 +2101,12 @@ static void mvfg_poll(void)
         {
             g_fg_headfix_on = headfix;
             hf_logged = true;
-            flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: Guard head fix %s\n",
+            if (g_fg_nomotion || !g_fg_ready)
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: Guard head fix: requested %s, %s\n",
+                     headfix ? "ON" : "OFF", g_fg_nomotion ?
+                     f4wg_status(sw_on(F4WG_SWITCH), f4wg_ready() && guard && headfix) : "pending pipelines");
+            else
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: Guard head fix %s\n",
                  headfix ? "on (LSFG: invented pixels on her outline and around her from the real frame)"
                          : "off (/data/ps5-fg-noheadfix)");
         }
@@ -2208,6 +2329,16 @@ static void mvfg_poll(void)
                 g_fg_xrules = xr;
             }
             {
+                const bool nd = sw_on("/data/ps5-fg-mvfg-nospec");
+                if (nd != __atomic_load_n(&g_fg_mvfg_nospec, __ATOMIC_ACQUIRE))
+                {
+                    /* fg_dispatch names the pipeline again at its first use after the change */
+                    __atomic_store_n(&g_fg_pass6_spec_logged, 0u, __ATOMIC_RELEASE);
+                    flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: PASS 6 default resolve %s, default6=%u/2 (%s)%s\n",
+                         nd ? "OFF (/data/ps5-fg-mvfg-nospec)" : "ON", g_fg_default6_n, g_fg_default6_what,
+                         !nd && !g_fg_default6_n ? ": from the next MOTION build (Frame gen OFF and ON)" : "");
+                }
+                __atomic_store_n(&g_fg_mvfg_nospec, nd, __ATOMIC_RELEASE);
                 const bool ns = sw_on("/data/ps5-fg-pass6-nospec");
                 if (ns != __atomic_load_n(&g_fg_pass6_nospec, __ATOMIC_ACQUIRE))
                     flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: PASS 6 specialization %s\n",
@@ -2254,7 +2385,17 @@ static void fg_dispatch(VkCommandBuffer cmd, int pass, VkDescriptorSet set, cons
         (pc.hud_mask & (8u | 128u | 256u | 1024u | 4194304u)) == 0u)
     {
         const uint32_t hi = (pc.hud_mask >> 1) & 1u;
-        if (g_fg_pipe6_spec[hi] != VK_NULL_HANDLE)
+        const int index = fg_default6_index(pc.hud_mask, pc.stale, pc.half_,
+                                            __atomic_load_n(&g_fg_mvfg_nospec, __ATOMIC_ACQUIRE));
+        if (index >= 0 && g_fg_default6[index])
+        {
+            pipe = g_fg_default6[index];
+            const uint32_t bit = 4u << index;
+            if ((__atomic_fetch_or(&g_fg_pass6_spec_logged, bit, __ATOMIC_ACQ_REL) & bit) == 0u)
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "mvfg: default resolve %s X=%d\n",
+                     hi ? "HDR" : "SDR", index & 1);
+        }
+        else if (g_fg_pipe6_spec[hi] != VK_NULL_HANDLE)
         {
             pipe = g_fg_pipe6_spec[hi];
             const uint32_t bit = 1u << hi;
@@ -2282,7 +2423,7 @@ static void es_select_mode(void)
  * reads MOTION's early snapshot there, never the live views, and at most MOTION's ring */
 static inline int fg_snap_only(void)
 {
-    return g_mv_pssr ? 1 : g_es_taa_required ? 2 : 0;
+    return g_mv_pssr ? 1 : (g_es_taa_required || f4wg_ready()) ? 2 : 0;
 }
 
 /* v1.4.6 S2: PSSR / TAA mode with no early snapshot for this frame - real frames. FG_SNAP_MISS_RUN blocks in a row
@@ -2794,7 +2935,7 @@ static void es_fallback_insert(void)
         return;
     }
 #endif
-    if (guard.blocked() || !g_es_fb || !g_es_on)
+    if (guard.blocked() || !g_es_fb || !g_es_on || (!g_es_taa_required && !f4wg_ready()))
         return;
     const uint64_t fr = g_es_next_frame;
     es_slot &s = g_es_slots[fr % ES_RING];
@@ -2866,13 +3007,13 @@ static void es_install(void)
         const bool es_taa = sw_on("/data/ps5-fg-earlysnap-taa");
         /* Keep Base/F4 fallback early-snapshot opt-in (earlysnap-taa / TAA preset) until full epoch CB validation;
          * PASS 0 MVC_TAG corruption detection handles late post-TAA overwrites safely by default. */
-        if (fb && !sw_on("/data/ps5-fg-earlysnap-late") && g_es_taa_required)
+        if (fb && !sw_on("/data/ps5-fg-earlysnap-late") && (g_es_taa_required || (g_fg_nomotion && sw_on(F4WG_SWITCH))))
         {
             g_es_fb = true;
             g_es_hooked = true;
             flog(L, "early snapshot: with the game's own upscaler (%s): the block goes into the render "
                     "thread's command buffer after the upscaler's apply\n",
-                 es_taa ? "/data/ps5-fg-earlysnap-taa" : "TAA mode");
+                 es_taa ? "/data/ps5-fg-earlysnap-taa" : g_es_taa_required ? "TAA mode" : "F4W Guard");
             return;
         }
     }
@@ -2919,10 +3060,10 @@ static bool es_record(VkCommandBuffer cmd, uint64_t frame)
 {
     uint32_t words[3][8];
     uint64_t in[22];
-    if (!g_fg_ready || !mv_snapshot(words, in))
+    if ((!g_fg_ready && !f4wg_ready()) || !mv_snapshot(words, in))
         return false;
     uint32_t w, h;
-    if (!fg_snap_only() || !fg_render_size(words, &w, &h))
+    if (!fg_snap_only() || !fg_render_size(words, &w, &h, f4wg_ready()))
         return false;
     ps5vk_ps5_set_raw_view(g_mv_views[0], words[0]);
     ps5vk_ps5_set_raw_view(g_mv_views[1], words[1]);

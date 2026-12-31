@@ -67,6 +67,8 @@ stage "$HERE/.." "$T/src"
 python3 - "$HERE/../../menu.inc" "$T/menu_part.inc" <<'PY'
 import re, sys
 s = open(sys.argv[1], encoding='utf-8').read().replace('\r\n', '\n')
+from pathlib import Path
+s += Path(sys.argv[1]).with_name("menu_preset.h").read_text(encoding="utf8")
 def cut(a, b, end=True):
     i = s.index(a)
     j = s.index(b, i)
@@ -82,6 +84,10 @@ out += cut('    g_ival[IT_HXE_FINISH] =', ';\n') + cut('    g_ival[IT_HXK_FINISH
 out += 'static void write_switches()\n{\n' + cut('        flag_set("upscaler-taa", MENU_UPS_LIVE', '\n')
 out += cut('        flag_set("upscaler-helixsr-k-hybrid"', '#if G6_HX_STABILITY', False).replace('#endif\n', '').replace('#if G6_HX_FAST\n', '')
 out += cut('    flag_set("hxk-finish-easu"', '#endif', False) + cut('    flag_set("hx-fast-finish-lanczos"', '#endif', False) + '}\n'
+out += cut('#define MP_NKEYS ', '\n') + cut('#define MP_AUTO_VAL ', '\n') + cut('#define MP_DIR ', '\n')
+out += cut('struct mp_preset\n{', '\n};\n') + cut('static void mp_set_name(', '\n    return set > 0;\n}\n')
+out += 'static void save_preset(mp_preset &p) {\n    int o = 0;\n'
+out += cut('    for (int k = 0; k < MP_NKEYS && o < (int)sizeof(text); k++)', '\n    }\n') + '}\n'
 open(sys.argv[2], 'w', newline='\n').write(out)
 PY
 $CXX $FLAGS -mavx2 -DHX_FAST_MENU -DG6_FSR4_F4=1 -DG6_HELIXSR_BYOF=1 -DG6_HELIXSR_K_BYOF=1 -DG6_HX_DF=1 -I"$T" \

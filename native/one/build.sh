@@ -95,6 +95,7 @@ else
 fi
 # SF_POOL_BYTES: the flip hook's device-memory pool (default 1.25 GiB); 0 = none, the driver maps its own memory
 # (a base PS5 needs 0: it has no room for the pool next to the game - docs/base-ps5-11.40)
+DEFS="$DEFS -DG6_NATIVE_TAB=${G6_NATIVE_TAB:-0}"
 if [ -n "${SF_POOL_BYTES:-}" ]; then DEFS="$DEFS -DM3B3C_SF_POOL_BYTES=${SF_POOL_BYTES}ULL"; fi
 # the launch hook blob must be built from the current reghook.c + reg_shared.h (run native/m2r/build.sh after editing)
 want=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(b"".join(open(p,"rb").read().replace(b"\r",b"") for p in sys.argv[1:])).hexdigest()[:16])' \
@@ -128,6 +129,9 @@ fi
 # CONTROL=1: a diagnostic - the launch hook and the world wait only: no display buffers of ours (NBUF=0), no late
 # allocation, no module. Tells whether the game survives the hook itself and what it allocates.
 if [ "${CONTROL:-0}" = 1 ]; then OUT="${OUT%.elf}-control.elf"; DEFS="$DEFS -DONE_CONTROL=1 -DNBUF=0 -DNO_LATE_ALLOC=1"; fi
+G6_EXTRAS=${G6_EXTRAS:-1}
+case "$G6_EXTRAS" in 0|1) ;; *) echo "G6_EXTRAS must be 0 or 1" >&2; exit 2 ;; esac
+DEFS="$DEFS -DG6_EXTRAS=$G6_EXTRAS"
 rm -f "$HERE/$OUT"
 "$SDK/bin/prospero-clang" -Wall -Wextra -Werror -O2 $DEFS -I"$M2R" -I"$M3" -I"$M2" -o "$HERE/$OUT" \
   "$HERE/ps5fg.c" "$HERE/part_m2inj.c" "$HERE/part_m3b3c.c" "$VKO" ${DLLO[@]+"${DLLO[@]}"} \

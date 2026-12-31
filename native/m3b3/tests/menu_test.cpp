@@ -25,6 +25,7 @@
  *     120 / 80 / 32, PROVEN all), the Code room help in TRIAL.
  *   bash native/m3b3/tests/run_menu_test.sh */
 #include <stdio.h>
+#include <set>
 #include <string>
 #include <stdlib.h>
 
@@ -34,6 +35,7 @@
 static int g_fail = 0;
 static long g_checks = 0;
 /* F4z3: the own choices and the piece's bits are 128 (ss_bits) */
+#if G6_EXTRAS
 static ss_bits B1(int bit)
 {
     ss_bits b = {};
@@ -59,6 +61,7 @@ static ss_bits ALL128(void)
     b.w[0] = b.w[1] = ~0ull;
     return b;
 }
+#endif
 #define CHECK(c, ...)                                                                                                  \
     do                                                                                                                 \
     {                                                                                                                  \
@@ -79,6 +82,7 @@ static const float HELP_W = (float)(MD_W - 2 * MD_L); /* 848 */
 static float g_help_max = 0.f;
 static char g_help_max_s[248] = "";
 
+#if G6_EXTRAS
 static int bit_of(const char *name)
 {
     for (int i = 0; i < SS3_NROWS; i++)
@@ -121,6 +125,7 @@ static int val_of(int bit)
     return i >= 0 ? g_md_gg_val[p][i] : -9;
 }
 /* the help's second line (or "" with one line) */
+#endif
 static const char *line2(const char *h)
 {
     const char *nl = h ? strchr(h, '\n') : nullptr;
@@ -166,6 +171,7 @@ static void build_main(void)
     s.preset_names[1] = "CUSTOM";
     md_build_pages(s);
 }
+#if G6_EXTRAS
 /* a base PS5 with Game graphics on, the piece in and passed, the game's values as base_val, now = game, every row of
  * this launch's table a note (no preset, no own choices at this launch) */
 static uint32_t base_val(const ss_row *r)
@@ -766,7 +772,67 @@ static void test_full(void)
 }
 
 /* md_render of every page, every row selected */
+#endif
+/* page 3's rows as menu.inc builds them (cut out by the runner): every icon draws, i.e. is in the icon face and has a
+ * width. A text read in the wrong encoding fails here */
+#include "mx_rows.inc"
+static void test_xml_icons(void)
+{
+    for (int e = 0; e < 64; e++)
+        snprintf(g_mx[e].label, sizeof(g_mx[e].label), "Entry %d", e), g_mx[e].usable = e & 1,
+            strcpy(g_mx[e].help[0], "One.\nTwo."), strcpy(g_mx[e].help[1], "One.\nTwo.");
+    float least = 1e9f;
+    int rows = 0;
+    for (int found = 0; found < 2; found++)
+        for (int n : {0, 1, MX_FIT, MX_FIT + 1, MX_MAX})
+        {
+            g_mx_off = 0;
+            g_vp.found = found != 0, g_mx_n = n;
+            mx_build_rows();
+            CHECK(g_md_xcount == 1 + (!n ? 1 : n <= MX_FIT ? n : MX_PER + 1), "%d entries: %d rows", n, g_md_xcount);
+            for (int i = 0; i < g_md_xcount; i++, rows++)
+            {
+                const md_item &it = g_md_xitems[i];
+                const char *ic = it.icon;
+                const float w = md_text_w(MF_ICON, it.icon, 0.f);
+                CHECK(w > 0.f && md_glyph(MF_ICON, md_utf8(ic)) && !*ic, "XML page row %d \"%s\": icon \"%s\", %.1f px", i, it.label, it.icon, w);
+                least = w < least ? w : least;
+                check_help(it.help, it.label);
+                (void)mx_row_val(i);
+            }
+        }
+    printf("XML page: %d rows, narrowest icon %.1f px\n", rows, least);
+    g_md_xcount = 0;
+}
+
+/* every page's subtitle, at md_render's place and spacing, ends left of the sun on its rows (x >= 747), in Slim too */
+static void test_subtitles(void)
+{
+    static const char *const subs[] = {
+#if G6_EXTRAS
+        "TRAINER", "LOOK & WORLD",
+#endif
+        "UPSCALING", "VI-PATCH", "XML PATCHES", "GAME PATCHES", "TUNING", MD_SUBTITLE, "PS5-MVFG  ·  " MD_VERSION};
+    float widest = 0.f;
+    const char *widest_s = "";
+    const auto one = [&](const char *s) {
+        const float end = MD_L + 2 + md_text_w(MF_SUB, s, 7.f);
+        CHECK(end < 747.f, "subtitle %s ends at x %.1f: on the sun", s, end);
+        if (end > widest)
+            widest = end, widest_s = s;
+    };
+    for (const char *s : subs)
+        one(s);
+#if G6_EXTRAS
+    for (int k = 0; k < MD_GG_NPAGES; k++)
+        one(MD_GG_TITLES[k]);
+#endif
+    printf("widest subtitle: ends at x %.1f of 747 (\"%s\")\n", widest, widest_s);
+    CHECK(!strcmp(MD_VERSION, G6_EXTRAS ? "V1.4.9" : "V1.4.9 SLIM"), "the header names the build: %s", MD_VERSION);
+}
+
 static uint16_t g_cv[(size_t)MD_W * MD_H * 4u];
+#if G6_EXTRAS
 static void test_render(void)
 {
     md_gg g = normal();
@@ -799,19 +865,10 @@ static bool same_texel(int xa, int ya, int xb, int yb)
 }
 static void test_vice(void)
 {
-    /* the texts, at their widest (md_render's geometry): the title left of the first star (x 520); every subtitle left
-     * of the sun on its rows (x >= 747); the chips, three-digit rates and HDR, left of the sun on theirs (x >= 720) */
+    /* the texts, at their widest (md_render's geometry): the title left of the first star (x 520); the chips,
+     * three-digit rates and HDR, left of the sun on their rows (x >= 720). The subtitles: test_subtitles */
     const float title = MD_L + md_text_w(MF_TITLE, "HELIXFX", 3.f);
     CHECK(title < 520.f, "the title ends at x %.1f, the first star is at x 520", title);
-    const char *subs[8 + MD_GG_NPAGES] = {"TRAINER", "LOOK & WORLD", "UPSCALING", "YOUR XML PATCHES", "GAME PATCHES",
-                                          "TUNING", "HELIXSR · FSR4 · FG  " MD_VERSION, ("PS5-MVFG  ·  " MD_VERSION)};
-    for (int k = 0; k < MD_GG_NPAGES; k++)
-        subs[8 + k] = MD_GG_TITLES[k];
-    for (const char *s : subs)
-    {
-        const float end = MD_L + 2 + md_text_w(MF_SUB, s, 7.f);
-        CHECK(end < 747.f, "subtitle %s ends at x %.1f: on the sun", s, end);
-    }
     const float chips = MD_L + 26 + md_text_w(MF_STAT, "888 REAL", 2.f) + 44.f + 26 + md_text_w(MF_STAT, "888 GEN", 2.f) +
                         56.f + md_text_w(MF_STAT, "HDR 10-BIT", 2.f);
     CHECK(chips < 720.f, "the widest chips end at x %.1f: on the sun", chips);
@@ -853,6 +910,7 @@ static void test_vice(void)
                 bx = x, by = y;
     CHECK(bad == 0, "%d texels under the horizon differ from x 300 on their row, the first (%d, %d)", bad, bx, by);
 }
+#endif
 #endif
 
 /* F5 (THIET-KE-F5-X3-FSR3.md S6): the Frame gen row's third value ON X3 and the Mode row's first slot - 40 LOCK 120HZ
@@ -1535,10 +1593,18 @@ static void vp_list(const char *extra = "", const char *taken = "-", bool file =
         return;
     }
     o += (size_t)snprintf(g_vp_text + o, sizeof(g_vp_text) - o,
-                          "#file\tps5-fg-patches/VI-Patch.xml\t33\t33\n%s#taken\t%s\n", g_vp_head, taken);
+                          "#file\tps5-fg-patches/VI-Patch.xml\t33\t%d\n%s#taken\t%s\n", VP_NROWS, g_vp_head, taken);
     for (int i = 0; i < 33; i++)
     {
-        const vp_fix &f = VP_V195[i];
+        vp_fix f = VP_V195[i];
+#if !G6_EXTRAS
+        if (!vp_row_by_slot(f.slot)) {
+            f.slot = "-";
+            f.flags = "-";
+            f.state = "off";
+        } else if (!strcmp(f.flags, "U,S"))
+            f.flags = "U";
+#endif
         o += (size_t)snprintf(g_vp_text + o, sizeof(g_vp_text) - o, "%s\t%s\t%08x\t%s\t%s\t%s%s%s\n", f.slot, f.state,
                               0x5a000000u + (unsigned)i, f.flags, f.cave, f.name, f.detail[0] ? "\t" : "", f.detail);
     }
@@ -1691,6 +1757,28 @@ static const char *vp_val(const char *l)
     return r >= 0 ? g_md_xitems[r].vals[g_md_vprow[r].val] : "";
 }
 
+/* v1.4.9 slim (G6_EXTRAS=0): the six mirrors of compiled-out patches (No Vignette, No Dark Edges, No depth of field,
+ * No lens flare, Weather fix, Weather fix Classic) are not built in - plain entries under New in this file */
+#if G6_EXTRAS
+#define VP_BUILTIN_PRO "Built in (11)"
+#define VP_BUILTIN_BASE "Built in (9)"
+#define VP_NEW_BASE 0
+#define VP_HUB_ROWS 8
+#else
+#define VP_BUILTIN_PRO "Built in (5)"
+#define VP_BUILTIN_BASE "Built in (3)"
+#define VP_NEW_BASE 6
+#define VP_HUB_ROWS 9
+#endif
+/* the hub's New in this file row with n entries of a test's own beside the slim ones */
+static const char *vp_new_label(int n)
+{
+    static char l[2][32];
+    static int k = 0;
+    k ^= 1;
+    snprintf(l[k], sizeof(l[k]), "New in this file (%d)", n + VP_NEW_BASE);
+    return l[k];
+}
 static void test_vp_hub(void)
 {
     CHECK(MD_VP == 18 && MD_VPG == 19 && MD_PAGES == 20, "the VI-Patch pages 18 / 19 of 20");
@@ -1712,10 +1800,16 @@ static void test_vp_hub(void)
     /* v1.9.5 on a Pro, untested HIDE: the four groups, Built in (11), Untested entries, Code room, the credit */
     vp_load(2, false);
     CHECK(g_tvp.found && g_tvp.n == 33 && g_tvp.pieces_ok, "the list: %d entries, room %d", g_tvp.n, g_tvp.pieces_ok);
-    static const char *const HUB[8] = {"Camera & controls", "Characters",       "Gore",      "Picture",
-                                       "Built in (11)",     "Untested entries", "Code room", "VI-Patch by ZiZc3"};
-    CHECK(g_md_xcount == 8, "hub: %d rows", g_md_xcount);
-    for (int i = 0; i < 8 && i < g_md_xcount; i++)
+#if G6_EXTRAS
+    static const char *const HUB[VP_HUB_ROWS] = {"Camera & controls", "Characters",       "Gore",      "Picture",
+                                                 "Built in (11)",     "Untested entries", "Code room", "VI-Patch by ZiZc3"};
+#else
+    static const char *const HUB[VP_HUB_ROWS] = {"Camera & controls", "Characters",  "Gore",
+                                                 "Picture",           "Built in (5)", "New in this file (6)",
+                                                 "Untested entries",  "Code room",    "VI-Patch by ZiZc3"};
+#endif
+    CHECK(g_md_xcount == VP_HUB_ROWS, "hub: %d rows", g_md_xcount);
+    for (int i = 0; i < VP_HUB_ROWS && i < g_md_xcount; i++)
         CHECK(strcmp(g_md_xitems[i].label, HUB[i]) == 0, "hub row %d: \"%s\", want \"%s\"", i, g_md_xitems[i].label, HUB[i]);
     vp_check_page("hub");
     CHECK(strcmp(vp_help("Camera & controls"),
@@ -1728,6 +1822,29 @@ static void test_vp_hub(void)
                  "Your picks use 0.0 of 11.5 KB beside frame generation.\nNo change waits for the next launch.") == 0,
           "Code room's help: \"%s\"", vp_help("Code room"));
     CHECK(vp_row("New in this file (0)") < 0 && vp_row("New entries (0)") < 0, "no new entries: no row");
+#if !G6_EXTRAS
+    /* slim: the old mirrors are plain ON / OFF entries, each pickable and written as its xml-<id> */
+    {
+        static const char *const NEW6[6] = {"No Vignette", "No Dark Edges", "No depth of field", "No lens flare",
+                                            "Weather fix", "Weather fix Classic"};
+        CHECK(vp_open("New in this file (6)") && g_md_xcount == 6, "slim: New in this file (6): %d rows", g_md_xcount);
+        vp_check_page("slim: New in this file");
+        for (int i = 0; i < 6 && i < g_md_xcount; i++)
+        {
+            CHECK(strcmp(g_md_xitems[i].label, NEW6[i]) == 0 && !g_md_xitems[i].greyed && g_md_xitems[i].nvals == 2 &&
+                      strcmp(g_md_xitems[i].vals[0], "OFF") == 0,
+                  "slim: new row %d \"%s\"", i, g_md_xitems[i].label);
+            CHECK(strstr(g_md_xitems[i].help, "BUILT IN") == nullptr && strstr(g_md_xitems[i].help, "Same patch") == nullptr,
+                  "slim: %s is not a built-in mirror", NEW6[i]);
+        }
+        CHECK(vp_press("No Vignette", 1) == MD_VPP_PICK, "slim: pick No Vignette");
+        g_vpsw.nlog = 0;
+        md_vp_switches(g_tvp, vp_sw_write, nullptr);
+        CHECK(g_vpsw.nlog == 1 && !strncmp(g_vpsw.log[0], "+xml-5a0000", 11), "slim: No Vignette writes its xml-<id> (%s)",
+              g_vpsw.nlog ? g_vpsw.log[0] : "");
+        vp_load(2, false);
+    }
+#endif
     /* the five frame-rate / resolution entries nowhere, not counted */
     {
         char h[256];
@@ -1735,7 +1852,7 @@ static void test_vp_hub(void)
         CHECK(strcmp(h, "VI-Patch file found: 28 patches, 0 switched on.\nBy ZiZc3 and contributors - github.com/ZiZc3/VI-Patch") == 0,
               "page 3's VI-Patch row: \"%s\"", h);
         check_help(h, "page 3's VI-Patch row");
-        static const char *const VP_HUBS[5] = {"Camera & controls", "Characters", "Gore", "Picture", "Built in (11)"};
+        static const char *const VP_HUBS[5] = {"Camera & controls", "Characters", "Gore", "Picture", VP_BUILTIN_PRO};
         for (int k = 0; k < 5; k++)
         {
             CHECK(vp_open(VP_HUBS[k]), "open %s", VP_HUBS[k]);
@@ -1755,7 +1872,7 @@ static void test_vp_hub(void)
     }
     /* a base PS5: the Pro presets left out (R5) */
     vp_load(1, false);
-    CHECK(vp_row("Built in (9)") >= 0, "base PS5: Built in (9)");
+    CHECK(vp_row(VP_BUILTIN_BASE) >= 0, "base PS5: " VP_BUILTIN_BASE);
     /* SHOW, Characters: Play as LUCIA / MANDY / VICKY */
     vp_load(2, true);
     CHECK(strcmp(vp_val("Untested entries"), "SHOW") == 0, "Untested entries SHOW");
@@ -1835,7 +1952,7 @@ static void test_vp_groups(void)
     /* a later file: Dismemberment 75% joins the family, an entry nobody knows goes to New in this file */
     vp_load(2, true, nullptr,
             "dism-75\toff\t5a0000f0\tU\t8f6ab60:59\tDismemberment 75%\n-\toff\t5a0000f1\t-\t-\tNight vision\n");
-    CHECK(vp_row("New in this file (1)") >= 0, "New in this file (1)");
+    CHECK(vp_row(vp_new_label(1)) >= 0, "%s", vp_new_label(1));
     vp_check_page("hub with a new entry");
     CHECK(g_md_xcount == 9, "hub with a new entry: %d rows", g_md_xcount);
     vp_open("Gore");
@@ -1844,8 +1961,8 @@ static void test_vp_groups(void)
         CHECK(it.nvals == 5 && strcmp(it.vals[3], "100%") == 0 && strcmp(it.vals[4], "75%") == 0,
               "a new family member joins after the table's (%d values)", it.nvals);
     }
-    CHECK(vp_open("New in this file (1)") && g_md_xcount == 1 && strcmp(g_md_xitems[0].label, "Night vision") == 0 &&
-              g_md_xitems[0].nvals == 2,
+    CHECK(vp_open(vp_new_label(1)) && g_md_xcount == 1 + VP_NEW_BASE && vp_row("Night vision") >= 0 &&
+              g_md_xitems[vp_row("Night vision")].nvals == 2,
           "New in this file: Night vision OFF / ON");
     vp_check_page("New in this file");
     CHECK(vp_press("Night vision", 1) == MD_VPP_PICK, "pick Night vision");
@@ -1854,6 +1971,49 @@ static void test_vp_groups(void)
     CHECK(vp_wrote("+xml-5a0000f1") && g_vpsw.nlog == 1, "a new entry: its xml-<id> (%d writes)", g_vpsw.nlog);
 }
 
+#if !G6_EXTRAS
+static void test_vp_built_in(void)
+{
+    /* slim: the five kept mirrors on one screen (a base PS5: the three without the Pro presets) */
+    for (int model = 2; model >= 1; model--)
+    {
+        vp_load(model, false);
+        CHECK(vp_open(model == 2 ? VP_BUILTIN_PRO : VP_BUILTIN_BASE), "open Built in (model %d)", model);
+        CHECK(strcmp(g_md_vp_title[g_md_vp_tset & 1], "VI-PATCH · BUILT IN") == 0, "Built in's title");
+        static const char *const ROWS[5] = {"No Motion Blur", "Skip intro logos", "Close game fix", "PS5 Pro preset PSSR",
+                                            "PS5 Pro preset TAA"};
+        const int n = model == 2 ? 5 : 3;
+        CHECK(g_md_xcount == n && vp_row("More entries") < 0, "slim Built in: %d rows, want %d", g_md_xcount, n);
+        vp_check_page("slim Built in");
+        for (int i = 0; i < n && i < g_md_xcount; i++)
+            CHECK(strcmp(g_md_xitems[i].label, ROWS[i]) == 0 && g_md_xitems[i].greyed && g_md_xitems[i].nvals == 1 &&
+                      strcmp(g_md_xitems[i].vals[0], "BUILT IN") == 0,
+                  "slim Built in row %d \"%s\"", i, g_md_xitems[i].label);
+        CHECK(vp_row("No Vignette") < 0 && vp_row("Weather fix") < 0 && vp_row("Weather fix Classic") < 0,
+              "slim: no compiled-out mirror built in");
+        CHECK(strcmp(line2(vp_help("No Motion Blur")), "Same patch as Game patches > Motion blur OFF.") == 0, "R1: \"%s\"",
+              line2(vp_help("No Motion Blur")));
+        CHECK(strcmp(line2(vp_help("Skip intro logos")), "Same patch as Game patches > Skip intro logos.") == 0,
+              "R1 skip intro: \"%s\"", vp_help("Skip intro logos"));
+        if (model == 2)
+            CHECK(strcmp(line2(vp_help("PS5 Pro preset PSSR")), "Built in: the mod sets it on a Pro (Upscaling > Pro mode).") == 0,
+                  "R5: \"%s\"", line2(vp_help("PS5 Pro preset PSSR")));
+        int fov = 0, tp, ts;
+        CHECK(md_vp_press(g_tvp, MD_VPG, 0, 1, &fov, &tp, &ts) == MD_VPP_NONE, "a BUILT IN row does not change");
+        int row = -1;
+        CHECK(md_vp_back(g_tvp, MD_VPG, &row) == MD_VP && row == 4 && g_md_xcount == VP_HUB_ROWS, "Circle on Built in -> hub row %d",
+              row);
+    }
+    vp_load(2, false);
+    int row = -1;
+    vp_open("Gore");
+    CHECK(md_vp_back(g_tvp, MD_VPG, &row) == MD_VP && row == 2, "Circle on Gore -> hub row %d", row);
+    vp_open(vp_new_label(0));
+    CHECK(md_vp_back(g_tvp, MD_VPG, &row) == MD_VP && row == 5, "Circle on New in this file -> hub row %d", row);
+    CHECK(md_vp_back(g_tvp, MD_VP, &row) == 3 && row == 0, "Circle on the hub -> page 3 row 0");
+    CHECK(md_vp_back(g_tvp, 3, &row) == -1 && md_vp_back(g_tvp, 4, &row) == -1, "not the VI-Patch page");
+}
+#else
 static void test_vp_built_in(void)
 {
     vp_load(2, false);
@@ -1888,8 +2048,13 @@ static void test_vp_built_in(void)
     vp_open("Gore");
     CHECK(md_vp_back(g_tvp, MD_VPG, &row) == MD_VP && row == 2, "Circle on Gore -> hub row %d", row);
     CHECK(md_vp_back(g_tvp, MD_VP, &row) == 3 && row == 0, "Circle on the hub -> page 3 row 0");
+#if G6_EXTRAS
     CHECK(md_vp_back(g_tvp, 3, &row) == -1 && md_vp_back(g_tvp, MD_GG, &row) == -1, "not the VI-Patch page");
+#else
+    CHECK(md_vp_back(g_tvp, 3, &row) == -1 && md_vp_back(g_tvp, 4, &row) == -1, "not the VI-Patch page");
+#endif
 }
+#endif
 
 static void test_vp_picks(void)
 {
@@ -1922,8 +2087,11 @@ static void test_vp_picks(void)
         CHECK(strcmp(l, "Cannot be used: its code uses memory frame generation uses") == 0, "R10: \"%s\"", l);
         CHECK(!md_vp_owned(g_tvp.e[vp_ent("goredeadbodies")]) && !md_vp_in_group(g_tvp.e[vp_ent("goredeadbodies")]),
               "a blocked entry is not in its group");
-        CHECK(vp_open("New in this file (1)"), "a blocked entry: under New in this file");
-        CHECK(g_md_xitems[0].greyed && strcmp(g_md_xitems[0].vals[0], "BLOCKED") == 0, "BLOCKED");
+        CHECK(vp_open(vp_new_label(1)), "a blocked entry: under New in this file");
+        {
+            const int b = vp_row(g_tvp.e[vp_ent("goredeadbodies")].vlabel);
+            CHECK(b >= 0 && g_md_xitems[b].greyed && strcmp(g_md_xitems[b].vals[0], "BLOCKED") == 0, "BLOCKED");
+        }
         vp_check_page("BLOCKED");
         /* the group rows' helps in these states */
         vp_open("Characters");
@@ -1978,6 +2146,7 @@ static void test_vp_picks(void)
 
 static void test_vp_rules(void)
 {
+#if G6_EXTRAS
     char h[256];
     /* R2: Ultrawide against Field of view - the last pick wins, both ways */
     vp_load(2, true);
@@ -2004,7 +2173,9 @@ static void test_vp_rules(void)
         build_main();
     }
     CHECK(md_vp_builtin_set(g_tvp, IT_FOV, 0) == 0 && g_tvp.note_item == -1, "Field of view OFF: no note");
+#endif
 
+#if G6_EXTRAS
     /* R9: No clothing with Story Mode Weather Fix on - refused, naming the built-in */
     vp_load(2, true);
     g_tvp.bmask = MD_VPB_WSTORY;
@@ -2014,6 +2185,7 @@ static void test_vp_rules(void)
     snprintf(h, sizeof(h), "%s", line2(vp_help("No clothing")));
     CHECK(strcmp(h, "No room: switch off Story Mode Weather Fix first.") == 0, "R9's line 2: \"%s\"", h);
     vp_check_page("R9 refused");
+#endif
     /* R9 among picks: Freecam, then Gyro aim - the largest pick whose removal makes room */
     vp_load(2, true);
     vp_open("Camera & controls");
@@ -2031,12 +2203,14 @@ static void test_vp_rules(void)
     CHECK(strcmp(vp_help("Code room"),
                  "Your picks use 2.0 of 11.5 KB beside frame generation.\n1 change waits for the next launch.") == 0,
           "Code room: \"%s\"", vp_help("Code room"));
+#if G6_EXTRAS
     /* Story Mode Weather Fix on with No clothing picked: caught on Game patches */
     CHECK(md_vp_builtin_set(g_tvp, IT_WSTORY, MD_VPB_WSTORY) == 1 && !g_tvp.e[vp_ent("noclothing")].pick, "Story fix: No clothing OFF");
     CHECK(strcmp(line2(g_tvp.note[g_tvp.note_set & 1]), "No room with VI-Patch's No clothing: it goes OFF.") == 0, "\"%s\"",
           g_tvp.note[g_tvp.note_set & 1]);
     check_help(g_tvp.note[g_tvp.note_set & 1], "Story fix's note");
     CHECK(g_tvp.note_item == IT_WSTORY, "the note on Story Mode Weather Fix's row");
+#endif
     /* the room as the payload's check: section 3's table, as now (vp_room_test.c: 120 / 80 / 32) */
     {
         vp_load(2, true);
@@ -2057,9 +2231,12 @@ static void test_vp_rules(void)
             if (!pick[at[6]]) /* Field of view on: no Ultrawide */
                 fitall += md_vp_room(g_tvp, pick, MD_VPB_WSTORY | MD_VPB_FOV | MD_VPB_FPS) == -1;
         }
-        CHECK(fit0 == 120 && fitw == 80 && fitall == 32, "room: %d / %d / %d of 512 / 512 / 256, want 120 / 80 / 32", fit0,
-              fitw, fitall);
+        /* slim: Story Mode Weather Fix and Field of view are not built in - their bits take no room */
+        CHECK(fit0 == 120 && fitw == (G6_EXTRAS ? 80 : 120) && fitall == (G6_EXTRAS ? 32 : 68),
+              "room: %d / %d / %d of 512 / 512 / 256, want 120 / %d / %d", fit0, fitw, fitall, G6_EXTRAS ? 80 : 120,
+              G6_EXTRAS ? 32 : 68);
     }
+#if G6_EXTRAS
     /* R7: a picked entry using the Series S words - the Game graphics page's first row */
     vp_load(2, true);
     vp_open("Camera & controls");
@@ -2081,6 +2258,7 @@ static void test_vp_rules(void)
         build(g);
         check_help(g_md_rows[MD_GG][0].help, "R7 on page 5, Gyro aim");
     }
+#endif
     /* no #pieces / #taken: the room is not known - no refusal, the hub says so */
     vp_list();
     {
@@ -2163,8 +2341,11 @@ static void test_vp_codemem(void)
         }
         int f0, fw, fall;
         vp_room_counts(&f0, &fw, &fall);
-        CHECK(f0 == L[i].f0 && fw == L[i].fw && fall == L[i].fall, "%s: room %d / %d / %d, want %d / %d / %d", L[i].what,
-              f0, fw, fall, L[i].f0, L[i].fw, L[i].fall);
+        /* slim: the Story fix / Field of view bits take no room (VP_SLIM_FW / _FALL) */
+        const int want_fw = G6_EXTRAS || L[i].mode == VP_CM_PROVEN ? L[i].fw : L[i].f0,
+                  want_fall = G6_EXTRAS || L[i].mode == VP_CM_PROVEN ? L[i].fall : 68;
+        CHECK(f0 == L[i].f0 && fw == want_fw && fall == want_fall, "%s: room %d / %d / %d, want %d / %d / %d", L[i].what,
+              f0, fw, fall, L[i].f0, want_fw, want_fall);
         CHECK(strcmp(vp_val("Code room"), "FITS") == 0, "%s: Code room %s", L[i].what, vp_val("Code room"));
         if (L[i].mode == VP_CM_TRIAL)
             CHECK(line1_has(h, "0.0 of 11.5 KB used. More room after one good launch."), "%s: \"%s\"", L[i].what, h);
@@ -2177,19 +2358,32 @@ static void test_vp_codemem(void)
          * PROVEN */
         bool pick[MD_VP_MAX] = {};
         pick[vp_ent("noclothing")] = true;
+#if G6_EXTRAS
         const int r = md_vp_room(g_tvp, pick, MD_VPB_WSTORY);
         CHECK(L[i].mode == VP_CM_PROVEN ? r == -1 : r == VP_P_LOADER, "%s: No clothing + Story fix: %d", L[i].what, r);
+#else
+        /* slim: No clothing alone fits every mode; with Play as MANDY only PROVEN has room */
+        CHECK(md_vp_room(g_tvp, pick, 0) == -1, "%s: No clothing alone fits", L[i].what);
+        pick[vp_ent("char-mandy")] = true;
+        const int r = md_vp_room(g_tvp, pick, 0);
+        CHECK(L[i].mode == VP_CM_PROVEN ? r == -1 : r >= 0, "%s: No clothing + Play as MANDY: %d", L[i].what, r);
+#endif
     }
     /* TRIAL, the widest line 1 (11.5 KB used) and a R9 line 2: two lines within 848 px */
     check_help("11.5 of 11.5 KB used. More room after one good launch.\nNo room: switch off Play as MANDY first.",
                "Code room in TRIAL, widest");
     CHECK(strlen("11.5 of 11.5 KB used. More room after one good launch.") <= 54, "TRIAL's line 1 within 54 characters");
-    /* TRIAL with No clothing picked and the Story fix on: Code room NO ROOM, R9's culprit */
+    /* TRIAL with No clothing picked and the Story fix on (slim: and Play as MANDY): Code room NO ROOM, R9's culprit */
     g_vp_head = "#pieces\t3877\t2068\t53\t303\t36\t181\t51\t768\n#codemem\ttrial\t-\n";
     {
+#if G6_EXTRAS
         static const char *const ON[] = {"vp-noclothing", nullptr};
         vp_load(2, true, ON);
         g_tvp.bmask = MD_VPB_WSTORY;
+#else
+        static const char *const ON[] = {"vp-noclothing", "vp-char-mandy", nullptr};
+        vp_load(2, true, ON);
+#endif
         md_vp_build(g_tvp, MD_VP);
         const char *h = vp_help("Code room");
         CHECK(strcmp(vp_val("Code room"), "NO ROOM") == 0 && line1_has(h, "More room after one good launch.") &&
@@ -2204,9 +2398,12 @@ static void test_vp_codemem(void)
 static void test_vp_render(void)
 {
     vp_load(2, true);
-    static const char *const HUBS[6] = {"", "Camera & controls", "Characters", "Gore", "Picture", "Built in (11)"};
-    for (int k = 0; k < 6; k++)
+    static const char *const HUBS[7] = {"", "Camera & controls", "Characters", "Gore", "Picture", VP_BUILTIN_PRO,
+                                        G6_EXTRAS ? "" : "New in this file (6)"};
+    for (int k = 0; k < 7; k++)
     {
+        if (k == 6 && G6_EXTRAS)
+            break;
         int page = MD_VP;
         if (k)
             vp_open(HUBS[k]), page = MD_VPG;
@@ -2244,6 +2441,7 @@ static void tr_check_rows(const md_item *items, int n, const char *page, const c
             CHECK(it.vals[v] && md_text_w(MF_PILL, it.vals[v], 2.f) < 330.f, "%s: value %d too wide", where, v);
     }
 }
+#if G6_EXTRAS
 static void test_trainer(void)
 {
     static const char *const SLOT[TR_NSLOTS] = {"1  EMPTY", "2  -12345 -23456", "3  EMPTY", "4  99999 99999"};
@@ -2865,6 +3063,7 @@ static void test_lookworld(void)
         md_render(g_cv, mv);
     }
 }
+#endif
 
 /* the Menu button row (menu_key.h; owner 12-13): beside Anti-Lag on Tuning in every state that leaves room - every
  * state of an FSR4 build - and on Game patches before Your XML patches only where Tuning is full (a build with LSFG,
@@ -2937,8 +3136,10 @@ static void test_menukey(void)
                 CHECK(g_md_rcount[pg] <= MD_MAX_ITEMS, "gen %d hdr %d: page %d has %d rows", gen, hdr, pg, g_md_rcount[pg]);
             }
             CHECK(pages == 1, "gen %d hdr %d: the Menu button on %d pages", gen, hdr, pages);
+#if G6_EXTRAS
             CHECK(md_row_of(1, IT_LOOKWORLD) == g_md_rcount[1] - 1 && md_row_of(1, IT_SAVE) == md_row_of(1, IT_FAN) + 1,
                   "gen %d hdr %d: Fan, Save as preset, Look & world still last", gen, hdr);
+#endif
             CHECK(md_row_of(2, IT_XML) == g_md_rcount[2] - 1, "gen %d hdr %d: Your XML patches still last", gen, hdr);
             /* the help follows the value (an unknown one: the default's), every value drawn with every row selected */
             const int page = t >= 0 ? 1 : 2, row = t >= 0 ? t : p;
@@ -3286,9 +3487,10 @@ static void test_native_names(void)
  * ls1.pack; every help; the press; and the pages untouched without the pack */
 static void test_hybrid_finish(md_state s)
 {
-    static const char *const names[] = {"EASU", "LANCZOS2-AR", "CATMULL-ROM", "JINC2-AR", "LS1"};
-    CHECK(MD_IT[IT_HXK_FINISH].nvals == 5, "five finishes");
-    for (int i = 0; i < 5; i++)
+    static const char *const names[] = {"EASU", "LANCZOS2-AR", "CATMULL-ROM", "JINC2-AR", "BILINEAR", "CR-SHARP", "LS1"};
+    CHECK(strstr(MD_FIN_HELP[5], "Default") && !strstr(MD_FIN_HELP[1], "Default"), "K default help");
+    CHECK(MD_IT[IT_HXK_FINISH].nvals == 7, "seven finishes");
+    for (int i = 0; i < 7; i++)
         CHECK(!strcmp(MD_IT[IT_HXK_FINISH].vals[i], names[i]), "finish %d", i);
     for (int ups = UPS_OFF; ups <= UPS_HELIXSR_K_HYBRID; ups++)
         for (int pro = 0; pro < 2; pro++)
@@ -3299,7 +3501,7 @@ static void test_hybrid_finish(md_state s)
             s.pro = s.pro_taa = pro != 0;
             s.hxk_hybrid = false;
             s.ls1_pack = true;
-            s.v[IT_HXK_FINISH] = 4;
+            s.v[IT_HXK_FINISH] = MD_FIN_LS1;
             md_build_pages(s);
             CHECK(md_row_of(4, IT_HXK_FINISH) < 0, "no pack: no row");
             int was[MD_MAX_ITEMS];
@@ -3307,27 +3509,29 @@ static void test_hybrid_finish(md_state s)
             memcpy(was, g_md_rowid[4], sizeof(was));
 #if G6_HX_DF && !G6_HELIXSR_BYOF_ONLY
             /* HELIXSR E: the Dark-spot fix row takes the developer FG capture's place */
-            CHECK(n == MD_MAX_ITEMS && (md_row_of(4, IT_F4K_FG) >= 0) == (!pro && ups != UPS_HELIXSR), "the page as before");
+            CHECK(n == (G6_EXTRAS ? MD_MAX_ITEMS : 8 + pro) && (md_row_of(4, IT_F4K_FG) >= 0) == ((!G6_EXTRAS || !pro) && ups != UPS_HELIXSR), "the page as before");
             CHECK((md_row_of(4, IT_HX_DF) >= 0) == (ups == UPS_HELIXSR), "Dark-spot fix with HELIXSR E only");
 #else
-            CHECK(n == MD_MAX_ITEMS && (md_row_of(4, IT_F4K_FG) >= 0) == !pro, "the page as before");
+            CHECK(n == (G6_EXTRAS ? MD_MAX_ITEMS : 8 + pro) && (md_row_of(4, IT_F4K_FG) >= 0) == (!G6_EXTRAS || !pro), "the page as before");
 #endif
             s.hxk_hybrid = true;
             md_build_pages(s);
             const int at = md_row_of(4, IT_UPSCALER);
-            CHECK(md_row_of(4, IT_HXK_FINISH) == at + 1 && g_md_rcount[4] == MD_MAX_ITEMS, "under the Upscaler");
-            for (int i = 0; i < n - 1; i++) /* the last row made room, the others keep their order */
+            CHECK(md_row_of(4, IT_HXK_FINISH) == at + 1 && g_md_rcount[4] == (G6_EXTRAS ? MD_MAX_ITEMS : n + 1), "under the Upscaler");
+            for (int i = 0; i < n - G6_EXTRAS; i++) /* the last row made room, the others keep their order */
                 CHECK(g_md_rowid[4][i <= at ? i : i + 1] == was[i], "row %d", i);
+#if G6_EXTRAS
             CHECK(md_row_of(4, IT_F4TAA) >= 0 && md_row_of(4, IT_GAMEGFX) >= 0, "Game TAA and Game graphics kept");
+#endif
         }
     s.pro = s.pro_taa = false;
     const float room = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "Hybrid finish", 0.f);
-    const char *seen[8];
+    const char *seen[9];
     int nseen = 0;
     for (int ups = UPS_OFF; ups < UPS_COUNT; ups++)
         for (int pack = 0; pack < 2; pack++)
             for (int refused = 0; refused <= pack; refused++)
-                for (int v = 0; v < 5; v++)
+                for (int v = 0; v < 7; v++)
                 {
                     if (md_ups_family(ups) == 5)
                         continue;
@@ -3337,14 +3541,14 @@ static void test_hybrid_finish(md_state s)
                     const int r = md_row_of(4, IT_HXK_FINISH);
                     const md_item &it = g_md_rows[4][r];
                     const bool on = ups == UPS_HELIXSR_K_HYBRID;
-                    CHECK(it.nvals == 4 + pack, "values offered");
+                    CHECK(it.nvals == MD_FIN_LS1 + pack, "values offered");
                     CHECK(it.greyed == !on, "upscaler %d: open with K HYBRID only", ups);
-                    CHECK(!strcmp(it.vals[v], !on ? "HYBRID K OFF" : v == 4 && !pack ? "EASU" : names[v]),
+                    CHECK(!strcmp(it.vals[v], !on ? "HYBRID K OFF" : v == MD_FIN_LS1 && !pack ? "EASU" : names[v]),
                           "finish %d shown", v);
                     CHECK(on == (it.help != MD_FIN_OFF_HELP), "upscaler %d: the gate's help", ups);
                     CHECK(s.v[IT_HXK_FINISH] == v, "the pick is kept");
                     CHECK(!strcmp(MD_IT[IT_HXK_FINISH].vals[v], names[v]), "the table is not changed");
-                    for (int i = 0; i < 5; i++)
+                    for (int i = 0; i < 7; i++)
                         CHECK(md_text_w(MF_PILL, it.vals[i], 2.f) < room, "pill %s", it.vals[i]);
                     check_help(it.help, "Hybrid finish");
                     if (ups != UPS_HELIXSR_K_HYBRID)
@@ -3353,7 +3557,7 @@ static void test_hybrid_finish(md_state s)
                         bool known = false;
                         for (int i = 0; i < nseen; i++)
                             known |= seen[i] == it.help;
-                        if (!known && nseen < 8)
+                        if (!known && nseen < 9)
                             seen[nseen++] = it.help;
                     }
                     md_view view = {};
@@ -3363,8 +3567,8 @@ static void test_hybrid_finish(md_state s)
                     memset(g_cv, 0, sizeof(g_cv));
                     md_render(g_cv, view);
                 }
-    CHECK(nseen == 7, "a help of its own for each finish, no pack and refused: %d", nseen);
-    for (int n : {4, 5}) /* the press: a full circle each way; LS1 picked with no pack leaves as from EASU */
+    CHECK(nseen == MD_FIN_LS1 + 3, "a help of its own for each finish, no pack and refused: %d", nseen);
+    for (int n : {6, 7}) /* the press: a full circle each way; LS1 picked with no pack leaves as from EASU */
         for (int d : {1, -1})
             for (int v = 0, k = 0; k < n; k++)
             {
@@ -3372,18 +3576,125 @@ static void test_hybrid_finish(md_state s)
                 CHECK(next == (v + d + n) % n, "press");
                 v = next;
             }
-    CHECK(md_fin_next(4, 1, 4) == 1 && md_fin_next(4, -1, 4) == 3, "from LS1 with no pack");
+    CHECK(md_fin_next(6, 1, 6) == 1 && md_fin_next(6, -1, 6) == 5, "from LS1 with no pack");
 }
 #endif
+/* v1.4.9 (S5): the kept features' matrix, in slim and full builds alike - every upscaler x output x render x generator
+ * (x K Hybrid finish with its pack, x LS1, x the K pack's inputs) x base / Pro / Pro TAA x SDR / HDR x R1 comparison
+ * off / running / refused: pages 0-4 within MD_MAX_ITEMS rows, every row once, every help two lines within 848 px,
+ * every label within the panel, every value a name; slim: no compiled-out row anywhere; one in 16 states drawn with each
+ * row selected */
+static void test_kept_matrix(void)
+{
+    static const char *const CMP[3] = {nullptr, MD_COMPARE_HELP, MD_COMPARE_BUSY_HELP};
+#if G6_HELIXSR_K_BYOF
+    const int nfin = MD_IT[IT_HXK_FINISH].nvals + 1; /* +1: no Hybrid pack */
+    const int nk = 5;                                /* k_inputs -1, 0..3 */
+#else
+    const int nfin = 1, nk = 1;
+#endif
+    long states = 0, rows = 0, drawn = 0;
+    /* each distinct help / label measured once (the matrix repeats most of them) */
+    std::set<std::string> seen_help, seen_label;
+    const int nups = MD_IT[IT_UPSCALER].nvals, nout = MD_IT[IT_OUTPUT].nvals, ngen = MD_IT[IT_GEN].nvals;
+    CHECK(nups >= (G6_HELIXSR_K_BYOF ? 6 : G6_FSR4_F4 ? 4 : 2) && nout >= 2 && ngen >= 2, "matrix: %d upscalers, %d outputs, %d generators", nups, nout, ngen);
+    for (int ups = 0; ups < nups; ups++)
+        for (int out = 0; out < nout; out++)
+            for (int rt = -1; rt < 3; rt++)
+                for (int gen = 0; gen < ngen; gen++)
+                    for (int fin = 0; fin < nfin; fin++)
+                        for (int k = 0; k < nk; k++)
+                            for (int pro = 0; pro < 3; pro++)
+                                for (int hdr = 0; hdr < 2; hdr++)
+                                    for (int cmp = 0; cmp < 3; cmp++)
+                                    {
+                                        if ((k && fin) || (cmp && (hdr || pro)))
+                                            continue; /* keep the matrix to the axes that interact */
+                                        md_state s = {};
+                                        s.npresets = 1, s.preset_names[0] = "AUTO", s.preset_names[1] = "CUSTOM";
+                                        s.render_top = rt < 0 ? -1 : rt;
+                                        s.v[IT_UPSCALER] = ups, s.v[IT_OUTPUT] = out, s.v[IT_GEN] = gen;
+                                        s.v[IT_RENDER] = 0;
+                                        s.pro = pro > 0, s.pro_taa = pro == 2, s.hdr = hdr;
+                                        s.compare_help = CMP[cmp];
+#if G6_HELIXSR_K_BYOF
+                                        s.hxk_hybrid = fin > 0;
+                                        if (fin)
+                                            s.v[IT_HXK_FINISH] = fin - 1, s.ls1_pack = fin & 1;
+                                        s.k_inputs = k - 1;
+#endif
+                                        md_build_pages(s);
+                                        states++;
+                                        char where[160];
+                                        for (int page = 0; page < 5; page++)
+                                        {
+                                            if (page == 3)
+                                                continue; /* the XML page: built at run time (test_vp_*) */
+                                            const int n = g_md_rcount[page];
+                                            snprintf(where, sizeof(where), "ups %d out %d rt %d gen %d fin %d k %d pro %d hdr %d cmp %d page %d",
+                                                     ups, out, rt, gen, fin, k, pro, hdr, cmp, page);
+                                            CHECK(n >= 1 && n <= MD_MAX_ITEMS, "%s: %d rows", where, n);
+                                            for (int r = 0; r < n; r++)
+                                            {
+                                                const int id = g_md_rowid[page][r];
+                                                const md_item &it = g_md_rows[page][r];
+                                                rows++;
+                                                CHECK(md_row_of(page, id) == r, "%s row %d: id %d twice", where, r, id);
+#if !G6_EXTRAS
+                                                CHECK(id != IT_WEATHER && id != IT_WSTORY && id != IT_FOV && id != IT_GFXTAB &&
+                                                          id != IT_GAMEGFX && id != IT_LOOKWORLD,
+                                                      "%s row %d: compiled-out row %d", where, r, id);
+#endif
+                                                CHECK(it.label && *it.label, "%s row %d: no label", where, r);
+                                                char caps[128];
+                                                if (it.label && seen_label.insert(std::string(it.label) + "|" + std::to_string(it.nvals)).second)
+                                                {
+                                                    const float lw = md_text_w(MF_ROW, md_caps(it.label, caps, sizeof(caps)), 0.f);
+                                                    /* within the panel (md_render cuts a label at its pill, as in full builds) */
+                                                    CHECK(lw <= HELP_W, "%s row %d: label \"%s\" %.1f px over 848", where, r, it.label, lw);
+                                                }
+                                                if (it.help && *it.help && seen_help.insert(it.help).second)
+                                                    check_help(it.help, where);
+                                                CHECK(it.nvals >= 0 && it.nvals <= MD_MAX_VALS, "%s row %d: %d values", where, r, it.nvals);
+                                                for (int j = 0; j < it.nvals; j++)
+                                                    CHECK(it.vals[j] && *it.vals[j], "%s row %d: value %d empty", where, r, j);
+                                            }
+                                            if ((states & 511) == 0)
+                                                for (int r = 0; r < n; r++)
+                                                {
+                                                    md_view v = {};
+                                                    v.page = page, v.sel = r, v.real_fps = 40, v.gen_fps = 80;
+                                                    md_render(g_cv, v);
+                                                    drawn++;
+                                                }
+                                        }
+                                        /* the Upscaling page keeps its kept rows */
+                                        CHECK(md_row_of(4, IT_OUTPUT) >= 0 && md_row_of(4, IT_ULKEEP) >= 0 &&
+                                                  (md_row_of(4, IT_RENDER) >= 0) == (rt >= 0),
+                                              "ups %d rt %d pro %d: Output / Keep / Render rows", ups, rt, pro);
+#if G6_HELIXSR_K_BYOF
+                                        CHECK((md_row_of(4, IT_HXK_FINISH) >= 0) ==
+                                                  (fin > 0 && md_ups_family(ups) != 5
+#if G6_HX_STABILITY || G6_HELIXSR_BYOF_ONLY
+                                                   && ups != UPS_HELIXSR
+#endif
+                                                   ),
+                                              "ups %d fin %d: the Hybrid finish row", ups, fin);
+#endif
+                                    }
+    build_main();
+    printf("kept-feature matrix: %ld states, %ld rows checked, %zu distinct helps, %ld drawn\n", states, rows,
+           seen_help.size(), drawn);
+}
 #if G6_HX_FAST
 /* HELIXSR E FAST: its place on the Upscaler row, its page (ten rows, in order), its "1440P to 4K" row - what it offers
  * with and without ls1.pack, greyed NOT AT 1440P at Output 1440P with the pick kept - and K HYBRID's row and E's page
  * untouched by it */
 static void test_fast_finish(md_state s)
 {
-    static const char *const names[] = {"CATMULL-ROM", "LANCZOS2-AR", "JINC2-AR", "EASU", "LS1"};
-    CHECK(MD_IT[IT_HXE_FINISH].nvals == 5 && !strcmp(MD_IT[IT_HXE_FINISH].label, "1440P to 4K"), "five finishes");
-    for (int i = 0; i < 5; i++)
+    static const char *const names[] = {"CATMULL-ROM", "LANCZOS2-AR", "JINC2-AR", "EASU", "BILINEAR", "CR-SHARP", "LS1"};
+    CHECK(MD_IT[IT_HXE_FINISH].nvals == 7 && !strcmp(MD_IT[IT_HXE_FINISH].label, "1440P to 4K"), "seven finishes");
+    for (int i = 0; i < 7; i++)
         CHECK(!strcmp(MD_IT[IT_HXE_FINISH].vals[i], names[i]), "finish %d", i);
     CHECK(!strcmp(MD_UPS_NAMES[UPS_HELIXSR_FAST], "HELIXSR E FAST"), "its name");
     CHECK(!strcmp(MD_UPS_NAMES[UPS_HELIXSR], "HELIXSR E") && !strcmp(MD_UPS_NAMES[UPS_HELIXSR_K], "HELIXSR K"), "between");
@@ -3407,16 +3718,19 @@ static void test_fast_finish(md_state s)
                 if (pro)
                     want[n++] = IT_TAAMODE;
                 for (int id : {(int)IT_UPSCALER, (int)IT_HXE_FINISH, (int)IT_OUTPUT, (int)IT_RENDER, (int)IT_LODBIAS, (int)IT_ULKEEP,
-                               (int)IT_GFXTAB, (int)IT_GAMEGFX, (int)IT_F4TAA,
+#if G6_EXTRAS
+                               (int)IT_GFXTAB, (int)IT_GAMEGFX,
+#endif
+                               (int)IT_F4TAA,
 #if G6_HX_DF
-                               (int)IT_HX_DF
+                               (int)IT_HX_DF, (int)IT_F4K_CMP
 #else
-                               (int)IT_F4K_CMP
+                               (int)IT_F4K_CMP, (int)IT_F4K_FG
 #endif
                      })
                     want[n++] = id;
                 n = n < MD_MAX_ITEMS ? n : MD_MAX_ITEMS;
-                CHECK(n == 10 && g_md_rcount[4] == n, "ten rows: %d", g_md_rcount[4]);
+                CHECK(n == (G6_EXTRAS ? 10 : 9 + pro) && g_md_rcount[4] == n, "expected rows: %d", g_md_rcount[4]);
                 for (int i = 0; i < n; i++)
                     CHECK(g_md_rowid[4][i] == want[i], "pro %d row %d", pro, i);
                 CHECK(!g_md_rows[4][md_row_of(4, IT_F4TAA)].greyed, "Game TAA open");
@@ -3431,12 +3745,12 @@ static void test_fast_finish(md_state s)
     s.v[IT_UPSCALER] = UPS_HELIXSR_FAST;
     s.pro = s.pro_taa = false;
     const float room = 848.f - 106.f - 20.f - md_text_w(MF_ROW, "1440P to 4K", 0.f);
-    const char *seen[8];
+    const char *seen[10];
     int nseen = 0;
     for (int out = OUT_1440; out <= OUT_4K; out++)
         for (int pack = 0; pack < 2; pack++)
             for (int refused = 0; refused <= pack; refused++)
-                for (int v = 0; v < 5; v++)
+                for (int v = 0; v < 7; v++)
                 {
                     s.v[IT_OUTPUT] = out, s.ls1_pack = pack, s.v[IT_HXE_FINISH] = v;
                     s.ls1_refused = !refused, s.fast_ls1_refused = refused; /* K HYBRID's refusal is not E FAST's */
@@ -3444,20 +3758,20 @@ static void test_fast_finish(md_state s)
                     md_build_pages(s);
                     const int r = md_row_of(4, IT_HXE_FINISH);
                     const md_item &it = g_md_rows[4][r];
-                    CHECK(it.nvals == 4 + pack && it.greyed == (out == OUT_1440), "values offered, open at 4K only");
-                    CHECK(!strcmp(it.vals[v], out == OUT_1440 ? "NOT AT 1440P" : v == 4 && !pack ? "CATMULL-ROM" : names[v]),
+                    CHECK(it.nvals == MD_FIN_LS1 + pack && it.greyed == (out == OUT_1440), "values offered, open at 4K only");
+                    CHECK(!strcmp(it.vals[v], out == OUT_1440 ? "NOT AT 1440P" : v == MD_FIN_LS1 && !pack ? "CATMULL-ROM" : names[v]),
                           "finish %d shown", v);
                     CHECK((it.help == MD_FAST_FIN_OFF_HELP) == (out == OUT_1440), "the gate's help");
-                    CHECK((it.help == MD_FAST_FIN_REFUSED_HELP) == (out == OUT_4K && refused && v == 4), "refused");
+                    CHECK((it.help == MD_FAST_FIN_REFUSED_HELP) == (out == OUT_4K && refused && v == MD_FIN_LS1), "refused");
                     CHECK(s.v[IT_HXE_FINISH] == v && s.v[IT_HXK_FINISH] == 1, "both picks kept");
                     CHECK(!strcmp(MD_IT[IT_HXE_FINISH].vals[v], names[v]), "the table is not changed");
-                    for (int i = 0; i < 5; i++)
+                    for (int i = 0; i < 7; i++)
                         CHECK(md_text_w(MF_PILL, it.vals[i], 2.f) < room, "pill %s", it.vals[i]);
                     check_help(it.help, "1440P to 4K");
                     bool known = false;
                     for (int i = 0; i < nseen; i++)
                         known |= seen[i] == it.help;
-                    if (!known && nseen < 8)
+                    if (!known && nseen < 10)
                         seen[nseen++] = it.help;
                     md_view view = {};
                     view.page = 4, view.sel = r;
@@ -3466,8 +3780,8 @@ static void test_fast_finish(md_state s)
                     memset(g_cv, 0, sizeof(g_cv));
                     md_render(g_cv, view);
                 }
-    CHECK(nseen == 8, "a help of its own for each finish, no pack, refused and 1440P: %d", nseen);
-    printf("E FAST: ten-row page (base, Pro TAA), 1440P to 4K row in every state\n");
+    CHECK(nseen == 10, "a help of its own for each finish, no pack, refused and 1440P: %d", nseen);
+    printf("E FAST: upscaling page (base, Pro TAA), 1440P to 4K row in every state\n");
 }
 #endif
 #if G6_HX_DF && !G6_HELIXSR_BYOF_ONLY
@@ -3537,6 +3851,62 @@ static void test_dark_spot_fix(void)
 #endif
 int main(int argc, char **argv)
 {
+#if !G6_EXTRAS
+    build_main();
+    /* test_structure's kept part: Game TAA under FSR4 right after Keep after restart (Graphics menu / Game graphics are
+     * compiled out), the Multiplier row under Frame gen, the render-switch test row not on the page */
+    CHECK(md_row_of(4, IT_F4TAA) == (G6_FSR4_F4 ? md_row_of(4, IT_ULKEEP) + 1 : -1) && md_row_of(4, IT_F4R_KIT) < 0 &&
+              md_row_of(4, IT_GFXTAB) < 0 && md_row_of(4, IT_GAMEGFX) < 0,
+          "slim Upscaling: Game TAA at %d, Keep at %d", md_row_of(4, IT_F4TAA), md_row_of(4, IT_ULKEEP));
+    check_help(MD_IT[IT_F4TAA].help, "IT_F4TAA");
+    CHECK(md_row_of(0, IT_FGMULT) == (G6_FSR4_F4 ? md_row_of(0, IT_F4FG) + 1 : -1), "main: Multiplier at %d",
+          md_row_of(0, IT_FGMULT));
+    CHECK(MD_IT[IT_FGMULT].nvals == 4 && strcmp(MD_IT[IT_FGMULT].vals[0], "DYNAMIC (BETA)") == 0 &&
+              strcmp(MD_IT[IT_FGMULT].vals[3], "X4") == 0,
+          "Multiplier: DYNAMIC / X2 / X3 / X4");
+    check_help(MD_IT[IT_FGMULT].help, "IT_FGMULT");
+    CHECK(md_row_of(1, IT_SAVE) == g_md_rcount[1] - 1 && md_row_of(1, IT_SAVE) == md_row_of(1, IT_FAN) + 1,
+          "slim Tuning: Fan, then Save as preset last (no Look & world)");
+    CHECK(md_row_of(0, IT_TUNING) >= 0 && md_row_of(0, IT_PATCHES) >= 0 &&
+          md_row_of(0, IT_UPSCALE) >= 0 && md_row_of(2, IT_XML) >= 0, "page links");
+    for (int page = 0; page < MD_VP; ++page) {
+        if (page == 3) continue; // XML is populated at runtime
+        int count = 0;
+        const md_item *items = md_page_items(page, &count);
+        CHECK(page < 5 ? count > 0 && count <= MD_MAX_ITEMS : count == 0, "page %d count %d", page, count);
+        for (int row = 0; row < count; ++row) {
+            const int id = g_md_rowid[page][row];
+            CHECK(md_row_of(page, id) == row && id != IT_WEATHER && id != IT_WSTORY && id != IT_FOV &&
+                  id != IT_GAMEGFX && id != IT_LOOKWORLD && id != IT_GFXTAB, "page %d row %d", page, row);
+            if (items[row].help && *items[row].help) check_help(items[row].help, items[row].label);
+            md_view v = {};
+            v.page = page;
+            v.sel = row;
+            md_render(g_cv, v);
+        }
+    }
+    CHECK(md_vp_bmask_of(1, 1, OVL_GAME) == MD_VPB_FPS, "only FPS mirrored");
+    g_vp_head = "#pieces\t3877\t2068\t53\t0\t0\t0\t0\t0\n#codemem\toff\t-\n";
+    vp_load(1, true);
+    CHECK(g_tvp.pieces_ok, "zero-sized optional pieces");
+    vp_check_page("slim hub");
+    int back = -1, opened = 0;
+    for (int row = 0; row < g_md_xcount; ++row) {
+        int kind = g_md_vprow[row].kind;
+        if (kind != MD_VPR_GROUP && kind != MD_VPR_BUILTIN && kind != MD_VPR_NEW) continue;
+        CHECK(vp_open(g_md_xitems[row].label), "open VI-Patch row %d", row);
+        ++opened;
+        vp_check_page("slim group");
+        for (int i = 0; i < g_md_xcount; ++i) {
+            md_view v = {};
+            v.page = MD_VPG;
+            v.sel = i;
+            md_render(g_cv, v);
+        }
+        CHECK(md_vp_back(g_tvp, MD_VPG, &back) == MD_VP && back == row, "return to hub row %d", row);
+    }
+    CHECK(opened >= 5 && md_vp_back(g_tvp, MD_VP, &back) == 3 && back == 0, "Circle to XML");
+#endif
 #if G6_HELIXSR_K_BYOF
     static_assert(MD_UPS_PICK == 7 + G6_HX_FAST && UPS_HELIXSR_K_HYBRID == UPS_HELIXSR_K + 1);
     md_state hybrid = f5d_state(true, false, false, 1, MODE_LOCK60_FG);
@@ -3618,6 +3988,8 @@ int main(int argc, char **argv)
             check_help(h, "a model not loaded");
         }
     }
+    test_subtitles();
+    test_xml_icons();
     test_f4t_menu();
     test_f4w_menu();
     test_menukey();
@@ -3627,6 +3999,8 @@ int main(int argc, char **argv)
     test_f6f_mult();
     test_f5_frame_gen();
     test_f5d_x4();
+    test_kept_matrix();
+#if G6_EXTRAS
     test_structure();
     test_labels();
     test_back_and_actions();
@@ -3637,7 +4011,9 @@ int main(int argc, char **argv)
     test_pick();
     test_widths();
     test_render();
+#endif
     test_pro_upscaler();
+#if G6_EXTRAS
 #if MD_VICE
     test_vice(); /* before test_trainer: it needs the Trainer page not built yet */
 #endif
@@ -3645,6 +4021,7 @@ int main(int argc, char **argv)
     test_trainer_rows();
     test_fov();
     test_lookworld();
+#endif
     test_vp_hub();
     test_vp_groups();
     test_vp_built_in();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "fg_snapshot_fixture.h"
 #include <cmath>
+#include <cstdarg>
 
 static bool launch_ok;
 static void f4fg_refuse(const char *, ...) { launch_ok = false; }
@@ -89,8 +90,154 @@ static void reference()
     assert(FG_RW * FG_RH / 14400 == 144);
 }
 
+namespace resolve_test {
+#include "default6.inc"
+using VkPipeline = int;
+static constexpr int VK_NULL_HANDLE = 0;
+static int g_fg_pipe[7] = {0, 0, 0, 0, 0, 0, 1}, g_fg_pipe6_spec[] = {2, 3}, g_fg_default6[] = {4, 5, 6, 7};
+static bool g_fg_pass6_nospec, g_fg_mvfg_nospec;
+static uint32_t g_fg_pass6_spec_logged;
+struct Push { uint32_t hud_mask, stale, half_; };
+static int select_pipe(Push pc)
+{
+    const int pass = 6;
+#include "resolve.inc"
+    return pipe;
+}
+static void test()
+{
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        Push pc{i < 2 ? 0xc0011201u : 0xc0011207u, 2048u | ((i & 1u) << 12), 0};
+        const int stock = 2 + int(i / 2);
+        g_fg_pass6_spec_logged = 0;
+        const unsigned before = logs;
+        assert(select_pipe(pc) == int(4 + i));
+        assert(g_fg_pass6_spec_logged == (4u << i));
+        assert(select_pipe(pc) == int(4 + i) && g_fg_pass6_spec_logged == (4u << i));
+        assert(logs == before + 1);
+        for (unsigned bit = 0; bit < 32; ++bit)
+            assert(select_pipe({pc.hud_mask ^ (1u << bit), pc.stale, 0}) < 4);
+        assert(select_pipe({pc.hud_mask, pc.stale ^ 2048u, 0}) == stock);
+        assert(select_pipe({pc.hud_mask, pc.stale, 1}) == stock);
+        g_fg_mvfg_nospec = true;
+        assert(select_pipe(pc) == stock);
+        g_fg_mvfg_nospec = false;
+        g_fg_pass6_nospec = true;
+        assert(select_pipe(pc) == 1);
+        g_fg_pass6_nospec = false;
+        g_fg_default6[i] = 0;
+        g_fg_pass6_spec_logged = 0;
+        assert(select_pipe(pc) == stock); // missing pipeline must never borrow the other X variant
+        assert(g_fg_pass6_spec_logged == (1u << (i / 2)));
+        g_fg_default6[i] = int(4 + i);
+    }
+}
+} // namespace resolve_test
+
+// The optional default-resolve pair: which format, how many compiles, and what is left after each failure.
+namespace build6_test {
+using VkPipeline = int;
+using VkDevice = int;
+using VkShaderModule = int;
+using VkBool32 = uint32_t;
+enum { VK_NULL_HANDLE = 0, VK_SUCCESS = 0, VK_TRUE = 1, VK_FALSE = 0 };
+struct VkSpecializationMapEntry { uint32_t id, offset, size; };
+struct VkSpecializationInfo { uint32_t n; const VkSpecializationMapEntry *map; size_t size; const void *data; };
+struct VkComputePipelineCreateInfo { struct { int module; const VkSpecializationInfo *pSpecializationInfo; } stage; };
+static const char *forced;
+static bool sw_on(const char *p) { return forced && !strcmp(p, forced); }
+static int registered, modules, live, fail_at, compiles;
+static bool module_ok, g_fg_hdr, g_fg_hdr_voted, g_fg_mvfg_nospec, g_fg_pass6_nospec;
+static int g_fg_hdr_votes;
+static uint32_t last[5];
+static int mvfg_registered_fmt(uint64_t *) { return registered; }
+#define MVFG_SPV_RW 1920
+static bool fg_module(VkDevice, int slot, int *out) { assert(slot == 15); modules += module_ok; *out = 9; return module_ok; }
+static void vkDestroyShaderModule(int, int m, void *) { assert(m == 9); --modules; }
+static void vkDestroyPipeline(int, int, void *) { --live; }
+static int vkCreateComputePipelines(int, int, int, const VkComputePipelineCreateInfo *ci, void *, int *out)
+{
+    const VkSpecializationInfo &s = *ci->stage.pSpecializationInfo;
+    assert(ci->stage.module == 9 && s.n == 5 && s.size == sizeof last);
+    memcpy(last, s.data, sizeof last);
+    assert(last[1] == 1 && last[2] == 0 && last[4] == uint32_t(compiles));
+    assert(last[3] == (last[0] == 2 ? 0xc0011207u : 0xc0011201u));
+    if (compiles++ == fail_at) return -1;
+    ++live;
+    *out = 100 + int(2 * (last[0] - 1) + last[4]);
+    return 0;
+}
+using resolve_test::FG_DEFAULT_HUD;
+#include "build6.inc"
+static char message[256];
+static void flog(const char *, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(message, sizeof message, fmt, args);
+    va_end(args);
+}
+static void test_logging()
+{
+    const char *L = "";
+    const bool g_fg_mixed_wave = true;
+    using resolve_test::g_fg_pass6_spec_logged;
+#include "log6.inc"
+    assert(strstr(message, "default6=0/2 (not compiled: nospec) wave32(4,12)=1"));
+    for (bool disabled : {true, false})
+    {
+        forced = disabled ? "/data/ps5-fg-mvfg-nospec" : nullptr;
+        g_fg_pass6_spec_logged = 0xffu;
+#include "live6.inc"
+        assert(g_fg_mvfg_nospec == disabled && !g_fg_pass6_spec_logged);
+        assert(strstr(message, disabled ? "default resolve OFF" : "default resolve ON"));
+        assert((strstr(message, "next MOTION build") != nullptr) == !disabled);
+    }
+}
+static void build(int hdr, int fails = -1) // hdr: 0 / 1 the pair expected, -1 none
+{
+    compiles = 0, fail_at = fails;
+    fg_default6_build(1, {});
+    const int want = hdr < 0 ? 0 : 2;
+    assert(compiles == want && !modules && live == int(g_fg_default6_n) && live == want - (fails >= 0));
+    for (int i = 0; i < 4; ++i)
+        assert(g_fg_default6[i] == (hdr >= 0 && i / 2 == hdr && i % 2 != fails ? 100 + i : 0));
+}
+static void test()
+{
+    module_ok = true;
+    for (int hdr : {0, 1})
+    {
+        // settled: the detector, whatever is registered as 10-bit or not recorded; 8-bit registered is SDR
+        g_fg_hdr_voted = true, g_fg_hdr = hdr != 0;
+        for (int r : {1, -1, -2}) registered = r, build(hdr);
+        registered = 0, build(0);
+        // not settled: the registration alone; nothing recorded: SDR
+        g_fg_hdr_voted = false, g_fg_hdr = false;
+        registered = hdr, build(hdr);
+        registered = -1, build(0);
+        forced = hdr ? "/data/ps5-fg-hdr" : "/data/ps5-fg-sdr";
+        registered = !hdr, build(hdr);
+        assert(!strcmp(g_fg_default6_what, hdr ? "hdr" : "sdr"));
+        for (int x : {0, 1}) build(hdr, x);
+        for (bool *off : {&g_fg_mvfg_nospec, &g_fg_pass6_nospec}) *off = true, build(-1), *off = false; // frees the last pair
+        assert(!strcmp(g_fg_default6_what, "not compiled: nospec"));
+        test_logging();
+        forced = nullptr;
+    }
+    registered = 1, g_fg_hdr_voted = true, g_fg_hdr_votes = 1; // a change is pending: not settled
+    build(1);
+    module_ok = false, compiles = 0;
+    fg_default6_build(1, {});
+    assert(!compiles && !live && !g_fg_default6_n && !modules);
+}
+} // namespace build6_test
+
 int main()
 {
+    resolve_test::test();
+    build6_test::test();
     reference();
     uint32_t w, h;
     auto allowed = [&] { return fg_render_size(views, &w, &h); };

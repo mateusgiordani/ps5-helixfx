@@ -206,8 +206,12 @@ void prep(uvec2 o)
     if (cellBad && (o.x % (MW / 320u)) == 0u && (o.y % (MW / 320u)) == 0u)
 #endif
     {
-        if (tags.tag[MVC_TAG + nextSlot] < 1024u)
-            atomicAdd(tags.tag[MVC_TAG + nextSlot], 1u);
+        // The plain read only saves atomics once the cap is reached (it may be stale).
+        // Every increment past the cap has a later clamp. Only subsequent passes
+        // read the result, after the dispatch barrier (resolve tests >= 64).
+        if (tags.tag[MVC_TAG + nextSlot] < 1024u &&
+            atomicAdd(tags.tag[MVC_TAG + nextSlot], 1u) >= 1024u)
+            atomicMin(tags.tag[MVC_TAG + nextSlot], 1024u);
     }
 
     if ((pc.flags & 512u) != 0u)

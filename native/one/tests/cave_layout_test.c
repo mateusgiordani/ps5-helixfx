@@ -101,11 +101,16 @@ static void up_psp_on_names(char *o, size_t cap, uint32_t lo, uint32_t hi) {
     (void)lo, (void)hi;
     snprintf(o, cap, "the switched-on ones");
 }
+#ifndef G6_EXTRAS
+#define G6_EXTRAS 1
+#endif
 static int g_want; /* the Graphics tab, the probe and the Series X key test switched on */
+#if G6_EXTRAS
 static int gt_wanted(void) { return g_want; }
 static int gpb_wanted(void) { return g_want; }
 static int gp_model(int64_t *mib) { *mib = 12800; return 1; }
 static int ss_keyx_wanted(int model) { (void)model; return g_want; }
+#endif
 unsigned one_reghook_len(void);
 unsigned one_reghook_len(void) { return REGHOOK_LEN; }
 unsigned one_threadblob_len(void);
@@ -144,9 +149,11 @@ static struct s1 step1(void) {
     }
     if (bad >= 0)
         return r;
+    (void)clear;
     r.ok = 1;
     for (int k = 0; k < 3; k++)
         r.va[k] = p[k].va;
+#if G6_EXTRAS
     const int n2 = ne + (clear ? g_np : g_no);
     struct cl_piece q[6] = {p[0], p[1], p[2]};
     struct cl_piece gt = {"tab", GT_PREF, GT_LEN, 0}, gp = {"probe", GPB_PREF, GPB_LEN, 0}, ss = {"ss", SS_PREF, SS_LEN, 0},
@@ -185,6 +192,7 @@ static struct s1 step1(void) {
                 r.ssk = kp.va;
         }
     }
+#endif
     return r;
 }
 
@@ -242,6 +250,7 @@ static int clear_of(uint32_t va, uint32_t len, const struct cl_range *r, int n) 
 /* the optional pieces cave.inc placed, written into the padding (as gfxtab.inc, gfxprobe.inc and seriess.inc do
  * before frame generation's code goes in), with the first stage's bytes */
 static void write_ours(void) {
+#if G6_EXTRAS
     if (g_gt_va && gt_wanted())
         put((struct cl_range){g_gt_va, GT_LEN}, 0x31);
     if (g_gpb_va && gpb_wanted())
@@ -250,6 +259,7 @@ static void write_ours(void) {
         put((struct cl_range){g_ss_va, SS_LEN}, 0x33);
     if (g_ssk_va && g_want)
         put((struct cl_range){g_ssk_va, SSK_LEN}, 0x34);
+#endif
     if (g_cl[3].va)
         put((struct cl_range){g_cl[3].va, g_cl[3].len}, 0x35);
 }
@@ -279,7 +289,9 @@ static void test_step2(void) {
                     placed += ok;
                     same += ok == r.ok && g_codemem_mode == VP_CM_OFF && g_cl[3].va == 0 && g_cl[3].len == 0 &&
                             (!ok || (g_cl[0].va == r.va[0] && g_cl[1].va == r.va[1] && g_cl[2].va == r.va[2] &&
+#if G6_EXTRAS
                                      g_gt_va == r.gt && g_gpb_va == r.gpb && g_ss_va == r.ss && g_ssk_va == r.ssk &&
+#endif
                                      !strstr(g_log, "first stage")));
                 }
     printf("step 2, mode OFF: %d of %d layouts as step 1 (%d placed)\n", same, n, placed);

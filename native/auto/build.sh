@@ -27,7 +27,12 @@ fi
 # .incbin takes the path inside a string literal: use a copy at a path without spaces
 B=/tmp/ps5-fg-auto; mkdir -p "$B"; cp "$PAYLOAD" "$B/payload.elf"
 rm -f "$HERE/$OUT"
-"$SDK/bin/prospero-clang" -Wall -Wextra -Werror -O2 -DPAYLOAD_ELF="\"$B/payload.elf\"" -o "$HERE/$OUT" \
+G6_EXTRAS=${G6_EXTRAS:-1}
+case "$G6_EXTRAS" in 0|1) ;; *) echo "G6_EXTRAS must be 0 or 1" >&2; exit 2 ;; esac
+# the payload names its build (ps5fg.c ONE_NAME_X): a Slim and a Full one are never mixed with the other launcher
+if [ "$G6_EXTRAS" = 0 ]; then other=', FULL build'; else other=', SLIM build'; fi
+if grep -aqF "$other" "$PAYLOAD"; then echo "payload is a${other#,} but G6_EXTRAS=$G6_EXTRAS: rebuild both alike" >&2; exit 1; fi
+"$SDK/bin/prospero-clang" -DG6_EXTRAS="$G6_EXTRAS" -Wall -Wextra -Werror -O2 -DPAYLOAD_ELF="\"$B/payload.elf\"" -o "$HERE/$OUT" \
   "$HERE/ps5fg_auto.c" 2>&1 | grep -v 'no version information' || true
 test -s "$HERE/$OUT" || { echo "BUILD FAILED: $OUT"; exit 1; }
 sha256_short() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -c1-8; }

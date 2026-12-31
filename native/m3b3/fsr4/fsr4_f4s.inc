@@ -318,7 +318,8 @@ static uint32_t f4s_default_unused(uint64_t unused[VK_MAX_MEMORY_TYPES])
     uint32_t pt = ~0u;
     if (vmaFindMemoryTypeIndex(g_f4.va, ~0u, &aci, &pt) != VK_SUCCESS)
         pt = ~0u;
-    const uint64_t pf = f4s_pool_free(g_f4.pool) + f4s_pool_free(g_f4fg_pool) + f4s_pool_free(g_f4t_pool);
+    const uint64_t pf = f4s_pool_free(g_f4.pool) + f4s_pool_free(g_f4fg_pool) + f4s_pool_free(g_f4t_pool) +
+                        f4s_pool_free(g_f4wg_pool);
     for (uint32_t t = 0; t < VK_MAX_MEMORY_TYPES; t++)
     {
         const VmaStatistics &s = ts.memoryType[t].statistics;
@@ -943,9 +944,16 @@ static int f4s_block_gen(uint32_t gens)
  * store's head and tail only (f4q_diet_begin / f4q_diet_end, fg_copy.comp): P holds this frame - the next generated
  * frame's previous one, and the real one the present thread shows. No generated frame (false): the frame goes out
  * real, once, at its own time. The first block of each reason is logged (f4o_pick.h f4o_nogen_why) */
+#if G6_FSR4_LSFG
+static void f4wg_record(VkCommandBuffer, uint64_t, bool, bool, bool, bool, bool);
+#endif
 static bool f4o_plain_block(VkCommandBuffer cmd, uint64_t seq, uint32_t gens)
 {
     f4q_diet_begin(seq);
+#if G6_FSR4_LSFG
+    // A copy-only gap breaks generation history, but still owns seq+1.
+    if (f4wg_ready()) f4wg_record(cmd,seq,false,true,false,false,g_fg_hdr);
+#endif
     f4q_diet_end(cmd, seq);
     static uint32_t said = 0; /* bit per reason: F4O_NG_* (0 = no generated frame asked of the block) */
 #if G6_FSR4_LSFG
@@ -1408,7 +1416,19 @@ static void f4s_harvest(uint64_t q)
         }
         /* F6g: the steps - each stamp of the line's order (0, A, F7a: D, E, RES, B, C, COPY, end) the block has, less
          * the one before it; none from a block whose stamps are not in that order */
-        if (b.steps)
+        // LSFG uses A/B/C after RES. Reject incomplete or out-of-order samples.
+        if (b.gen == F4S_GEN_LSFG_LIVE)
+        {
+            const uint64_t start = t[4], p7 = t[5], p9 = t[6];
+            if (b.steps == 7 && cok && fm >= 0 && m <= start && start < p7 && p7 < p9 && p9 <= c)
+            {
+                G.seg[5] += (double)(p7 - start) / 100000.0;
+                G.seg[6] += (double)(p9 - p7) / 100000.0;
+                G.seg[2] += (double)(c - p9) / 100000.0;
+                G.nseg[5]++;
+            }
+        }
+        else if (b.steps)
         {
             static const int ORDER[F4S_TS_SLOTS] = {0, 4, 7, 8, 1, 5, 6, 2, 3};
             double seg[F4S_TS_SLOTS] = {};

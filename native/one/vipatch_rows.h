@@ -118,14 +118,18 @@ static const struct vp_row VP_ROWS[] = {
      NULL, VP_F_U},
     /* Built in or not usable: the 11 that are byte for byte a built-in patch, then the 5 that set frame rate or size */
     {"nomotionblur", "No Motion Blur", VP_G_OTHER, VP_FAM_NONE, "No Motion Blur", NULL, "noblur", 0},
+#if !defined(G6_EXTRAS) || G6_EXTRAS
     {"novignette", "No Vignette", VP_G_OTHER, VP_FAM_NONE, "No Vignette", NULL, "novignette", 0},
     {"nodarkedges", "No Dark Edges", VP_G_OTHER, VP_FAM_NONE, "No Dark Edges", NULL, "nodarkedges", 0},
     {"nodof", "No depth of field", VP_G_OTHER, VP_FAM_NONE, "No depth of field", NULL, "nodof", 0},
     {"nolensflare", "No lens flare", VP_G_OTHER, VP_FAM_NONE, "No lens flare", NULL, "nolensflare", 0},
+#endif
     {"skipintro", "Skip intro logos", VP_G_OTHER, VP_FAM_NONE, "Skip intro logos", NULL, "skipintro", 0},
     {"closefix", "Close game fix", VP_G_OTHER, VP_FAM_NONE, "Close game fix", NULL, "closefix", 0},
+#if !defined(G6_EXTRAS) || G6_EXTRAS
     {"weatherfix", "Weather fix", VP_G_OTHER, VP_FAM_NONE, "Weather fix", NULL, "weather-story", 0},
     {"weatherclassic", "Weather fix Classic", VP_G_OTHER, VP_FAM_NONE, "Weather fix Classic", NULL, "weather", 0},
+#endif
     {"ps5pro-pssr", "PS5 preset on PS5 Pro with PSSR", VP_G_OTHER, VP_FAM_NONE, "PS5 Pro preset PSSR", NULL, "ps5-preset",
      0},
     {"ps5pro-taa", "PS5 Preset on PS5 Pro with TAA", VP_G_OTHER, VP_FAM_NONE, "PS5 Pro preset TAA", NULL,

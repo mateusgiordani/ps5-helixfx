@@ -40,10 +40,10 @@ UPS_SW = {"taa": None, "fsr4": "upscaler-fsr4", "fsr4full": "upscaler-fsr4full",
           "helixsr_k": "upscaler-helixsr-k", "helixsr_k_hybrid": "upscaler-helixsr-k-hybrid"}
 GEN_ROW = {0: "motion", 1: "fsr3", 2: "lsfg", 3: "lsfg4"}
 VEH = {"burrito": "BURRITO", "banshee": "BANSHEE"}
-FIN_SW = [("hxk-ls1", "LS1"), ("hxk-finish-lanczos", "Lanczos2-AR"), ("hxk-finish-catmull", "Catmull-Rom"),
-          ("hxk-finish-jinc", "Jinc2-AR"), ("hxk-finish-easu", "EASU")]
-FAST_FIN_SW = [("hx-fast-ls1", "LS1"), ("hx-fast-finish-lanczos", "Lanczos2-AR"), ("hx-fast-finish-jinc", "Jinc2-AR"),
-               ("hx-fast-finish-easu", "EASU")]
+FIN_SW = [("hxk-ls1", "LS1"), ("hxk-finish-bilinear", "Bilinear"), ("hxk-finish-cr-sharp", "CR-SHARP"), ("hxk-cr-sharp", "CR-SHARP"), ("hxk-finish-lanczos", "Lanczos2-AR"),
+          ("hxk-finish-catmull", "Catmull-Rom"), ("hxk-finish-jinc", "Jinc2-AR"), ("hxk-finish-easu", "EASU")]
+FAST_FIN_SW = [("hx-fast-ls1", "LS1"), ("hx-fast-finish-bilinear", "Bilinear"), ("hx-fast-finish-cr-sharp", "CR-SHARP"), ("hx-fast-finish-lanczos", "Lanczos2-AR"),
+               ("hx-fast-finish-jinc", "Jinc2-AR"), ("hx-fast-finish-easu", "EASU")]
 
 
 class ChildKilled(BaseException):
@@ -135,8 +135,10 @@ class FakeConsole:
                  stats_overlay=False, banner=False, shot_fail_ups=None, short_shot_ups=None, native_pack=False,
                  lsfg4_pack=True, ls1_pack=True, lock60=False, rename_ok=True, crash_at_1080=None, reset_first=False,
                  gate="staged", leak_mib=0.0, other_pid_crash=False, klog_gap=False, interrupt_at=None,
-                 owner_dirs=None, vehicle=b"banshee\n", e_pack=True, fsr4_packs=True, k1080_pack=True):
+                 owner_dirs=None, vehicle=b"banshee\n", e_pack=True, fsr4_packs=True, k1080_pack=True,
+                 bad_finish=None):
         self.t, self.seq, self.ops = 0.0, 0, 0
+        self.bad_finish = bad_finish  # a filter that does not compile, as FIN_SW names it
         self.fs = {"/data/ps5-framegen-logs": ("dir",), "/data/helixsr": ("dir",), "/data/ps5-lsfg": ("dir",)}
         for p in ("/data/helixsr/model-k-1280x720-2560x1440.hxbin",):
             self.fs[p] = ("file", b"K" * 64)
@@ -433,20 +435,26 @@ class FakeConsole:
         for n, name in FIN_SW:
             if self.exists(n):
                 return name
-        return "Lanczos2-AR"
+        return "CR-SHARP"
 
     def _ready(self, w, boot=False):
         c = self.chain(w)
         self.chain_now = c
         if c:
+            finish = c.startswith(("HXK_HYBRID", "HXF_4k"))
+            if finish and self.bad_finish:  # hx_finish.inc hx_finish_compile: before READY, whatever is picked
+                self.f4(f"1440p to 4K finish: {self.bad_finish} did not compile - "
+                        f"{'Catmull-Rom' if c.startswith('HXF_') else 'EASU'} in its place\n")
             self.f4(f"chain {c} (HELIXSR K, BYOF): READY, build 1 - 208.0 MiB of its own\n"
                     f"memory (after a chain became READY): kernel: largest free block (2 MiB aligned) 336.0 MiB at 0x2\n")
-            if c.startswith("HXK_HYBRID") or c.startswith("HXF_4k"):
+            if finish:
                 fast, fin = c.startswith("HXF_"), self.finish()
                 head, base = ("E FAST finish: ", "Catmull-Rom") if fast else ("K Hybrid finish: ", "EASU")
                 if fin == "LS1" and "/data/ps5-lsfg/ls1.pack" not in self.fs:
                     self.f4(f"{head}LS1 picked, no /data/ps5-lsfg/ls1.pack - {base}\n")
                     fin = base
+                pipeline = "Catmull-Rom" if fin == "Bilinear" else fin
+                fin = base if pipeline == self.bad_finish else fin
                 self.f4(head + ("LS1 Performance (3 dispatches)" if fin == "LS1" else fin) + "\n")
         elif w[0] == "helixsr_k" and w[2] == "3840x2160":
             self.f4("HelixSR K BYOF: no model-k-*.hxbin ready in /data/helixsr (720p -> 2160p not probed at launch)\n")

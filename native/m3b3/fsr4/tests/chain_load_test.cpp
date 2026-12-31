@@ -25,6 +25,7 @@ static void hx_byof_free_file(void)
     hx_live.loaded = false;
     memset(&hx_live.view, 0, sizeof(hx_live.view));
 }
+#define F4_RING 8u // fsr4_f4.inc, used by the loader pool check
 #include "loader.inc"
 
 static std::vector<uint8_t> slurp(const std::string &p)
@@ -49,7 +50,7 @@ static std::vector<uint8_t> synthetic(void)
     for (uint32_t i = 0; i < wn; i++) blob.push_back((uint8_t)(i * 7 + (i >> 9)));
     const uint32_t uat = (uint32_t)blob.size();
     blob.resize(blob.size() + 3 * HX_UBO_BYTES, 3);
-    HxBinBuffer b = {2, wn, 0x80, wat};
+    HxBinBuffer b = {2, wn, 0x20, wat};
     HxBinImage im = {10, 2560, 1440, 97};
     HxBinLayout l = {32, 7, 1};
     HxBinDescriptor d = {32, 0, 7, 2, 0, 0, 16};
